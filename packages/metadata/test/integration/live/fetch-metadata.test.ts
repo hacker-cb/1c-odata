@@ -23,21 +23,30 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
   return out
 }
 
-// At times the 1С stand stops answering: a GET of `$metadata` (~15 MB) breaks off with `read ETIMEDOUT` after
-// about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on #288, #291, #297 —
-// run 46284157594 among them; each time a rerun passed). As for the turnover tables (#238, #250), vitest retries
-// the test — on such a network timeout or broken-off read alone, so any other failure still shows at once — after
-// a pause, waiting the stall out: two more attempts 30 s apart span about 2.5 minutes past the first failure. The
+// At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
+// ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
+// #288, #291, #297 — run 46284157594 among them; each time a rerun passed). As for the turnover tables (#238, #250),
+// each download carries a client timeout (40 s), and vitest retries the test — on a timeout or a broken-off read
+// alone (`TimeoutError`, or a `NetworkError` of ETIMEDOUT / terminated / a connect timeout), so any other failure,
+// an HTTP error page among them, still shows at once — after a pause: a stalled attempt fails at 40 s and the next
+// starts afresh. Three attempts 25 s apart span about 2 minutes 50 s, a stall of up to ~2 minutes waited out; the
 // test timeout applies to each attempt.
+const DOWNLOAD = { timeout: 40_000 }
+// The condition is matched against the error's message (vitest takes no function here): a `TimeoutError` reads
+// "Request timed out after <n>ms", a `NetworkError` "Network error: …" — an `HTTPError` page reads neither.
 const STALL_TEST = {
-  timeout: 180_000,
-  retry: { count: 2, delay: 30_000, condition: /\bETIMEDOUT\b|\bterminated\b|^Request timed out after \d+ms$/ },
+  timeout: 90_000,
+  retry: {
+    count: 2,
+    delay: 25_000,
+    condition: /^Request timed out after \d+ms$|^Network error: .*\b(ETIMEDOUT|terminated|UND_ERR_CONNECT_TIMEOUT)\b/,
+  },
 }
 
 for (const { id, conn } of activeConnections()) {
   describe(`live: runtime metadata against ${id}`, () => {
     it('fetchMetadataIndex builds a full index from live $metadata', STALL_TEST, async () => {
-      const idx = await fetchMetadataIndex(conn)
+      const idx = await fetchMetadataIndex(conn, DOWNLOAD)
       expect(idx.schemaNamespace).toBe('StandardODATA')
       expect(Object.keys(idx.schemas).length).toBeGreaterThan(1000)
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
@@ -48,7 +57,7 @@ for (const { id, conn } of activeConnections()) {
     })
 
     it('createDynamicClient queries a base with zero generated files', STALL_TEST, async () => {
-      const client = await createDynamicClient(conn, { client: { timeout: 30_000 } })
+      const client = await createDynamicClient(conn, { ...DOWNLOAD, client: { timeout: 30_000 } })
       const { value } = await client.query('Catalog_Валюты').top(2).get()
       expect(Array.isArray(value)).toBe(true)
       expect(value.length).toBeGreaterThan(0)
