@@ -98,7 +98,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
       },
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     },
-    { timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT, retry: opts.retry ?? DEFAULT_METADATA_RETRY_POLICY },
+    // `=== undefined`, not `??`: a `null` from untyped code reaches the policy
+    // check and is refused, as it is on the client, instead of meaning the default.
+    {
+      timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
+      retry: opts.retry === undefined ? DEFAULT_METADATA_RETRY_POLICY : opts.retry,
+    },
   )
   assertEdmxResponse(raw, url)
   return raw.body

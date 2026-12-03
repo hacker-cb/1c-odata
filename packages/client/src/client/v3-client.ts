@@ -147,7 +147,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
-    // Checked here, not first at a request: a `maxRetries: NaN` would retry a
+    // Checked here as well as at each request (`requestWithRetry`), so a bad
+    // policy fails at construction: a `maxRetries: NaN` would retry a
     // persistent 503 forever, `retry: true` fail with a TypeError (#308).
     assertRetryPolicy(opts.retry, 'opts.retry')
     if (opts.validateOnWrite && opts.metadataIndex === undefined) {

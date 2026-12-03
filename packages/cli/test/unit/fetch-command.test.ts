@@ -380,6 +380,15 @@ describe('runFetch', () => {
       ).toEqual(policy)
     })
 
+    it('a per-target null is passed on to be refused, not replaced by the config-level policy', async () => {
+      expect(
+        await retryPassed({
+          fetchRetry: policy,
+          targets: { x: { connection: conn, fetchRetry: null as unknown as false } },
+        }),
+      ).toBe(null)
+    })
+
     it('fetchRetry: false makes a single attempt against a 503', async () => {
       let n = 0
       server.use(

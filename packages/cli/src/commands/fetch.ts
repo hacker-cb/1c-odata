@@ -36,8 +36,9 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
   const errors: unknown[] = []
   await mapWithConcurrency(targets, FETCH_CONCURRENCY, async ([name, target], index) => {
     try {
-      // `undefined` at both levels leaves fetchMetadataXml its default policy.
-      const retry = target.fetchRetry ?? opts.config.fetchRetry
+      // `undefined` at both levels leaves fetchMetadataXml its default policy;
+      // `=== undefined`, not `??`, so a target's `null` is checked, not skipped.
+      const retry = target.fetchRetry === undefined ? opts.config.fetchRetry : target.fetchRetry
       const xml = await fetchMetadataXml({
         baseUrl: target.connection.baseUrl,
         auth: connectionAuth(target.connection),

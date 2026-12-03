@@ -27,8 +27,15 @@ interface RetryWrapperOpts extends TransportOptions, RequestOptions {}
  * `InvalidArgumentError`, and no request is made.
  */
 export async function requestWithRetry(config: RequestConfig, callOpts: RetryWrapperOpts): Promise<RawResponse> {
-  const policy = resolvePolicy(callOpts.retry)
-  if (!policy) return request(config, callOpts)
+  const checked = resolvePolicy(callOpts.retry)
+  if (!checked) return request(config, callOpts)
+  // A copy of what was checked: the caller's object may change while the call
+  // runs, and a `maxRetries` turned `NaN` mid-call must not unbound the loop.
+  const policy: RetryPolicy = {
+    ...checked,
+    retryableStatuses: [...checked.retryableStatuses],
+    retryableMethods: [...checked.retryableMethods],
+  }
 
   // `maxDelayMs` caps every pause, the first one included.
   let delayMs = Math.min(policy.initialDelayMs, policy.maxDelayMs)

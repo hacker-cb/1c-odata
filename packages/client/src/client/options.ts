@@ -70,8 +70,10 @@ export interface RequestOptions {
   /** Override timeout. `0` = disable. What it bounds: `ClientOptions.timeout`. */
   timeout?: number
   /**
-   * Override retry policy. `false` = disable retries for this call. An invalid
-   * policy fails the call with an `InvalidArgumentError` before any request.
+   * Override retry policy. `false` = disable retries for this call. On a call
+   * that retries, an invalid policy fails it with an `InvalidArgumentError`
+   * before any request; `.raw()` and `readStream` make a single attempt and
+   * ignore it.
    */
   retry?: RetryPolicy | false
 }
@@ -121,18 +123,35 @@ export const DEFAULT_RETRY_POLICY: Readonly<RetryPolicy> = Object.freeze<RetryPo
   jitter: 'full',
 })
 
-const RETRYABLE_METHODS: readonly string[] = ['GET', 'PUT', 'DELETE', 'PATCH', 'POST']
+/** Every method `RetryPolicy.retryableMethods` may hold — the compiler keeps it in step with the type. */
+const RETRYABLE_METHODS: Record<RetryPolicy['retryableMethods'][number], true> = {
+  GET: true,
+  PUT: true,
+  DELETE: true,
+  PATCH: true,
+  POST: true,
+}
+const METHOD_NAMES = Object.keys(RETRYABLE_METHODS)
+
+/** Whether `v` is an array every index of which — a hole included — holds an item `ok` accepts. */
+function everyItem(v: unknown, ok: (item: unknown) => boolean): boolean {
+  if (!Array.isArray(v)) return false
+  for (let i = 0; i < v.length; i++) if (!(i in v) || !ok(v[i])) return false
+  return true
+}
 
 /**
  * Check a retry setting — `ClientOptions.retry`, `RequestOptions.retry`, the
  * `$metadata` download's `retry` — before any request is made under it:
- * `undefined` and `false` (retries off) or a whole {@link RetryPolicy}.
+ * `undefined` (the caller's default) and `false` (retries off) or a whole
+ * {@link RetryPolicy}; `null` is neither.
  * Throws `InvalidArgumentError` naming the field (`<argument>.<field>`)
  * otherwise. Without it a `maxRetries` of `NaN` never stops retrying a
  * persistent `503` (`attempt >= NaN` is never true), and `retry: true` fails
  * the first retryable error with a `TypeError`.
  *
- * - `maxRetries` — a non-negative integer;
+ * - `maxRetries` — a non-negative integer, at most `Number.MAX_SAFE_INTEGER`
+ *   (`Infinity` included in what it refuses);
  * - `initialDelayMs`, `maxDelayMs`, `backoffMultiplier` — finite, non-negative;
  * - `retryableStatuses` — an array of integers;
  * - `retryableMethods` — an array of `GET` / `PUT` / `DELETE` / `PATCH` / `POST`
@@ -147,7 +166,7 @@ export function assertRetryPolicy(value: unknown, argument: string): asserts val
   if (value === undefined || value === false) return
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new InvalidArgumentError(
-      `${argument} must be a RetryPolicy object or false — e.g. DEFAULT_RETRY_POLICY from @1c-odata/client, or { ...DEFAULT_RETRY_POLICY, maxRetries: 5 }`,
+      `${argument} must be a RetryPolicy object or false — spread a default and tweak it: { ...DEFAULT_RETRY_POLICY, maxRetries: 5 } (@1c-odata/client), or DEFAULT_METADATA_RETRY_POLICY (@1c-odata/metadata) for a $metadata download`,
       { argument, received: value },
     )
   }
@@ -158,19 +177,17 @@ export function assertRetryPolicy(value: unknown, argument: string): asserts val
       received: p[field],
     })
   }
-  if (!Number.isSafeInteger(p.maxRetries) || (p.maxRetries as number) < 0) fail('maxRetries', 'a non-negative integer')
+  if (!Number.isSafeInteger(p.maxRetries) || (p.maxRetries as number) < 0)
+    fail('maxRetries', 'a non-negative integer (at most Number.MAX_SAFE_INTEGER)')
   for (const field of ['initialDelayMs', 'maxDelayMs', 'backoffMultiplier']) {
     const v = p[field]
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) fail(field, 'a finite non-negative number')
   }
-  if (!Array.isArray(p.retryableStatuses) || !p.retryableStatuses.every((s) => Number.isInteger(s))) {
+  if (!everyItem(p.retryableStatuses, (s) => Number.isInteger(s))) {
     fail('retryableStatuses', 'an array of integer HTTP statuses')
   }
-  if (
-    !Array.isArray(p.retryableMethods) ||
-    !p.retryableMethods.every((m) => typeof m === 'string' && RETRYABLE_METHODS.includes(m))
-  ) {
-    fail('retryableMethods', `an array of ${RETRYABLE_METHODS.join(' / ')}`)
+  if (!everyItem(p.retryableMethods, (m) => typeof m === 'string' && Object.hasOwn(RETRYABLE_METHODS, m))) {
+    fail('retryableMethods', `an array of ${METHOD_NAMES.join(' / ')}`)
   }
   if (p.jitter !== 'full' && p.jitter !== 'none') fail('jitter', `'full' or 'none'`)
 }

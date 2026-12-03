@@ -311,6 +311,16 @@ describe('fetchMetadataXml — retries (#304)', () => {
       name: 'InvalidArgumentError',
       argument: 'retry',
     })
+    // `null` is refused, not taken for the default policy.
+    await expect(fetchMetadataXml({ ...base, retry: null as unknown as RetryPolicy })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry',
+    })
+    const conn = { baseUrl: base.baseUrl, auth: { username: 'u', password: 'p' }, serverTimezone: 'UTC' }
+    await expect(fetchMetadataIndex(conn, { retry: null as unknown as RetryPolicy })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry',
+    })
     expect(s.calls()).toBe(0)
   })
 

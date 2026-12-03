@@ -70,6 +70,7 @@ describe('assertRetryPolicy (#308)', () => {
     ['maxRetries', -1],
     ['maxRetries', 1.5],
     ['maxRetries', Number.POSITIVE_INFINITY],
+    ['maxRetries', Number.MAX_SAFE_INTEGER + 1],
     ['maxRetries', '3'],
     ['initialDelayMs', Number.NaN],
     ['initialDelayMs', -5],
@@ -82,10 +83,14 @@ describe('assertRetryPolicy (#308)', () => {
     ['retryableStatuses', 503],
     ['retryableStatuses', ['503']],
     ['retryableStatuses', [503.5]],
+    ['retryableStatuses', new Array(1)],
+    ['retryableStatuses', Object.assign(new Array(3), { 0: 502, 2: 504 })],
     ['retryableMethods', undefined],
     ['retryableMethods', 'GET'],
     ['retryableMethods', ['get']],
     ['retryableMethods', ['HEAD']],
+    ['retryableMethods', ['toString']],
+    ['retryableMethods', new Array(1)],
     ['jitter', undefined],
     ['jitter', 'random'],
   ])('rejects %s = %j, naming the field', (field, v) => {
@@ -115,6 +120,21 @@ describe('requestWithRetry checks its policy before the first attempt (#308)', (
       argument: 'retry',
     })
     expect(s.calls()).toBe(0)
+  })
+
+  it('a policy changed while the call runs does not unbound it', async () => {
+    const shared: RetryPolicy = { ...valid, maxRetries: 1 }
+    let n = 0
+    server.use(
+      http.get(`${base}/Catalog_X`, () => {
+        n++
+        shared.maxRetries = Number.NaN
+        shared.retryableStatuses.push(500)
+        return new HttpResponse('down', { status: 503 })
+      }),
+    )
+    await expect(requestWithRetry(config, { retry: shared })).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(2)
   })
 
   it('a valid policy still stops after maxRetries', async () => {
