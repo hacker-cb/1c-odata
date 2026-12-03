@@ -10,7 +10,8 @@ import { schemaOfSet } from '../schema-lookup.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
 import {
-  bigintToStringReplacer,
+  SerializedBody,
+  serializeWriteBody,
   splitValueStorages,
   transformDatesToWire,
   transformDateValuesUntyped,
@@ -186,13 +187,22 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   /**
-   * Internal: validate a write payload against the codegen schema. No-op when
-   * `validateOnWrite` is off. Forward-compat: silently skips entity sets that
-   * are not in the loaded `entitySetToType` map (e.g. newer server schema).
+   * Internal: check and serialize a write payload, before any request of the
+   * write — the `expectVersion` read included. With `validateOnWrite`, against
+   * the codegen schema (forward-compat: an entity set the loaded
+   * `entitySetToType` map does not list — a newer server schema — is not
+   * checked); then into wire form, once (`serializeWriteBody`), which refuses a
+   * number that is not finite anywhere in it (#303).
    *
    * @internal
    */
-  validateBeforeWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
+  prepareWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): SerializedBody {
+    this.validateAgainstSchema(entitySet, body, method)
+    return new SerializedBody(serializeWriteBody(this.transformWriteBody(body, entitySet)))
+  }
+
+  /** `validateOnWrite`'s check of a write payload against its set's schema. @internal */
+  private validateAgainstSchema(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
     if (!this.v3Opts.validateOnWrite) return
     const schema = this.schemaForSet(entitySet)
     if (schema === undefined) return // no index / forward-compat unknown set — skip
@@ -320,10 +330,16 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
   ): Promise<{ status: number; statusText: string; body: string; headers: Record<string, string> }> {
-    const transformed = this.transformWriteBody(body, entitySet)
-    // bigint → wire string via replacer (Date can't be fixed here — toJSON
-    // runs before the replacer; dates are handled in transformWriteBody).
-    const serialized = transformed !== undefined ? JSON.stringify(transformed, bigintToStringReplacer) : ''
+    // A body `prepareWrite` serialized goes as it is; any other one is transformed and serialized here — bigint
+    // as its wire string, a non-finite number refused (Date can't be fixed by a replacer — toJSON runs before it;
+    // dates are handled in transformWriteBody).
+    const transformed = body instanceof SerializedBody ? body : this.transformWriteBody(body, entitySet)
+    const serialized =
+      transformed instanceof SerializedBody
+        ? transformed.json
+        : transformed !== undefined
+          ? serializeWriteBody(transformed)
+          : ''
     // Library-managed headers go LAST so they win the case-insensitive merge,
     // overriding any user attempt to set them via withHeader(). For a body
     // request we set ONLY Content-Type and let fetch/undici derive Content-Length
@@ -352,7 +368,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         method,
         url,
         headers,
-        ...(transformed !== undefined ? { body: serialized } : {}),
+        ...(transformed !== undefined && serialized !== undefined ? { body: serialized } : {}),
         ...(callOpts.signal !== undefined ? { signal: callOpts.signal } : {}),
       },
       this.callTransportOpts(callOpts),

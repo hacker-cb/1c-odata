@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EntitySchema, MetadataIndex } from '../../src/validate.js'
 import {
-  bigintToStringReplacer,
+  serializeWriteBody,
   splitValueStorages,
   transformDatesToWire,
   transformDateValuesUntyped,
@@ -265,9 +265,9 @@ describe('transformDateValuesUntyped — schema-less value heuristic', () => {
   })
 })
 
-describe('bigintToStringReplacer', () => {
+describe('serializeWriteBody', () => {
   it('serializes bigint values as decimal strings via JSON.stringify', () => {
-    expect(JSON.stringify({ BigNum: 123456789012345678901234n, N: 1 }, bigintToStringReplacer)).toBe(
+    expect(serializeWriteBody({ BigNum: 123456789012345678901234n, N: 1 })).toBe(
       '{"BigNum":"123456789012345678901234","N":1}',
     )
   })

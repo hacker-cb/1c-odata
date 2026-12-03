@@ -57,9 +57,7 @@ export async function mapResponseToError(
       return new ParseError(`Response missing odata.error wrapper (status ${status})`, { request })
     // Tolerate envelope-shape drift: a present-but-odd `odata.error` still yields
     // a usable HTTPError instead of a misleading "Invalid JSON" ParseError.
-    const { code, message } = typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : {}
-    // A bare-string `odata.error` is the message itself.
-    parsed = { code: safeText(code), message: extractODataMessage(typeof err === 'string' ? err : message) }
+    parsed = jsonErrorBody(err)
     format = 'json'
   } else if (mediaType.includes('xml')) {
     // Only a real `<m:error>` envelope counts as XML. An XHTML/proxy error page
@@ -193,6 +191,21 @@ function longestPathSegment(url: string): number {
     for (const seg of decoded.split('/')) if (seg.length > longest) longest = seg.length
   }
   return longest
+}
+
+/**
+ * The code and message of a JSON `odata.error` value, tolerating shape drift:
+ * a code of another JSON type is its text, a bare-string `odata.error` is the
+ * message itself, and an unrecognized message shape yields a generic one.
+ * Never throws. Shared by the error mapping of a non-2xx and the parser, which
+ * refuses such an envelope in a 2xx body (#301).
+ *
+ * @internal
+ */
+export function jsonErrorBody(err: unknown): ODataErrorBody {
+  const { code, message } =
+    typeof err === 'object' && err !== null ? (err as { code?: unknown; message?: unknown }) : {}
+  return { code: safeText(code), message: extractODataMessage(typeof err === 'string' ? err : message) }
 }
 
 /** `String(v)` — `''` for an absent or `null` value, or where converting throws. */

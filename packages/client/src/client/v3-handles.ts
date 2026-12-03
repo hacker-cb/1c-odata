@@ -2,7 +2,7 @@
 
 import { assertExpectedVersion } from '../concurrency.js'
 import { buildFunctionUrl } from '../functions.js'
-import { parseOptsFor, parseV3Single } from '../parser.js'
+import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { readFormat } from '../read-format.js'
 import { typeNameOfSet } from '../schema-lookup.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
@@ -44,10 +44,10 @@ export class V3EntitySetHandle<T> {
 
   /** POST a new entity. Returns the full entity (including auto-`Ref_Key` + `DataVersion`). */
   async create(body: Partial<T>, opts: RequestOptions = {}): Promise<T> {
-    this.client.validateBeforeWrite(this.entitySet, body, 'POST')
+    const payload = this.client.prepareWrite(this.entitySet, body, 'POST')
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
     const format = entityFormat(this.client, this.entitySet)
-    const raw = await this.client.transportPost(url, body, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 }
@@ -114,26 +114,26 @@ export class V3EntityHandle<T> {
   /** Partial update via PATCH. Returns the full updated entity. */
   async patch(body: Partial<T>, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
-    this.client.validateBeforeWrite(this.entitySet, body, 'PATCH')
+    const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
     if (opts.expectVersion !== undefined) {
       await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
     }
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPatch(url, body, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPatch(url, payload, opts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
   /** Full replacement via PUT. Returns the full updated entity. */
   async put(body: T, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
-    this.client.validateBeforeWrite(this.entitySet, body, 'PUT')
+    const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
     if (opts.expectVersion !== undefined) {
       await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
     }
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPut(url, body, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPut(url, payload, opts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -144,7 +144,8 @@ export class V3EntityHandle<T> {
       await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
     }
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
   /** PATCH `DeletionMark: true`. NOT cascading (one-record flag flip). */
@@ -195,7 +196,8 @@ export class V3DocumentHandle {
       args,
       this.client.serverTimezone,
     )
-    await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    refuseErrorBody(raw.body, 'Expected a successful Post()')
   }
 
   /** Unpost (otmenit' provedenie) the document. URL: `<set>(<key>)/Unpost()`. */
@@ -208,7 +210,8 @@ export class V3DocumentHandle {
       {},
       this.client.serverTimezone,
     )
-    await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    refuseErrorBody(raw.body, 'Expected a successful Unpost()')
   }
 }
 

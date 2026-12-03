@@ -82,6 +82,8 @@ const BANNED_SYMBOLS = [
   'transportFetch',
   'transportStream',
   'validateBeforeWrite',
+  'prepareWrite',
+  'SerializedBody',
   '_expr',
   'export { request', // main exports must not re-export request/requestStream
   'requestStream',

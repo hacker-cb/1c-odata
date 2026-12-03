@@ -83,12 +83,15 @@ export interface MetadataIndex {
  *
  * - `maxLength`: a string field exceeded its declared `maxLength`.
  * - `required`: a `nullable: false` field was missing or set to `null`/`undefined`.
+ * - `nonFinite`: a field was set to `NaN`, `Infinity` or `-Infinity` — no JSON
+ *   number carries one, and `JSON.stringify` would send it as `null`.
  *
  * @public
  */
 export type ValidationIssue =
   | { kind: 'maxLength'; field: string; value: string; max: number }
   | { kind: 'required'; field: string }
+  | { kind: 'nonFinite'; field: string; value: number }
 
 /**
  * Result of `validateEntity`. Either `{ ok: true }` or `{ ok: false, errors }`.
@@ -135,6 +138,9 @@ export interface ValidateEntityOptions {
  * - Strings exceeding `maxLength` produce a `maxLength` issue.
  * - Missing fields (or `null`/`undefined`) where `nullable: false` produce a
  *   `required` issue.
+ * - A number that is not finite (`NaN`, `±Infinity`) produces a `nonFinite`
+ *   issue, whatever the field's type: `JSON.stringify` writes it as `null`,
+ *   which would reach 1С as a cleared value without a word (#303).
  * - Unknown fields are ignored (forward-compat with newer server schemas).
  * - Type-shape coercion (Guid/Boolean/numeric) is NOT validated — server is
  *   the source of truth for those.
@@ -186,10 +192,44 @@ function fieldIssue(
   // A null date goes as the empty date of 1С under `dateMode: 'date'` — the usual way to clear one.
   if (v === null && prop.type === 'Edm.DateTime' && opts.dateMode === 'date') return undefined
   if (v === undefined || v === null) return prop.nullable ? undefined : { kind: 'required', field: name }
+  const nonFinite = nonFiniteNumber(v)
+  if (nonFinite !== undefined) return { kind: 'nonFinite', field: name, value: nonFinite }
   if (typeof v === 'string' && prop.maxLength !== undefined && v.length > prop.maxLength) {
     return { kind: 'maxLength', field: name, value: v, max: prop.maxLength }
   }
   return undefined
+}
+
+/**
+ * `v` where it is a number that is not finite (`NaN`, `±Infinity`) — a
+ * primitive, or a `Number` object whose value `JSON.stringify` would write
+ * ({@link numberObjectValue}), as `null` the same — else `undefined`.
+ *
+ * @internal
+ */
+export function nonFiniteNumber(v: unknown): number | undefined {
+  const n = typeof v === 'number' ? v : numberObjectValue(v)
+  return n !== undefined && !Number.isFinite(n) ? n : undefined
+}
+
+/**
+ * The number `JSON.stringify` writes for a `Number` object of any realm — its
+ * `ToNumber`, an overridden `valueOf` included — else `undefined`. A plain
+ * object or an array (the rows of a write) is none, and is told apart without
+ * a throw.
+ *
+ * @internal
+ */
+export function numberObjectValue(v: unknown): number | undefined {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined
+  const proto: unknown = Object.getPrototypeOf(v)
+  if (proto === null || proto === Object.prototype) return undefined
+  try {
+    Number.prototype.valueOf.call(v) // throws for anything but a Number object
+  } catch {
+    return undefined
+  }
+  return Number(v)
 }
 
 /** Property names belonging to a ValueStorage triple — excluded from validation. */

@@ -63,7 +63,7 @@ Guaranteed:
 `ODataV3Client` works without a `metadataIndex`; the following behaviors are contract, not implementation detail:
 
 - **Read:** `Edm.DateTime` wire strings are recognized by a regex heuristic and parsed via `serverTimezone`; the `0001-01-01T00:00:00` sentinel maps to `null`. `Edm.Int64` stays a wire **string** (type information requires a schema). ValueStorage triples stay flat (`<X>_Base64Data` + `<X>_Type`).
-- **Write:** `Date` instances convert to naive ISO in `serverTimezone` (value heuristic — applies with no index, and to entity sets / fields missing from a loaded index). `bigint` serializes as the `Edm.Int64` wire string. `null` is passed through as-is — no sentinel without a schema; pass `ONEC_EMPTY_DATE` explicitly to clear a date.
+- **Write:** `Date` instances convert to naive ISO in `serverTimezone` (value heuristic — applies with no index, and to entity sets / fields missing from a loaded index). `bigint` serializes as the `Edm.Int64` wire string. `null` is passed through as-is — no sentinel without a schema; pass `ONEC_EMPTY_DATE` explicitly to clear a date. A number that is not finite (`NaN`, `±Infinity`) anywhere in the body is refused with `InvalidArgumentError` naming its path, before any request of the write — JSON has no such number, and `JSON.stringify` would send it as `null`.
 - `shape: { dateMode: 'string' }` disables date handling on **both** paths.
 - `validateOnWrite: true` without a `metadataIndex` throws `InvalidArgumentError` at construction.
 

@@ -1,10 +1,11 @@
 import type { DateMode } from './connection.js'
+import { InvalidArgumentError } from './errors.js'
 import { setOwn } from './own-key.js'
 import { schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import { isDate } from './url-builder.js'
-import type { EntitySchema, MetadataIndex } from './validate.js'
+import { type EntitySchema, type MetadataIndex, numberObjectValue } from './validate.js'
 
 /** Transform a single Edm.DateTime field value into wire form. */
 function transformDateTime(v: unknown, tz: string): unknown {
@@ -61,17 +62,66 @@ function isPlainObject(v: object): boolean {
 }
 
 /**
- * `JSON.stringify` replacer: serialize `bigint` as its decimal string — the
- * wire form of `Edm.Int64`. Without it `JSON.stringify` throws `TypeError`
- * on any bigint, breaking the `int64Mode: 'bigint'` read → write round-trip.
+ * A write body as the JSON 1С receives — `bigint` as its decimal string (the
+ * wire form of `Edm.Int64`; `JSON.stringify` throws on one otherwise, breaking
+ * the `int64Mode: 'bigint'` read → write round-trip), `JSON.stringify`'s own
+ * rules for everything else. `Date` is the transforms' above: its `toJSON`
+ * runs before a replacer sees it.
  *
- * NB: `Date` cannot be fixed the same way — `toJSON` runs BEFORE the
- * replacer sees the value, so date conversion lives in the transforms above.
+ * A number that is not finite (`NaN`, `±Infinity`, a `Number` object holding
+ * one) anywhere — what a `toJSON` returns included — is an
+ * `InvalidArgumentError` whose `argument` is its path (`Товары[1].Количество`):
+ * no JSON number carries one, and `JSON.stringify` would send it as `null`, a
+ * cleared value in 1С where an arithmetic slip was meant (#303). Serialized
+ * once, before any request of the write (`ODataV3Client.prepareWrite`), so a
+ * getter or a `toJSON` is read once, as it was. `undefined` where the body
+ * serializes to nothing (`undefined`, a function, a symbol), as
+ * `JSON.stringify` answers: no body goes then, as before.
  *
  * @internal
  */
-export function bigintToStringReplacer(_key: string, v: unknown): unknown {
-  return typeof v === 'bigint' ? String(v) : v
+export function serializeWriteBody(body: unknown): string | undefined {
+  // The path of each object or array the serialization has entered, by identity — what a field's is built on.
+  const paths = new WeakMap<object, string>()
+  const json: string | undefined = JSON.stringify(body, function (this: unknown, key: string, v: unknown): unknown {
+    const at = pathOf(paths, this, key)
+    const n = typeof v === 'number' ? v : numberObjectValue(v)
+    if (n !== undefined) {
+      if (!Number.isFinite(n)) throw nonFiniteError(at, n)
+      return n // a Number object as the number it holds — its `valueOf` read once
+    }
+    if (typeof v === 'bigint') return String(v)
+    if (typeof v === 'object' && v !== null) paths.set(v, at)
+    return v
+  })
+  return json
+}
+
+/** The path of `key` under `holder` — `''` for the body itself (its holder is `JSON.stringify`'s own wrapper). */
+function pathOf(paths: WeakMap<object, string>, holder: unknown, key: string): string {
+  const parent = typeof holder === 'object' && holder !== null ? paths.get(holder) : undefined
+  if (parent === undefined) return key
+  if (Array.isArray(holder)) return `${parent}[${key}]`
+  return parent === '' ? key : `${parent}.${key}`
+}
+
+function nonFiniteError(at: string, n: number): InvalidArgumentError {
+  const where = at === '' ? 'the write body' : `field ${JSON.stringify(at)}`
+  return new InvalidArgumentError(
+    `Cannot write ${String(n)} in ${where}: JSON has no such number, and it would reach 1С as null`,
+    { argument: at, received: n },
+  )
+}
+
+/**
+ * A write body already serialized by {@link serializeWriteBody} — what
+ * `prepareWrite` hands the transport, so the body is checked before any
+ * request of the write and serialized only once.
+ *
+ * @internal
+ */
+export class SerializedBody {
+  constructor(readonly json: string | undefined) {}
 }
 
 /** Type guard for the grouped ValueStorage read form `{ contentType, base64Data }`. */
