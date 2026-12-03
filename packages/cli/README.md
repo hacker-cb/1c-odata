@@ -75,9 +75,12 @@ By default `1c-odata fetch` retries a network failure or a `502` / `503` up to 3
 
 Each target is `{ connection, include?, fetchTimeout?, fetchRetry? }` — `include` is a glob whitelist of entity-type names (`Catalog_*`), and the dependency closure auto-expands.
 
-The config is loaded with [c12](https://github.com/unjs/c12), so it may be layered: `$production` / `$development` / `$env: { <name>: … }` applied under `NODE_ENV`, `extends: ['./base.config.ts']`, a `.1c-odatarc`. Objects merge key by key; a list — `include`, `fetchRetry.retryableStatuses` — is taken whole from the layer above, never concatenated with the one below, and `[]` empties it (an empty `include` is no whitelist: the whole base). Two exceptions are c12's own: `extends` lists are joined, every layer they name loaded; and `$<name>` with `$env.<name>` for the same environment are combined shallowly — a top-level key set in both, `fetchRetry` say, is taken whole from `$env.<name>`.
+The config is loaded with [c12](https://github.com/unjs/c12), so it may be layered: `$production` / `$development` / `$env: { <name>: … }` applied under `NODE_ENV`, `extends: ['./base.config.ts']`, a `.1c-odatarc`. Objects merge key by key; a list — `include`, `fetchRetry.retryableStatuses` — is taken whole from the layer above, never concatenated with the one below, and `[]` empties it (an empty `include` is no whitelist: the whole base). Two exceptions are c12's own: two `extends` lists are joined, every layer they name loaded (a single path over another replaces it); and `$<name>` with `$env.<name>` for the same environment are combined shallowly — a top-level key set in both, `fetchRetry` say, is taken whole from `$env.<name>`.
 
 ```ts
+import { defineCodegenConfig } from '@1c-odata/cli'
+import { parseConnectionUrl } from '@1c-odata/client'
+
 const trade = { ...parseConnectionUrl(process.env.ONEC_URL ?? ''), serverTimezone: 'Europe/Moscow' }
 
 export default defineCodegenConfig({

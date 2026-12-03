@@ -288,9 +288,32 @@ describe('loadConfig — config layers replace arrays (#321)', () => {
     expect(c.fetchTimeout).toBe(5000)
   })
 
-  it('keeps a target named constructor', async () => {
-    const c = await loadUnder(undefined, `export default { targets: { constructor: { connection: ${VALID_CONN} } } }`)
-    expect(Object.keys(c.targets)).toEqual(['constructor'])
+  it('keeps a target named constructor that a layer merges into the base targets', async () => {
+    const c = await loadUnder(
+      'production',
+      config(`$production: { targets: { constructor: { connection: ${VALID_CONN} } } },`),
+    )
+    expect(Object.keys(c.targets).sort()).toEqual(['constructor', 'x'])
+  })
+
+  it('a single extends path over another replaces it, as under defu', async () => {
+    writeFileSync(join(tmp, 'dev.config.ts'), `export default { targets: { dev: { connection: ${VALID_CONN} } } }`)
+    writeFileSync(join(tmp, 'prod.config.ts'), `export default { targets: { prod: { connection: ${VALID_CONN} } } }`)
+    const c = await loadUnder(
+      'production',
+      `export default { extends: './dev.config.ts', $production: { extends: './prod.config.ts' } }`,
+    )
+    expect(Object.keys(c.targets)).toEqual(['prod'])
+  })
+
+  it('a layer turning fetchRetry off between two policies leaves the upper one filled from the lowest, as under defu', async () => {
+    writeFileSync(join(tmp, 'off.config.ts'), `export default { fetchRetry: false }`)
+    writeFileSync(join(tmp, 'full.config.ts'), `export default { fetchRetry: ${POLICY} }`)
+    const c = await loadUnder(
+      undefined,
+      `export default { extends: ['./off.config.ts', './full.config.ts'], fetchRetry: { retryableStatuses: [504] }, targets: { x: { connection: ${VALID_CONN} } } }`,
+    )
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [504], maxRetries: 3 })
   })
 
   it('a config replaces the lists of the layer it extends', async () => {

@@ -128,35 +128,32 @@ function validateTarget(name: string, target: CodegenTarget): void {
  * c12's default (`defu`) concatenates arrays instead. A `null` or `undefined`
  * leaves the lower layer's value, as under `defu`.
  *
- * One list is still joined, as c12 joins it: the top-level `extends`, which
- * c12 reads off the merged config to load the layers below — a `$production`
- * with an `extends` of its own adds to the base config's, never drops it.
+ * One list is still joined, as c12 joins it: the top-level `extends` where
+ * both layers give a list — c12 reads it off the merged config to load the
+ * layers below, so a `$production` with an `extends: [...]` of its own adds to
+ * the base config's; a single path over another replaces it, as under `defu`.
  */
 function mergeConfigLayers<T>(...layers: Array<T | null | undefined>): T {
-  let merged: Record<string, unknown> = {}
-  // Lowest first, so each higher layer lands over what is below it.
-  for (let i = layers.length - 1; i >= 0; i--) {
-    const layer = layers[i]
-    if (isPlainObject(layer)) merged = mergeOver(merged, layer, true)
-  }
-  return merged as T
+  // Highest first, as `defu` takes them: what is merged so far lands over each next layer down.
+  return layers.reduce<Record<string, unknown>>((merged, layer) => mergeOver(layer, merged, true), {}) as T
 }
 
-/** `upper` over `lower`, key by key, as {@link mergeConfigLayers} describes; `top` — the config's own level. */
-function mergeOver(
-  lower: Record<string, unknown>,
-  upper: Record<string, unknown>,
-  top = false,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...lower }
+/**
+ * `upper` over `lower`, key by key, as `defu` merges — `lower` copied whole,
+ * each set key of `upper` over it, two plain objects merged deeper — except
+ * that a list of `upper` replaces `lower`'s. A `lower` that is no plain
+ * object counts as `{}`; `top` — the config's own level.
+ */
+function mergeOver(lower: unknown, upper: Record<string, unknown>, top = false): Record<string, unknown> {
+  const out: Record<string, unknown> = isPlainObject(lower) ? { ...lower } : {}
   for (const key of Object.keys(upper)) {
     // Assigning `__proto__` would set the prototype; any other key, `constructor` too, is a plain own key.
     if (key === '__proto__') continue
     const value = upper[key]
     if (value === null || value === undefined) continue
     const below = out[key]
-    if (top && key === 'extends' && below !== undefined) {
-      out[key] = [...[value].flat(), ...[below].flat()]
+    if (top && key === 'extends' && Array.isArray(value) && Array.isArray(below)) {
+      out[key] = [...value, ...below]
     } else {
       out[key] = isPlainObject(value) && isPlainObject(below) ? mergeOver(below, value) : value
     }
