@@ -530,11 +530,11 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
         serverTimezone: 'Europe/Moscow',
         metadataIndex: index,
       })
-      const rows = await client
+      const { value } = await client
         .query<Record<string, unknown>>('AccumulationRegister_Товары/Balance()')
         .expand('Номенклатура')
         .get()
-      const item = rows[0]?.Номенклатура as Record<string, unknown>
+      const item = value[0]?.Номенклатура as Record<string, unknown>
       expect(item.Код).toBe(5) // Edm.Int64 per `int64Mode: 'number'` — schema-less it stayed the string "5"
       expect(item.Создан).toBeInstanceOf(Date)
     })
