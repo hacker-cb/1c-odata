@@ -27,6 +27,11 @@ export interface CreateDynamicClientOptions extends FetchMetadataIndexOptions {
    * `$metadata` download AND becomes the returned client's umbrella signal,
    * so one signal cancels everything. Set `client.signal` to use a different
    * umbrella signal for the client phase.
+   *
+   * The top-level `retry` and `timeout` apply to the `$metadata` download only
+   * (retries on by default there); `client.retry` and `client.timeout` apply to
+   * the returned client's requests — neither inherits the other, so the client
+   * keeps its own default of no retries unless `client.retry` is set.
    */
   client?: Pick<ClientOptions, 'timeout' | 'retry' | 'hooks' | 'signal'>
 }

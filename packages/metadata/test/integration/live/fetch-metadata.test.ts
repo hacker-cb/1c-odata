@@ -30,8 +30,10 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
 // alone, so any other failure, an HTTP error page among them, still shows at once — after a pause: a stalled
 // attempt fails at 30 s and the next starts afresh, the last at 100 s. Three attempts 20 s apart take at most
 // 130 s a test, 520 s for the four of this file — inside the 10-minute CI job, whose other packages run beside it.
-// The test timeout applies to each attempt.
-const DOWNLOAD = { timeout: 30_000 }
+// The test timeout applies to each attempt. The download's own retries are off (`retry: false`): a
+// broken-off read retried inside one attempt would eat its 60 s and leave vitest's retry, which owns
+// that budget, nothing to start afresh with.
+const DOWNLOAD = { timeout: 30_000, retry: false } as const
 // The condition is matched against the error's message (vitest takes no function here): a `TimeoutError` reads
 // "Request timed out after <n>ms", a `NetworkError` "Network error: …" — an `HTTPError` page reads neither.
 const STALL_TEST = {
