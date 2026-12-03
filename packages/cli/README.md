@@ -68,9 +68,12 @@ Both commands default to **all** targets; pass `-t` to pick one.
 |---|---|---|
 | `metadataDir` | `./metadata` | where `<target>.xml` snapshots are written / read |
 | `generatedDir` | `./generated` | where generated TS lands (`<target>/<kind>/<Name>.ts`) |
-| `fetchTimeout` | `120_000` | `1c-odata fetch` timeout in ms (per-target override available) |
+| `fetchTimeout` | `120_000` | `1c-odata fetch` timeout in ms, per attempt (per-target override available) |
+| `fetchRetry` | `DEFAULT_METADATA_RETRY_POLICY` | retry policy of the `$metadata` download (per-target override available); `false` — a single attempt |
 
-Each target is `{ connection, include?, fetchTimeout? }` — `include` is a glob whitelist of entity-type names (`Catalog_*`), and the dependency closure auto-expands.
+By default `1c-odata fetch` retries a network failure or a `502` / `503` up to 3 times (`DEFAULT_METADATA_RETRY_POLICY` from `@1c-odata/metadata`). `fetchTimeout` bounds each attempt, so a stand answering `503` slowly can hold a target for up to 4 × `fetchTimeout`. To bound a CI run, set `fetchRetry: false`, or a policy of your own — `{ ...DEFAULT_METADATA_RETRY_POLICY, maxRetries: 1 }`. A policy with an invalid field fails `loadConfig` with an `InvalidArgumentError` naming it.
+
+Each target is `{ connection, include?, fetchTimeout?, fetchRetry? }` — `include` is a glob whitelist of entity-type names (`Catalog_*`), and the dependency closure auto-expands.
 
 ## Programmatic use
 

@@ -342,4 +342,57 @@ describe('runFetch', () => {
     expect(spy.mock.calls[0]?.[0]?.timeout).toBe(10_000)
     spy.mockRestore()
   })
+  describe('fetchRetry (#310)', () => {
+    const conn = {
+      baseUrl: 'http://example.test/odata',
+      auth: { username: 'u', password: 'p' },
+      serverTimezone: 'Europe/Moscow',
+    }
+    const policy = { ...metadata.DEFAULT_METADATA_RETRY_POLICY, maxRetries: 1 }
+
+    async function retryPassed(config: Parameters<typeof runFetch>[0]['config']): Promise<unknown> {
+      const spy = vi.spyOn(metadata, 'fetchMetadataXml').mockResolvedValueOnce('<edmx:Edmx/>')
+      try {
+        await runFetch({ cwd: tmp, config })
+        expect(spy).toHaveBeenCalledOnce()
+        const args = spy.mock.calls[0]?.[0]
+        return args && 'retry' in args ? args.retry : 'absent'
+      } finally {
+        spy.mockRestore()
+      }
+    }
+
+    it('passes no retry when none is configured — fetchMetadataXml keeps its default', async () => {
+      expect(await retryPassed({ targets: { x: { connection: conn } } })).toBe('absent')
+    })
+
+    it('passes the config-level fetchRetry', async () => {
+      expect(await retryPassed({ fetchRetry: policy, targets: { x: { connection: conn } } })).toEqual(policy)
+      expect(await retryPassed({ fetchRetry: false, targets: { x: { connection: conn } } })).toBe(false)
+    })
+
+    it('a per-target fetchRetry beats the config-level one, false included', async () => {
+      expect(await retryPassed({ fetchRetry: policy, targets: { x: { connection: conn, fetchRetry: false } } })).toBe(
+        false,
+      )
+      expect(
+        await retryPassed({ fetchRetry: false, targets: { x: { connection: conn, fetchRetry: policy } } }),
+      ).toEqual(policy)
+    })
+
+    it('fetchRetry: false makes a single attempt against a 503', async () => {
+      let n = 0
+      server.use(
+        http.get('http://example.test/odata/$metadata', () => {
+          n++
+          return HttpResponse.text('down', { status: 503 })
+        }),
+      )
+      const err = await rejection(
+        runFetch({ cwd: tmp, config: { fetchRetry: false, targets: { x: { connection: conn } } } }),
+      )
+      expect((err as HTTPError).status).toBe(503)
+      expect(n).toBe(1)
+    })
+  })
 })

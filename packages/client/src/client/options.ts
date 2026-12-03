@@ -1,4 +1,5 @@
 import type { AuthOptions } from '../auth/basic.js'
+import { InvalidArgumentError } from '../errors.js'
 import type { RequestHooks } from '../hooks/types.js'
 
 /**
@@ -44,7 +45,12 @@ export interface ClientOptions {
    */
   timeout?: number
 
-  /** Retry policy. `undefined` (default) means no retries. */
+  /**
+   * Retry policy. `undefined` (default) means no retries. Checked when the
+   * client is created: a policy with a missing or invalid field (`maxRetries`
+   * not a non-negative integer, a non-finite delay…) is an
+   * `InvalidArgumentError` naming that field.
+   */
   retry?: RetryPolicy
 
   /** Logging / metrics / header injection hooks. */
@@ -63,7 +69,10 @@ export interface RequestOptions {
   signal?: AbortSignal
   /** Override timeout. `0` = disable. What it bounds: `ClientOptions.timeout`. */
   timeout?: number
-  /** Override retry policy. `false` = disable retries for this call. */
+  /**
+   * Override retry policy. `false` = disable retries for this call. An invalid
+   * policy fails the call with an `InvalidArgumentError` before any request.
+   */
   retry?: RetryPolicy | false
 }
 
@@ -111,6 +120,60 @@ export const DEFAULT_RETRY_POLICY: Readonly<RetryPolicy> = Object.freeze<RetryPo
   backoffMultiplier: 2,
   jitter: 'full',
 })
+
+const RETRYABLE_METHODS: readonly string[] = ['GET', 'PUT', 'DELETE', 'PATCH', 'POST']
+
+/**
+ * Check a retry setting — `ClientOptions.retry`, `RequestOptions.retry`, the
+ * `$metadata` download's `retry` — before any request is made under it:
+ * `undefined` and `false` (retries off) or a whole {@link RetryPolicy}.
+ * Throws `InvalidArgumentError` naming the field (`<argument>.<field>`)
+ * otherwise. Without it a `maxRetries` of `NaN` never stops retrying a
+ * persistent `503` (`attempt >= NaN` is never true), and `retry: true` fails
+ * the first retryable error with a `TypeError`.
+ *
+ * - `maxRetries` — a non-negative integer;
+ * - `initialDelayMs`, `maxDelayMs`, `backoffMultiplier` — finite, non-negative;
+ * - `retryableStatuses` — an array of integers;
+ * - `retryableMethods` — an array of `GET` / `PUT` / `DELETE` / `PATCH` / `POST`
+ *   (upper case: the method a request is sent with);
+ * - `jitter` — `'full'` or `'none'`.
+ *
+ * Not public API: reached through the `/internal` subpath of this package. It
+ * carries no internal-marker JSDoc tag on purpose — `stripInternal` would drop
+ * it from the `.d.ts` that subpath re-exports.
+ */
+export function assertRetryPolicy(value: unknown, argument: string): asserts value is RetryPolicy | false | undefined {
+  if (value === undefined || value === false) return
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new InvalidArgumentError(
+      `${argument} must be a RetryPolicy object or false — e.g. DEFAULT_RETRY_POLICY from @1c-odata/client, or { ...DEFAULT_RETRY_POLICY, maxRetries: 5 }`,
+      { argument, received: value },
+    )
+  }
+  const p = value as Record<string, unknown>
+  const fail = (field: string, what: string): never => {
+    throw new InvalidArgumentError(`${argument}.${field} must be ${what}`, {
+      argument: `${argument}.${field}`,
+      received: p[field],
+    })
+  }
+  if (!Number.isSafeInteger(p.maxRetries) || (p.maxRetries as number) < 0) fail('maxRetries', 'a non-negative integer')
+  for (const field of ['initialDelayMs', 'maxDelayMs', 'backoffMultiplier']) {
+    const v = p[field]
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) fail(field, 'a finite non-negative number')
+  }
+  if (!Array.isArray(p.retryableStatuses) || !p.retryableStatuses.every((s) => Number.isInteger(s))) {
+    fail('retryableStatuses', 'an array of integer HTTP statuses')
+  }
+  if (
+    !Array.isArray(p.retryableMethods) ||
+    !p.retryableMethods.every((m) => typeof m === 'string' && RETRYABLE_METHODS.includes(m))
+  ) {
+    fail('retryableMethods', `an array of ${RETRYABLE_METHODS.join(' / ')}`)
+  }
+  if (p.jitter !== 'full' && p.jitter !== 'none') fail('jitter', `'full' or 'none'`)
+}
 
 /**
  * Per-mutation options. Extends RequestOptions with optimistic-concurrency

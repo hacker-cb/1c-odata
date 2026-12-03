@@ -8,6 +8,9 @@ import { rejection } from './_helpers.js'
 
 let tmp: string
 
+/** A whole RetryPolicy as config-file source — the shape of DEFAULT_METADATA_RETRY_POLICY. */
+const POLICY = `{ maxRetries: 3, retryableStatuses: [502, 503], retryableMethods: ['GET'], initialDelayMs: 200, maxDelayMs: 5000, backoffMultiplier: 2, jitter: 'full' }`
+
 const VALID_CONN = `{ baseUrl: 'http://example.test/odata', auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' }`
 
 beforeEach(() => {
@@ -143,6 +146,37 @@ export default defineCodegenConfig({
     expect(iae.argument).toBe('serverTimezone')
     expect(iae.received).toBe('FooBar/Baz')
     expect(iae.cause).toBeInstanceOf(InvalidArgumentError)
+  })
+
+  it('rejects an invalid config-level fetchRetry, naming the field (#310)', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { fetchRetry: true, targets: { x: { connection: ${VALID_CONN} } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('fetchRetry')
+  })
+
+  it('rejects an invalid per-target fetchRetry, naming the target and the field (#310)', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { trade: { connection: ${VALID_CONN}, fetchRetry: { ...${POLICY}, maxRetries: Number.NaN } } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).message).toMatch(/Target "trade": fetchRetry\.maxRetries must be/)
+    expect((err as InvalidArgumentError).argument).toBe('fetchRetry.maxRetries')
+  })
+
+  it('accepts fetchRetry: false and a policy (#310)', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { fetchRetry: false, targets: { x: { connection: ${VALID_CONN}, fetchRetry: { ...${POLICY}, maxRetries: 1 } } } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.fetchRetry).toBe(false)
+    expect(config.targets.x?.fetchRetry).toMatchObject({ maxRetries: 1 })
   })
 
   it('auto-sources .env.local from cwd before evaluating config', async () => {

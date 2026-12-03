@@ -36,10 +36,13 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
   const errors: unknown[] = []
   await mapWithConcurrency(targets, FETCH_CONCURRENCY, async ([name, target], index) => {
     try {
+      // `undefined` at both levels leaves fetchMetadataXml its default policy.
+      const retry = target.fetchRetry ?? opts.config.fetchRetry
       const xml = await fetchMetadataXml({
         baseUrl: target.connection.baseUrl,
         auth: connectionAuth(target.connection),
         timeout: target.fetchTimeout ?? defaultTimeout,
+        ...(retry !== undefined ? { retry } : {}),
       })
       await writeOneFile(join(metadataDir, `${name}.xml`), xml)
     } catch (e) {

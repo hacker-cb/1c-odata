@@ -1,4 +1,5 @@
-import { type Connection, InvalidArgumentError, validateConnection } from '@1c-odata/client'
+import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
+import { assertRetryPolicy } from '@1c-odata/client/internal'
 import { loadConfig as c12Load } from 'c12'
 
 /**
@@ -20,6 +21,11 @@ export interface CodegenTarget {
   include?: string[]
   /** Per-target override of `fetchTimeout` (ms) for `1c-odata fetch`. */
   fetchTimeout?: number
+  /**
+   * Per-target override of `fetchRetry` for `1c-odata fetch` — `false` here
+   * makes a single attempt for this target whatever the config-level value.
+   */
+  fetchRetry?: RetryPolicy | false
 }
 
 /**
@@ -36,8 +42,18 @@ export interface CodegenConfig {
   metadataDir?: string
   /** Directory for generated TS files. Default: `./generated`. */
   generatedDir?: string
-  /** Default timeout for `1c-odata fetch` (ms). Default: `120_000`. */
+  /**
+   * Default timeout for `1c-odata fetch` (ms), per attempt. Default: `120_000`.
+   */
   fetchTimeout?: number
+  /**
+   * Retry policy of the `$metadata` download in `1c-odata fetch`. Default:
+   * `DEFAULT_METADATA_RETRY_POLICY` from `@1c-odata/metadata` — up to 3
+   * retries on a network failure or a `502` / `503`. `fetchTimeout` bounds each
+   * attempt, so a base answering `503` slowly can take up to `1 + maxRetries`
+   * times it; `false` makes a single attempt. Checked by `loadConfig`.
+   */
+  fetchRetry?: RetryPolicy | false
   /** Map of target name → codegen target. */
   targets: Record<string, CodegenTarget>
 }
@@ -77,9 +93,9 @@ export interface LoadResult {
 }
 
 /**
- * Validate one codegen target's connection, re-throwing as a prefixed
- * `InvalidArgumentError` so CLI output names the bad record and callers keep
- * the typed class identity (C-4 contract).
+ * Validate one codegen target — its connection and its `fetchRetry` —
+ * re-throwing as a prefixed `InvalidArgumentError` so CLI output names the bad
+ * record and callers keep the typed class identity (C-4 contract).
  */
 function validateTarget(name: string, target: CodegenTarget): void {
   // Name the missing `connection` explicitly — the most likely migration
@@ -91,6 +107,7 @@ function validateTarget(name: string, target: CodegenTarget): void {
   }
   try {
     validateConnection(target.connection)
+    assertRetryPolicy(target.fetchRetry, 'fetchRetry')
   } catch (e) {
     if (e instanceof InvalidArgumentError) {
       const opts: ConstructorParameters<typeof InvalidArgumentError>[1] = { cause: e }
@@ -114,6 +131,8 @@ function validateTarget(name: string, target: CodegenTarget): void {
  *   - `targets` is a non-empty object
  *   - each `target.connection` passes `validateConnection` (baseUrl without
  *     userinfo, non-empty auth, valid IANA serverTimezone)
+ *   - `fetchRetry`, config-level and per target, is `false` or a whole
+ *     `RetryPolicy`
  *
  * Connection.serverTimezone is required (no default applied). Wrong timezone
  * produces silent DateTime parse drift, so the library forces an explicit
@@ -138,6 +157,7 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
   if (!config?.targets || Object.keys(config.targets).length === 0) {
     throw new Error(`Config at ${result.configFile} must declare at least one target`)
   }
+  assertRetryPolicy(config.fetchRetry, 'fetchRetry')
   // Validate each target's connection — per-target so CLI output names the
   // bad record (see validateTarget).
   for (const [name, target] of Object.entries(config.targets)) {

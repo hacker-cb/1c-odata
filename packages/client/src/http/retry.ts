@@ -1,4 +1,4 @@
-import type { RequestOptions, RetryPolicy } from '../client/options.js'
+import { assertRetryPolicy, type RequestOptions, type RetryPolicy } from '../client/options.js'
 import { BusinessError, HTTPError, NetworkError, TimeoutError } from '../errors.js'
 import { timerDelay } from './timer.js'
 import {
@@ -21,6 +21,10 @@ interface RetryWrapperOpts extends TransportOptions, RequestOptions {}
  * (`config.signal`) or the client's (`callOpts.signal`): it ends at once with
  * the abort's reason, and no next attempt starts (its `beforeRequest` is never
  * called).
+ *
+ * The policy is checked before the first attempt (`assertRetryPolicy`): one
+ * that is not a whole `RetryPolicy` — `maxRetries: NaN`, `retry: true` — is an
+ * `InvalidArgumentError`, and no request is made.
  */
 export async function requestWithRetry(config: RequestConfig, callOpts: RetryWrapperOpts): Promise<RawResponse> {
   const policy = resolvePolicy(callOpts.retry)
@@ -64,6 +68,7 @@ function mayRetry(
 }
 
 function resolvePolicy(r: RetryPolicy | false | undefined): RetryPolicy | undefined {
+  assertRetryPolicy(r, 'retry')
   if (r === false) return undefined
   return r
 }
