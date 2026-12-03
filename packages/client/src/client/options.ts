@@ -133,10 +133,13 @@ const RETRYABLE_METHODS: Record<RetryPolicy['retryableMethods'][number], true> =
 }
 const METHOD_NAMES = Object.keys(RETRYABLE_METHODS)
 
-/** Whether `v` is an array every index of which — a hole included — holds an item `ok` accepts. */
+/**
+ * Whether `v` is an array every index of which holds an own item `ok` accepts —
+ * a hole is refused, even one `Array.prototype` would fill.
+ */
 function everyItem(v: unknown, ok: (item: unknown) => boolean): boolean {
   if (!Array.isArray(v)) return false
-  for (let i = 0; i < v.length; i++) if (!(i in v) || !ok(v[i])) return false
+  for (let i = 0; i < v.length; i++) if (!Object.hasOwn(v, i) || !ok(v[i])) return false
   return true
 }
 

@@ -163,6 +163,23 @@ describe('requestWithRetry checks its policy before the first attempt (#308)', (
     expect(s.calls()).toBe(2)
   })
 
+  it('a hole is refused even where Array.prototype fills that index', async () => {
+    const proto = Array.prototype as unknown as Record<number, unknown>
+    proto[0] = 503
+    try {
+      const holey = { ...valid, retryableStatuses: new Array(1) as number[] }
+      expect(() => assertRetryPolicy(holey, 'retry')).toThrow(InvalidArgumentError)
+      const s = always503()
+      await expect(requestWithRetry(config, { retry: holey })).rejects.toMatchObject({
+        name: 'InvalidArgumentError',
+        argument: 'retry.retryableStatuses',
+      })
+      expect(s.calls()).toBe(0)
+    } finally {
+      delete proto[0]
+    }
+  })
+
   it('a valid policy still stops after maxRetries', async () => {
     const s = always503()
     await expect(requestWithRetry(config, { retry: { ...valid, maxRetries: 2 } })).rejects.toMatchObject({

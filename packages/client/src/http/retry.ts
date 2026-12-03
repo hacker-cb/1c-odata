@@ -76,7 +76,7 @@ function mayRetry(
 function resolvePolicy(r: RetryPolicy | false | undefined): RetryPolicy | undefined {
   if (r === undefined || r === false) return undefined
   if (r === null || typeof r !== 'object' || Array.isArray(r)) assertRetryPolicy(r, 'retry') // throws
-  const copy = (v: unknown): unknown => (Array.isArray(v) ? Array.from(v) : v)
+  const copy = (v: unknown): unknown => (Array.isArray(v) ? ownItems(v) : v)
   const snapshot = {
     maxRetries: r.maxRetries,
     retryableStatuses: copy(r.retryableStatuses),
@@ -88,6 +88,16 @@ function resolvePolicy(r: RetryPolicy | false | undefined): RetryPolicy | undefi
   }
   assertRetryPolicy(snapshot, 'retry')
   return snapshot
+}
+
+/**
+ * A copy of `arr` with its own items only: a hole stays a hole for the check to
+ * refuse (`Array.from` or `slice` would fill it from `Array.prototype`).
+ */
+function ownItems(arr: unknown[]): unknown[] {
+  const out: unknown[] = new Array(arr.length)
+  for (let i = 0; i < arr.length; i++) if (Object.hasOwn(arr, i)) out[i] = arr[i]
+  return out
 }
 
 function applyJitter(delay: number, mode: 'full' | 'none'): number {
