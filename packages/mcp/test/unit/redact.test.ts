@@ -38,6 +38,17 @@ describe('stripUrlUserinfo', () => {
     expect(stripUrlUserinfo('http://host/odata/')).toBe('http://host/odata/')
   })
 
+  // #320: the parsed URL drops an empty `?` / `#` and the fragment — the raw tail is kept for the root check.
+  it.each([
+    ['http://u:p@host/odata/standard.odata#x', 'http://host/odata/standard.odata#x'],
+    ['http://u:p@host/odata/standard.odata#', 'http://host/odata/standard.odata#'],
+    ['http://u:p@host/odata/standard.odata?', 'http://host/odata/standard.odata?'],
+    ['http://u:p@host/odata/standard.odata?a=1#b', 'http://host/odata/standard.odata?a=1#b'],
+    ['http://u:p%3Fq%23@host/odata/standard.odata', 'http://host/odata/standard.odata'],
+  ])('strips the userinfo of %s and nothing else', (url, stripped) => {
+    expect(stripUrlUserinfo(url)).toBe(stripped)
+  })
+
   it('returns non-URL input unchanged', () => {
     expect(stripUrlUserinfo('not a url')).toBe('not a url')
   })

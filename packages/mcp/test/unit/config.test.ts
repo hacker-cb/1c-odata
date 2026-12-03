@@ -202,6 +202,30 @@ describe('loadConfig / saveConfig', () => {
     expect(conns.blank?.label).toBeUndefined()
     expect(conns.nonString?.label).toBeUndefined()
   })
+
+  it('trims a hand-written base URL on load, as every add trims the one it stores (#320)', () => {
+    writeFileSync(
+      configPath(dir),
+      JSON.stringify({
+        connections: {
+          spaced: { baseUrl: ' http://h/odata/standard.odata\n', login: 'u', serverTimezone: 'Europe/Moscow' },
+        },
+      }),
+    )
+    expect(loadConfig(dir).connections.spaced?.baseUrl).toBe('http://h/odata/standard.odata')
+  })
+
+  it('keeps the fragment of a hand-written base URL whose userinfo it strips, for the root check to refuse (#320)', () => {
+    writeFileSync(
+      configPath(dir),
+      JSON.stringify({
+        connections: {
+          hashed: { baseUrl: 'http://u:p@h/odata/standard.odata#x', login: 'u', serverTimezone: 'Europe/Moscow' },
+        },
+      }),
+    )
+    expect(loadConfig(dir).connections.hashed?.baseUrl).toBe('http://h/odata/standard.odata#x')
+  })
 })
 
 describe('connectionLabel', () => {

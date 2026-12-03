@@ -306,7 +306,9 @@ function normalizeEntry(conn: unknown): StoredConnection | undefined {
   // carry a blank or non-string label); blank ⇒ name fallback at display time.
   const label = typeof c.label === 'string' ? c.label.trim() : ''
   return {
-    baseUrl: stripUrlUserinfo(c.baseUrl),
+    // Trimmed, as every add trims what it stores: a hand-written " http://…" kept working while the
+    // service-root check let whitespace at the ends through, and the check refuses it now (#320).
+    baseUrl: stripUrlUserinfo(c.baseUrl.trim()),
     login: c.login,
     serverTimezone: c.serverTimezone,
     ...(label !== '' ? { label } : {}),

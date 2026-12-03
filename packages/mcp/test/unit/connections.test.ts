@@ -97,6 +97,27 @@ describe('upsertConnection', () => {
     expect(loadConfig(dir).connections.trade?.serverTimezone).toBe('Europe/Moscow')
   })
 
+  // #320: the userinfo was stripped by rebuilding the URL, which dropped a fragment or an empty `?` — the same
+  // root was refused without `u:p@` and saved with it.
+  it.each([
+    'http://host/odata/standard.odata#x',
+    'http://u:p@host/odata/standard.odata#x',
+    'http://u:p@host/odata/standard.odata?',
+    'http://u:p@host/odata/standard.odata#',
+    'ftp://u:p@host/odata/standard.odata',
+  ])('refuses %s, credentials or not, and saves nothing', async (baseUrl) => {
+    await expect(upsertConnection({ ...base, baseUrl, dataDir: dir, name: 'trade' })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'baseUrl',
+    })
+    expect(loadConfig(dir).connections.trade).toBeUndefined()
+  })
+
+  it('trims whitespace at the ends of baseUrl, as it always has', async () => {
+    await upsertConnection({ ...base, baseUrl: ' http://host/odata/standard.odata\n', dataDir: dir, name: 'trade' })
+    expect(loadConfig(dir).connections.trade?.baseUrl).toBe('http://host/odata/standard.odata')
+  })
+
   it('strips userinfo from baseUrl before saving', async () => {
     await upsertConnection({ ...base, dataDir: dir, name: 'trade', baseUrl: 'http://u:p@host/odata' })
     expect(loadConfig(dir).connections.trade?.baseUrl).toBe('http://host/odata')

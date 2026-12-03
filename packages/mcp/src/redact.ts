@@ -18,14 +18,19 @@ export function errorText(err: unknown): string {
  * Remove any `user:password@` userinfo from a URL, returning a clean base URL.
  * Defense in depth for a `config.json` that was hand-edited or migrated with
  * credentials in the URL — keeps them out of memory, requests, and tool output.
+ *
+ * Nothing else is dropped: a query or fragment — an empty `?` or `#` included,
+ * which a parsed `URL` loses — is kept as written, so the service-root check
+ * after it refuses `http://u:p@host/…#x` as it refuses `http://host/…#x` (#320).
  */
 export function stripUrlUserinfo(url: string): string {
   try {
     const parsed = new URL(url)
     if (parsed.username === '' && parsed.password === '') return url
-    parsed.username = ''
-    parsed.password = ''
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`
+    // With userinfo parsed, the authority held no raw `?` / `#` (either would
+    // have ended it), so the first one in the string opens the query or fragment.
+    const tail = /[?#][\s\S]*$/.exec(url)?.[0] ?? ''
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${tail}`
   } catch {
     return url
   }

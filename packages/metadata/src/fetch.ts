@@ -8,7 +8,7 @@ import {
   normalizeBaseUrl,
   type RetryPolicy,
 } from '@1c-odata/client'
-import { assertBareBaseUrl, requestWithRetry } from '@1c-odata/client/internal'
+import { assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -87,8 +87,9 @@ export interface FetchMetadataXmlOptions {
  * @public
  */
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
-  // `$metadata` is appended to the root: a query or fragment there would come before it (#309).
-  assertBareBaseUrl(opts.baseUrl, 'baseUrl')
+  // `$metadata` is appended to the root as written: a query or fragment would come before it (#309), whitespace
+  // at an end change the address, and an `undefined` from untyped code fail as a bare TypeError (#320).
+  assertServiceRoot(opts.baseUrl, 'baseUrl')
   const trimmedBase = normalizeBaseUrl(opts.baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry

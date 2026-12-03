@@ -53,6 +53,19 @@ describe('validateConnection', () => {
     expect(e.received).toBeUndefined()
   })
 
+  // #320: a root used as written — whitespace at an end, or a scheme 1С does not serve, fails here, not at the first request.
+  it.each([
+    ['https://example.com/odata/standard.odata ', /must not begin or end with whitespace/],
+    [' https://example.com/odata/standard.odata', /must not begin or end with whitespace/],
+    ['ftp://example.com/odata/standard.odata', /must be an http: or https: URL/],
+    ['file:///odata/standard.odata', /must be an http: or https: URL/],
+  ])('throws on baseUrl %j', (baseUrl, message) => {
+    const e = expectThrow(() => validateConnection({ ...VALID, baseUrl }))
+    expect(e.argument).toBe('baseUrl')
+    expect(e.message).toMatch(message)
+    expect(e.message).not.toContain('example.com')
+  })
+
   it('throws on missing auth', () => {
     const { auth, ...rest } = VALID
     expect(() => validateConnection(rest)).toThrow(/auth is required/)
