@@ -38,7 +38,8 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
     try {
       // `undefined` at both levels leaves fetchMetadataXml its default policy;
       // `=== undefined`, not `??`, so a target's `null` is checked, not skipped.
-      const retry = target.fetchRetry === undefined ? opts.config.fetchRetry : target.fetchRetry
+      const own = target.fetchRetry
+      const retry = own === undefined ? opts.config.fetchRetry : own
       const xml = await fetchMetadataXml({
         baseUrl: target.connection.baseUrl,
         auth: connectionAuth(target.connection),

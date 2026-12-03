@@ -27,15 +27,8 @@ interface RetryWrapperOpts extends TransportOptions, RequestOptions {}
  * `InvalidArgumentError`, and no request is made.
  */
 export async function requestWithRetry(config: RequestConfig, callOpts: RetryWrapperOpts): Promise<RawResponse> {
-  const checked = resolvePolicy(callOpts.retry)
-  if (!checked) return request(config, callOpts)
-  // A copy of what was checked: the caller's object may change while the call
-  // runs, and a `maxRetries` turned `NaN` mid-call must not unbound the loop.
-  const policy: RetryPolicy = {
-    ...checked,
-    retryableStatuses: [...checked.retryableStatuses],
-    retryableMethods: [...checked.retryableMethods],
-  }
+  const policy = resolvePolicy(callOpts.retry)
+  if (!policy) return request(config, callOpts)
 
   // `maxDelayMs` caps every pause, the first one included.
   let delayMs = Math.min(policy.initialDelayMs, policy.maxDelayMs)
@@ -74,10 +67,27 @@ function mayRetry(
   return (e instanceof HTTPError && policy.retryableStatuses.includes(e.status)) || e instanceof NetworkError
 }
 
+/**
+ * The policy a call retries under, or `undefined` for none. What is checked
+ * and used is a copy, each field read once: the caller's object may change
+ * while the call runs (or answer through a getter), and a `maxRetries` turned
+ * `NaN` after the check must not unbound the loop.
+ */
 function resolvePolicy(r: RetryPolicy | false | undefined): RetryPolicy | undefined {
-  assertRetryPolicy(r, 'retry')
-  if (r === false) return undefined
-  return r
+  if (r === undefined || r === false) return undefined
+  if (r === null || typeof r !== 'object' || Array.isArray(r)) assertRetryPolicy(r, 'retry') // throws
+  const copy = (v: unknown): unknown => (Array.isArray(v) ? Array.from(v) : v)
+  const snapshot = {
+    maxRetries: r.maxRetries,
+    retryableStatuses: copy(r.retryableStatuses),
+    retryableMethods: copy(r.retryableMethods),
+    initialDelayMs: r.initialDelayMs,
+    maxDelayMs: r.maxDelayMs,
+    backoffMultiplier: r.backoffMultiplier,
+    jitter: r.jitter,
+  }
+  assertRetryPolicy(snapshot, 'retry')
+  return snapshot
 }
 
 function applyJitter(delay: number, mode: 'full' | 'none'): number {

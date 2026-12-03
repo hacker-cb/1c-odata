@@ -123,7 +123,8 @@ describe('requestWithRetry checks its policy before the first attempt (#308)', (
   })
 
   it('a policy changed while the call runs does not unbound it', async () => {
-    const shared: RetryPolicy = { ...valid, maxRetries: 1 }
+    // Arrays of its own: the default's are frozen.
+    const shared: RetryPolicy = { ...valid, maxRetries: 1, retryableStatuses: [503], retryableMethods: ['GET'] }
     let n = 0
     server.use(
       http.get(`${base}/Catalog_X`, () => {
@@ -135,6 +136,31 @@ describe('requestWithRetry checks its policy before the first attempt (#308)', (
     )
     await expect(requestWithRetry(config, { retry: shared })).rejects.toMatchObject({ status: 503 })
     expect(n).toBe(2)
+  })
+
+  it('a field read through a getter is read once, before the check', async () => {
+    let reads = 0
+    const tricky = {
+      ...valid,
+      get maxRetries() {
+        reads++
+        return reads === 1 ? 1 : Number.NaN
+      },
+    } as RetryPolicy
+    const s = always503()
+    await expect(requestWithRetry(config, { retry: tricky })).rejects.toMatchObject({ status: 503 })
+    expect(s.calls()).toBe(2)
+    expect(reads).toBe(1)
+  })
+
+  it('a policy whose fields come from its prototype is read whole', async () => {
+    const { maxRetries: _own, ...rest } = valid
+    const fromProto = Object.assign(Object.create({ maxRetries: 1 }), rest)
+    const s = always503()
+    await expect(requestWithRetry(config, { retry: fromProto as unknown as RetryPolicy })).rejects.toMatchObject({
+      status: 503,
+    })
+    expect(s.calls()).toBe(2)
   })
 
   it('a valid policy still stops after maxRetries', async () => {
