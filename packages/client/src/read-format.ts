@@ -218,8 +218,14 @@ export function wireSelect(
       add(`${at}${last}`)
     }
   }
-  if (out.length > 0)
-    for (const typeKey of compositeTypeKeys(index, root, expand)) if (!keptWhole(out, typeKey.owner)) add(typeKey.name)
+  // A root `*` / `**` keeps every field of the row, a reference's `_Type` among them: nothing to add.
+  if (out.length > 0 && !out.includes('*') && !out.includes('**')) {
+    for (const { name, owner } of compositeTypeKeys(index, root, expand)) {
+      // The owner named whole — bare, `/*` or `/**` — brings it; an ancestor named bare need not: `Договор` alone
+      // is the reference's value, not the entity it brings.
+      if (owner === '' || ![owner, `${owner}/*`, `${owner}/**`].some((n) => out.includes(n))) add(name)
+    }
+  }
   return out.length > 0 ? out : undefined
 }
 

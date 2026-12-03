@@ -497,7 +497,10 @@ function compositeTypeOf(
   if (!isCompositeReference(schema, base)) return undefined
   const typeKey = `${base}_Type`
   const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
-  return typeof named === 'string' && named !== '' ? typeNameOfRef(opts.metadataIndex, named) : undefined
+  // One entity's type, never a collection's: `Collection(…)` names no entity under `<P>_Expanded`.
+  return typeof named === 'string' && named !== '' && !named.startsWith('Collection(')
+    ? typeNameOfRef(opts.metadataIndex, named)
+    : undefined
 }
 
 function safeParse(s: string): unknown {

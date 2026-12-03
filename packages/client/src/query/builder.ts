@@ -132,7 +132,8 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * (`select(...[])`, or blank names only) sends no `$select` — all
    * properties, as 1С reads an empty `$select=` too.
    *
-   * With a `MetadataIndex` the `$select` sent is adjusted to what 1С reads: a
+   * With a `MetadataIndex` the `$select` `get()` / `count()` / `stream()` send
+   * (not `raw()`, which sends it as given) is adjusted to what 1С reads: a
    * ValueStorage `<X>` goes as its halves `<X>_Base64Data`, `<X>_Type`, and an
    * `expand()` through a reference of composite type (`Договор/Document_X/…`)
    * adds the reference's `Договор_Type` where the selection leaves it out — the

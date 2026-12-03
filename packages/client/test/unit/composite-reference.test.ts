@@ -127,6 +127,36 @@ describe('read-format — select and format through a composite reference', () =
       'Ключ/Ref_Key',
       'Ключ/Контрагент_Type',
     ])
+    // A navigation named whole brings its fields; a composite reference's value named bare does not bring its
+    // entity's — `Контрагент` is the reference, not the entity under `Контрагент_Expanded`.
+    expect(wireSelect(deep, 'Catalog_Обёртка', ['Ключ'], ['Ключ/Контрагент/Catalog_Контрагенты'])).toEqual(['Ключ'])
+    const nested: MetadataIndex = {
+      ...index,
+      schemas: {
+        ...index.schemas,
+        Catalog_Контрагенты: {
+          ...(index.schemas.Catalog_Контрагенты as EntitySchema),
+          properties: {
+            ...(index.schemas.Catalog_Контрагенты as EntitySchema).properties,
+            Основание: { type: 'Edm.String', nullable: true },
+            Основание_Type: { type: 'Edm.String', nullable: true },
+          },
+        },
+      },
+    }
+    expect(
+      wireSelect(
+        nested,
+        'Catalog_Ключи',
+        ['Контрагент', 'Контрагент/Catalog_Контрагенты/Код'],
+        ['Контрагент/Catalog_Контрагенты/Основание/Document_Договор'],
+      ),
+    ).toEqual([
+      'Контрагент',
+      'Контрагент/Catalog_Контрагенты/Код',
+      'Контрагент_Type',
+      'Контрагент/Catalog_Контрагенты/Основание_Type',
+    ])
     // A navigation, not a composite reference: nothing added.
     expect(wireSelect(index, 'Catalog_Контрагенты', ['Код'], ['Партнер'])).toEqual(['Код'])
   })
@@ -203,6 +233,7 @@ describe('parser — <P>_Expanded read with the type its row names (#302)', () =
       { Контрагент_Type: '' },
       { Контрагент_Type: 'StandardODATA.Undefined' },
       { Контрагент_Type: 5 },
+      { Контрагент_Type: 'Collection(StandardODATA.Catalog_Контрагенты)' },
     ]) {
       expect(rows({ value: [{ ...named, Контрагент_Expanded: { Код: '1x' } }] })[0]?.Контрагент_Expanded).toEqual({
         Код: '1x',
