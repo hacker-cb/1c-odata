@@ -1,4 +1,4 @@
-import type { RequestOptions, RetryPolicy } from '../client/options.js'
+import { assertRetryPolicy, type RequestOptions, type RetryPolicy } from '../client/options.js'
 import { BusinessError, HTTPError, NetworkError, TimeoutError } from '../errors.js'
 import { timerDelay } from './timer.js'
 import {
@@ -21,6 +21,10 @@ interface RetryWrapperOpts extends TransportOptions, RequestOptions {}
  * (`config.signal`) or the client's (`callOpts.signal`): it ends at once with
  * the abort's reason, and no next attempt starts (its `beforeRequest` is never
  * called).
+ *
+ * The policy is checked before the first attempt (`assertRetryPolicy`): one
+ * that is not a whole `RetryPolicy` — `maxRetries: NaN`, `retry: true` — is an
+ * `InvalidArgumentError`, and no request is made.
  */
 export async function requestWithRetry(config: RequestConfig, callOpts: RetryWrapperOpts): Promise<RawResponse> {
   const policy = resolvePolicy(callOpts.retry)
@@ -63,9 +67,37 @@ function mayRetry(
   return (e instanceof HTTPError && policy.retryableStatuses.includes(e.status)) || e instanceof NetworkError
 }
 
+/**
+ * The policy a call retries under, or `undefined` for none. What is checked
+ * and used is a copy, each field read once: the caller's object may change
+ * while the call runs (or answer through a getter), and a `maxRetries` turned
+ * `NaN` after the check must not unbound the loop.
+ */
 function resolvePolicy(r: RetryPolicy | false | undefined): RetryPolicy | undefined {
-  if (r === false) return undefined
-  return r
+  if (r === undefined || r === false) return undefined
+  if (r === null || typeof r !== 'object' || Array.isArray(r)) assertRetryPolicy(r, 'retry') // throws
+  const copy = (v: unknown): unknown => (Array.isArray(v) ? ownItems(v) : v)
+  const snapshot = {
+    maxRetries: r.maxRetries,
+    retryableStatuses: copy(r.retryableStatuses),
+    retryableMethods: copy(r.retryableMethods),
+    initialDelayMs: r.initialDelayMs,
+    maxDelayMs: r.maxDelayMs,
+    backoffMultiplier: r.backoffMultiplier,
+    jitter: r.jitter,
+  }
+  assertRetryPolicy(snapshot, 'retry')
+  return snapshot
+}
+
+/**
+ * A copy of `arr` with its own items only: a hole stays a hole for the check to
+ * refuse (`Array.from` or `slice` would fill it from `Array.prototype`).
+ */
+function ownItems(arr: unknown[]): unknown[] {
+  const out: unknown[] = new Array(arr.length)
+  for (let i = 0; i < arr.length; i++) if (Object.hasOwn(arr, i)) out[i] = arr[i]
+  return out
 }
 
 function applyJitter(delay: number, mode: 'full' | 'none'): number {

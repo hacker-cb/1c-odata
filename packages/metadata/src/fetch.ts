@@ -88,6 +88,7 @@ export interface FetchMetadataXmlOptions {
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   const trimmedBase = normalizeBaseUrl(opts.baseUrl)
   const url = `${trimmedBase}/$metadata`
+  const retry = opts.retry
   const raw = await requestWithRetry(
     {
       method: 'GET',
@@ -98,7 +99,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
       },
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     },
-    { timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT, retry: opts.retry ?? DEFAULT_METADATA_RETRY_POLICY },
+    // `=== undefined`, not `??`: a `null` from untyped code reaches the policy
+    // check and is refused, as it is on the client, instead of meaning the default.
+    {
+      timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
+      retry: retry === undefined ? DEFAULT_METADATA_RETRY_POLICY : retry,
+    },
   )
   assertEdmxResponse(raw, url)
   return raw.body

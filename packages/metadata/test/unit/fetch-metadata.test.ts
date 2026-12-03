@@ -301,6 +301,29 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s.calls()).toBe(1)
   })
 
+  it('an invalid retry policy is an InvalidArgumentError before any request (#308)', async () => {
+    const s = stub(status(503))
+    await expect(fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: Number.NaN } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry.maxRetries',
+    })
+    await expect(fetchMetadataXml({ ...base, retry: true as unknown as RetryPolicy })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry',
+    })
+    // `null` is refused, not taken for the default policy.
+    await expect(fetchMetadataXml({ ...base, retry: null as unknown as RetryPolicy })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry',
+    })
+    const conn = { baseUrl: base.baseUrl, auth: { username: 'u', password: 'p' }, serverTimezone: 'UTC' }
+    await expect(fetchMetadataIndex(conn, { retry: null as unknown as RetryPolicy })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'retry',
+    })
+    expect(s.calls()).toBe(0)
+  })
+
   it('gives up after maxRetries and throws the last attempt’s error', async () => {
     const s = stub(status(502), status(502), status(503))
     const err = await fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: 2 } }).catch((e: unknown) => e)

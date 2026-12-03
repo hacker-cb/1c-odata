@@ -16,7 +16,7 @@ import {
   transformDatesToWire,
   transformDateValuesUntyped,
 } from '../write-transform.js'
-import type { ClientOptions, RequestOptions } from './options.js'
+import { assertRetryPolicy, type ClientOptions, type RequestOptions } from './options.js'
 import { createFunctionsProxy } from './v3-functions-proxy.js'
 import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handles.js'
 import { V3QueryBuilder } from './v3-query.js'
@@ -147,6 +147,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
+    // Checked here as well as at each request (`requestWithRetry`), so a bad
+    // policy fails at construction: a `maxRetries: NaN` would retry a
+    // persistent 503 forever, `retry: true` fail with a TypeError (#308).
+    assertRetryPolicy(opts.retry, 'opts.retry')
     if (opts.validateOnWrite && opts.metadataIndex === undefined) {
       throw new InvalidArgumentError(
         'validateOnWrite requires metadataIndex (loadMetadataIndex from generated __metadata.json, or fetchMetadataIndex from @1c-odata/metadata)',
