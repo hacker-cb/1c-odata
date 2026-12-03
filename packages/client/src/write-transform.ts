@@ -74,14 +74,16 @@ function isPlainObject(v: object): boolean {
  * no JSON number carries one, and `JSON.stringify` would send it as `null`, a
  * cleared value in 1С where an arithmetic slip was meant (#303). Serialized
  * once, before any request of the write (`ODataV3Client.prepareWrite`), so a
- * getter or a `toJSON` is read once, as it was.
+ * getter or a `toJSON` is read once, as it was. `undefined` where the body
+ * serializes to nothing (`undefined`, a function, a symbol), as
+ * `JSON.stringify` answers: no body goes then, as before.
  *
  * @internal
  */
-export function serializeWriteBody(body: unknown): string {
+export function serializeWriteBody(body: unknown): string | undefined {
   // The path of each object or array the serialization has entered, by identity — what a field's is built on.
   const paths = new WeakMap<object, string>()
-  return JSON.stringify(body, function (this: unknown, key: string, v: unknown): unknown {
+  const json: string | undefined = JSON.stringify(body, function (this: unknown, key: string, v: unknown): unknown {
     const at = pathOf(paths, this, key)
     const n = typeof v === 'number' ? v : numberObjectValue(v)
     if (n !== undefined) {
@@ -92,6 +94,7 @@ export function serializeWriteBody(body: unknown): string {
     if (typeof v === 'object' && v !== null) paths.set(v, at)
     return v
   })
+  return json
 }
 
 /** The path of `key` under `holder` — `''` for the body itself (its holder is `JSON.stringify`'s own wrapper). */
@@ -118,7 +121,7 @@ function nonFiniteError(at: string, n: number): InvalidArgumentError {
  * @internal
  */
 export class SerializedBody {
-  constructor(readonly json: string) {}
+  constructor(readonly json: string | undefined) {}
 }
 
 /** Type guard for the grouped ValueStorage read form `{ contentType, base64Data }`. */

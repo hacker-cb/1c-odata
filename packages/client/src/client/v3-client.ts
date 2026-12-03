@@ -368,7 +368,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         method,
         url,
         headers,
-        ...(transformed !== undefined ? { body: serialized } : {}),
+        ...(transformed !== undefined && serialized !== undefined ? { body: serialized } : {}),
         ...(callOpts.signal !== undefined ? { signal: callOpts.signal } : {}),
       },
       this.callTransportOpts(callOpts),
