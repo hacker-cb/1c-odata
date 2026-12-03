@@ -212,6 +212,16 @@ export interface MutationOptions extends RequestOptions {
    * `ConcurrencyError` if they differ. The guard applies ONLY to this
    * mutation — every subsequent mutation must pass `expectVersion` again
    * if needed.
+   *
+   * A mutation guarded this way is sent ONCE: it is never retried, whatever
+   * retry policy the client or this call carries (`retry`); the version read
+   * before it retries like any GET. A retry would re-send the write after a
+   * pause in which another client may have changed the record, overwriting
+   * that change unchecked — and checking the version again before it cannot
+   * tell such a change from this write having landed before its error came
+   * back. A failed write therefore reaches you as its `HTTPError` (a `503`,
+   * say): read the record afresh and decide whether to write again, with its
+   * new `DataVersion`.
    */
   expectVersion?: string
 }

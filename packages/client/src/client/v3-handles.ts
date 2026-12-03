@@ -58,7 +58,8 @@ export class V3EntitySetHandle<T> {
  *
  * Pass `{ expectVersion: v }` in `MutationOptions` to enable per-mutation
  * optimistic-concurrency: the library issues a GET, compares `DataVersion`,
- * and throws `ConcurrencyError` before the mutation if they differ.
+ * and throws `ConcurrencyError` before the mutation if they differ. A mutation
+ * so guarded is sent once — never retried (`MutationOptions.expectVersion`).
  */
 export class V3EntityHandle<T> {
   private extraHeaders: Record<string, string> = {}
@@ -68,6 +69,23 @@ export class V3EntityHandle<T> {
     private readonly entitySet: string,
     private readonly key: EntityKey,
   ) {}
+
+  /**
+   * The `expectVersion` check of one write, and the options the write then
+   * goes out with. Without `expectVersion` the write takes `opts` as they are.
+   * With it, the version is read (that GET retries like any read) and the write
+   * makes ONE attempt, whatever retry policy the client or the call carries
+   * (#319): a retry re-sends the same write after a pause in which another
+   * client may have changed the record, overwriting that change unchecked; and
+   * checking the version again before a retry cannot tell such a change from
+   * our own write having landed before the error came back. The failed write
+   * reaches the caller with its status, to read the version afresh and decide.
+   */
+  private async guard(key: EntityKey, opts: MutationOptions): Promise<MutationOptions> {
+    if (opts.expectVersion === undefined) return opts
+    await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
+    return { ...opts, retry: false }
+  }
 
   /**
    * The key as it stands at the start of ONE call. A composite key is the
@@ -115,12 +133,10 @@ export class V3EntityHandle<T> {
   async patch(body: Partial<T>, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const writeOpts = await this.guard(key, opts)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPatch(url, payload, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -128,23 +144,19 @@ export class V3EntityHandle<T> {
   async put(body: T, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const writeOpts = await this.guard(key, opts)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPut(url, payload, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
   /** Physical DELETE. Returns void on 204. */
   async delete(opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const writeOpts = await this.guard(key, opts)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    const raw = await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, this.extraHeaders)
     refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
@@ -167,10 +179,8 @@ export class V3EntityHandle<T> {
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
-    return writeStream(this.client, this.entitySet, key, prop, input, opts)
+    const writeOpts = await this.guard(key, opts)
+    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts)
   }
 }
 
