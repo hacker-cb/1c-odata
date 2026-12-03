@@ -54,7 +54,10 @@ export function schemaOfSet(index: MetadataIndex | undefined, entitySet: string)
 export function typeNameOfPath(index: MetadataIndex | undefined, path: string): string | undefined {
   if (typeof path !== 'string') return undefined
   const slash = path.indexOf('/')
-  if (slash < 0) return typeNameOfSet(index, path)
+  // A path an index lists as a set whole stays its set's, a slash in it or not.
+  if (slash < 0 || (index !== undefined && Object.hasOwn(index.entitySetToType, path))) {
+    return typeNameOfSet(index, path)
+  }
   const fn = functionOfPath(path.slice(slash + 1))
   return fn !== undefined ? typeNameOfFunction(index, path.slice(0, slash), fn) : undefined
 }
@@ -71,9 +74,9 @@ export function typeNameOfFunction(
   entitySet: string,
   fn: string,
 ): string | undefined {
-  const functions = index?.functions
-  if (functions === undefined || !Object.hasOwn(functions, entitySet)) return undefined
-  const fns: unknown = functions[entitySet]
+  const functions: unknown = index?.functions
+  if (typeof functions !== 'object' || functions === null || !Object.hasOwn(functions, entitySet)) return undefined
+  const fns: unknown = (functions as Record<string, unknown>)[entitySet]
   if (typeof fns !== 'object' || fns === null || !Object.hasOwn(fns, fn)) return undefined
   const typeName = (fns as Record<string, { type?: unknown } | undefined>)[fn]?.type
   return typeof typeName === 'string' && schemaOfType(index, typeName) !== undefined ? typeName : undefined

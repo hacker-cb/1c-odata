@@ -118,6 +118,16 @@ describe('typeNameOfPath', () => {
     }
     expect(typeNameOfPath(odd as unknown as MetadataIndex, 'InformationRegister_Курсы/SliceLast()')).toBeUndefined()
     expect(typeNameOfPath(odd as unknown as MetadataIndex, 'AccumulationRegister_Товары/Balance()')).toBeUndefined()
+    const none = { ...index, functions: null }
+    expect(typeNameOfPath(none as unknown as MetadataIndex, 'AccumulationRegister_Товары/Balance()')).toBeUndefined()
+  })
+
+  it('a path the index lists as a set whole stays its set’s', () => {
+    const listed: MetadataIndex = {
+      ...index,
+      entitySetToType: { ...index.entitySetToType, 'InformationRegister_Курсы/SliceLast()': 'Catalog_Валюты' },
+    }
+    expect(typeNameOfPath(listed, 'InformationRegister_Курсы/SliceLast()')).toBe('Catalog_Валюты')
   })
 
   it('parseOptsFor types a virtual table by it', () => {
