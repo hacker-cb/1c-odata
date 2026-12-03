@@ -55,16 +55,18 @@ describe('parseConnectionUrl', () => {
   it('credentials that are not valid percent-encoding are an InvalidArgumentError, not a URIError', () => {
     const e = expectThrow(() => parseConnectionUrl('http://u:leaked%zz@host/odata'))
     expect(e.argument).toBe('url')
-    expect(e.message).toMatch(/percent-encoding/)
+    expect(e.message).toMatch(/percent-encoded UTF-8/)
     expect(e.message).not.toContain('leaked')
     expect(e.cause).toBeUndefined()
   })
 
   it('a malformed URL error names the percent-encoding of reserved characters', () => {
-    const e = expectThrow(() => parseConnectionUrl('http://u:pa?ss@host/odata'))
+    // An invalid port, so the URL parser fails with no ? or # in play.
+    const e = expectThrow(() => parseConnectionUrl('http://u:leaked@host:99999/odata'))
     expect(e.argument).toBe('url')
+    expect(e.message).toMatch(/^Invalid URL/)
     expect(e.message).toMatch(/%3F/)
-    expect(e.message).not.toContain('pa?ss')
+    expect(e.message).not.toContain('leaked')
   })
 
   it('a ? or # percent-encoded in the credentials is no query or fragment', () => {

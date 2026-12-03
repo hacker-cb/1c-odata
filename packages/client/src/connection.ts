@@ -153,7 +153,8 @@ export function assertBareBaseUrl(url: string, argument: string, hint = ''): voi
 }
 
 /** How to write a reserved character into the credentials of a connection URL. */
-const ENCODE_CREDENTIALS_HINT = '. Percent-encode @ : / ? # in the credentials (%40, %3A, %2F, %3F, %23)'
+const ENCODE_CREDENTIALS_HINT =
+  '. Percent-encode @ / ? # in the credentials (%40, %2F, %3F, %23), and : in the password (%3A) — a username cannot hold one'
 
 /**
  * Split a URL with userinfo into a clean `baseUrl` + `auth`.
@@ -204,7 +205,7 @@ export function parseConnectionUrl(url: string): {
     // InvalidArgumentError contract. `cause` omitted — it would echo nothing
     // useful, and the credentials stay out of the error.
     throw new InvalidArgumentError(
-      `URL credentials are not valid percent-encoding — write a literal % as %25${ENCODE_CREDENTIALS_HINT}`,
+      `URL credentials are not valid percent-encoded UTF-8 — a literal % is written %25, a non-ASCII character as its UTF-8 bytes${ENCODE_CREDENTIALS_HINT}`,
       { argument: 'url' },
     )
   }
