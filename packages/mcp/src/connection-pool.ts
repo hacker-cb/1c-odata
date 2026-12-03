@@ -68,6 +68,14 @@ export interface ReadPool {
  */
 const MCP_DEFAULT_SHAPE: Readonly<DataShape> = Object.freeze({ int64Mode: 'string' })
 
+/**
+ * Every key of {@link DataShape}, read by name in {@link connectionOf}: a key
+ * the client adds to `DataShape` fails to compile here until it is listed.
+ */
+const SHAPE_KEYS = Object.keys({ int64Mode: true, dateMode: true } satisfies Record<keyof DataShape, true>) as Array<
+  keyof DataShape
+>
+
 export interface ConnectionPoolOptions {
   /** `$metadata` download timeout (ms). 1С EDMX is 10+ MB on real bases. */
   fetchTimeout?: number
@@ -86,9 +94,11 @@ export interface ConnectionPoolOptions {
 function connectionOf(stored: StoredConnection, password: string): Connection {
   // `shape` is JSON from config.json: a hand-written `null` (or any non-object) is no shape, and a key
   // set to `null` is no key — it would override the default here, then read as the client's 'number'.
-  const own = typeof stored.shape === 'object' && stored.shape !== null ? stored.shape : {}
+  // Each key is read by name, so a source's shape built with getters or on a prototype counts too.
+  const own: DataShape = typeof stored.shape === 'object' && stored.shape !== null ? stored.shape : {}
   const shape: DataShape = { ...MCP_DEFAULT_SHAPE }
-  for (const [key, value] of Object.entries(own)) {
+  for (const key of SHAPE_KEYS) {
+    const value = own[key]
     if (value !== null && value !== undefined) Object.assign(shape, { [key]: value })
   }
   return {

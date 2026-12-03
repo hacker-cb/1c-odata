@@ -77,7 +77,29 @@ afterEach(() => {
 type Handler = (args: Record<string, unknown>) => Promise<CallToolResult>
 
 /** The data tools over a real pool, client and parser; only `fetch` is stubbed. */
-function tools(shape?: unknown): (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> {
+/**
+ * A host's own ConnectionSource handing each stored shape out as an object whose keys are getters on its
+ * prototype — no own enumerable key at all.
+ */
+function viaGetters(source: FileConnectionSource): FileConnectionSource {
+  const getBase = source.getBase.bind(source)
+  source.getBase = async (name) => {
+    const base = await getBase(name)
+    if (base?.shape === undefined) return base
+    const values = { ...base.shape }
+    const proto = Object.defineProperties(
+      {},
+      Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { get: () => value }])),
+    )
+    return { ...base, shape: Object.create(proto) as DataShape }
+  }
+  return source
+}
+
+function tools(
+  shape?: unknown,
+  wrap: (source: FileConnectionSource) => FileConnectionSource = (source) => source,
+): (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> {
   const conn = { baseUrl: 'http://1c.test/odata/standard.odata', login: 'u', serverTimezone: 'Europe/Moscow' }
   writeFileSync(
     join(dir, 'config.json'),
@@ -97,7 +119,7 @@ function tools(shape?: unknown): (name: string, args: Record<string, unknown>) =
   } as unknown as McpServer
   registerDataTools(
     server,
-    new ConnectionPool(new FileConnectionSource({ dataDir: dir, insecure: true })),
+    new ConnectionPool(wrap(new FileConnectionSource({ dataDir: dir, insecure: true }))),
     DEFAULT_LIMITS,
   )
   return async (name, args) => {
@@ -151,6 +173,10 @@ describe('an Edm.Int64 past 2^53 reaches the agent exact (#316)', () => {
 
   it.each(reads)("%s: a stored int64Mode wins — 'number' rounds, as chosen", async (name, args, pick) => {
     expect(pick(await tools({ int64Mode: 'number' } satisfies DataShape)(name, args))).toBe(2 ** 53)
+  })
+
+  it.each(reads)("%s: a source's int64Mode on a prototype getter is read too", async (name, args, pick) => {
+    expect(pick(await tools({ int64Mode: 'number' } satisfies DataShape, viaGetters)(name, args))).toBe(2 ** 53)
   })
 
   it.each(reads)(

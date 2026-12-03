@@ -22,6 +22,8 @@ import { toolResult } from './_result.js'
 
 /** A Ref_Key GUID — checked in the schema so a malformed key fails before any connection is opened. */
 // Both cases spelled out: the JSON Schema an MCP client receives keeps `.source`, not the `i` flag.
+const GUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
 /**
  * How an `Edm.Int64` reads and how it is filtered (#316): the server reads it
  * as its decimal string by default, while 1С compares it only as a bare
@@ -29,8 +31,6 @@ import { toolResult } from './_result.js'
  */
 const INT64_FILTER_HINT =
   'An Edm.Int64 field (e.g. LineNumber) reads as a decimal string ("LineNumber": "1") unless the connection sets int64Mode; in a filter or condition it is a number, unquoted ("LineNumber eq 1") — quoted, 1С matches nothing.'
-
-const GUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
 /** Register virtual tables, keyed by RegisterHelper method name. */
 const REGISTER_TABLES = [
