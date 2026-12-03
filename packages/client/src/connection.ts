@@ -135,7 +135,7 @@ export function defineConnection<const C extends Connection>(c: C): C {
  * Refuse a service root carrying a query string (`?…`) or a fragment (`#…`):
  * every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to
  * the root as a string, so a query would end up before it
- * (`…/standard.odata?x=1/$metadata`) and the request go elsewhere. 1С's
+ * (`…/standard.odata?x=1/$metadata`) and the request goes elsewhere. 1С's
  * service root takes neither. Checked on the raw string — an empty `?` or `#`
  * included, which a parsed `URL` drops. The message carries no part of the URL:
  * a query may hold a token, a URL credentials.
