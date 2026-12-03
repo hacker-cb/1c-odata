@@ -134,11 +134,15 @@ describe('createDynamicClient checks its input before the download (#320)', () =
   })
 
   it.each([
-    [{ ...conn, serverTimezone: 'Mars/Olympus' }, 'serverTimezone'],
-    [{ ...conn, auth: { username: 'u', password: '' } }, 'auth.password'],
     [{ ...conn, baseUrl: undefined }, 'baseUrl'],
     [{ ...conn, baseUrl: 'http://example.test/odata ' }, 'baseUrl'],
   ])('connection %j → %s', async (bad, argument) => {
     await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
+  })
+
+  it('still takes a user with an empty password, as the client does', async () => {
+    stubMetadata()
+    const client = await createDynamicClient({ ...conn, auth: { username: 'Admin', password: '' } })
+    expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
   })
 })

@@ -89,8 +89,10 @@ export interface FetchMetadataXmlOptions {
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   // `$metadata` is appended to the root as written: a query or fragment would come before it (#309), whitespace
   // at an end change the address, and an `undefined` from untyped code fail as a bare TypeError (#320).
-  assertServiceRoot(opts.baseUrl, 'baseUrl')
-  const trimmedBase = normalizeBaseUrl(opts.baseUrl)
+  // Read once: the value checked is the value requested.
+  const baseUrl = opts.baseUrl
+  assertServiceRoot(baseUrl, 'baseUrl')
+  const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
   const raw = await requestWithRetry(
@@ -191,14 +193,18 @@ export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
+  // The root before the auth: a connection without either from untyped code
+  // fails as the InvalidArgumentError naming `baseUrl`, not a TypeError (#320).
+  const baseUrl = conn.baseUrl
+  assertServiceRoot(baseUrl, 'baseUrl')
   const xml = await fetchMetadataXml({
-    baseUrl: conn.baseUrl,
+    baseUrl,
     auth: connectionAuth(conn),
     timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })
-  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(conn.baseUrl)}/$metadata`)
+  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
   return buildMetadataIndex(model, {
     ...(conn.shape !== undefined ? { shape: conn.shape } : {}),
     ...(opts.filter !== undefined ? { filter: opts.filter } : {}),

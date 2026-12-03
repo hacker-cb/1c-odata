@@ -134,11 +134,13 @@ export function defineConnection<const C extends Connection>(c: C): C {
 /**
  * Refuse what cannot be an OData service root, before anything is sent to it:
  * - not a non-empty string (`undefined` from untyped code included);
- * - whitespace at either end, where `edgeWhitespace` is `'refuse'` (the
- *   default) — a root used as written goes to another address
- *   (`…/standard.odata%20/$metadata`); `'allow'` for a URL that is parsed and
- *   rebuilt from its parts, as `parseConnectionUrl` does, the WHATWG parser
- *   dropping it;
+ * - whitespace or a control character at either end — a root used as
+ *   written goes to another address (`…/standard.odata%20/$metadata`).
+ *   `edgeWhitespace: 'allow'` lets through what the WHATWG URL parser drops
+ *   there (C0 controls and space), for a URL that is parsed and rebuilt from
+ *   its parts, as `parseConnectionUrl` does; any other whitespace (a no-break
+ *   space, a BOM) the parser keeps, percent-encoded into the path, so it is
+ *   refused either way;
  * - a query string (`?…`) or a fragment (`#…`): every request path
  *   (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to the root as a
  *   string, so a query would end up before it (`…/standard.odata?x=1/$metadata`)
@@ -164,12 +166,16 @@ export function assertServiceRoot(
   if (typeof url !== 'string' || url === '') {
     throw new InvalidArgumentError(`${argument} is required — the OData service root, a non-empty http(s) URL`, {
       argument,
-      ...(typeof url !== 'string' ? { received: url } : {}),
+      received: url,
     })
   }
-  if (opts.edgeWhitespace !== 'allow' && /^\s|\s$/.test(url)) {
+  // Under 'allow', only what the URL parser itself drops — C0 controls and
+  // space — may stand at the ends; a no-break space or a BOM it keeps, and
+  // percent-encodes into the path.
+  const bare = opts.edgeWhitespace === 'allow' ? trimParserEdges(url) : url
+  if (isEdgeSpace(bare.charCodeAt(0)) || isEdgeSpace(bare.charCodeAt(bare.length - 1))) {
     throw new InvalidArgumentError(
-      `${argument} must not begin or end with whitespace — the service root is used as written, and a request would go to another address`,
+      `${argument} must not begin or end with whitespace or a control character — the service root is used as written, and a request would go to another address`,
       { argument },
     )
   }
@@ -192,6 +198,25 @@ export function assertServiceRoot(
       argument,
     })
   }
+}
+
+/**
+ * Whether the UTF-16 unit `c` is whitespace or a control character a service
+ * root must not begin or end with: a C0 control or space — what the WHATWG URL
+ * parser drops at the ends while the raw string keeps it — or any other
+ * Unicode whitespace (`\s`: a no-break space, a BOM, …).
+ */
+function isEdgeSpace(c: number): boolean {
+  return c <= 0x20 || /\s/.test(String.fromCharCode(c))
+}
+
+/** `url` without the C0 controls and spaces at its ends — what the WHATWG URL parser drops there. */
+function trimParserEdges(url: string): string {
+  let start = 0
+  let end = url.length
+  while (start < end && url.charCodeAt(start) <= 0x20) start++
+  while (end > start && url.charCodeAt(end - 1) <= 0x20) end--
+  return url.slice(start, end)
 }
 
 /** How to write a reserved character into the credentials of a connection URL. */

@@ -46,8 +46,10 @@ describe('assertServiceRoot — not a service root (#320)', () => {
     expect(e.received).toBe(url)
   })
 
-  it('refuses an empty string', () => {
-    expect(caught(() => assertServiceRoot('', 'baseUrl')).message).toMatch(/^baseUrl is required/)
+  it('refuses an empty string, keeping it as received', () => {
+    const e = caught(() => assertServiceRoot('', 'baseUrl'))
+    expect(e.message).toMatch(/^baseUrl is required/)
+    expect(e.received).toBe('')
   })
 
   it.each([
@@ -55,6 +57,10 @@ describe('assertServiceRoot — not a service root (#320)', () => {
     ' http://h/odata/standard.odata',
     'http://h/odata/standard.odata\n',
     '\thttp://h/odata/standard.odata',
+    'http://h/odata/standard.odata\u0000',
+    '\u001fhttp://h/odata/standard.odata',
+    'http://h/odata/standard.odata\u00a0',
+    '\ufeffhttp://h/odata/standard.odata',
   ])('refuses whitespace at an end: %j', (url) => {
     const e = caught(() => assertServiceRoot(url, 'opts.baseUrl'))
     expect(e.argument).toBe('opts.baseUrl')
@@ -62,8 +68,13 @@ describe('assertServiceRoot — not a service root (#320)', () => {
     expect(e.message).not.toContain('http://h')
   })
 
-  it("allows it under edgeWhitespace: 'allow', and still checks the rest", () => {
+  it("allows what the URL parser drops under edgeWhitespace: 'allow', and still checks the rest", () => {
     expect(() => assertServiceRoot(' http://h/odata\n', 'url', { edgeWhitespace: 'allow' })).not.toThrow()
+    expect(() => assertServiceRoot('\u0000http://h/odata\u001f', 'url', { edgeWhitespace: 'allow' })).not.toThrow()
+    // A no-break space or a BOM the parser keeps, percent-encoded into the path: refused either way.
+    for (const url of ['http://h/odata\u00a0', 'http://h/odata \u00a0', '\ufeffhttp://h/odata']) {
+      expect(caught(() => assertServiceRoot(url, 'url', { edgeWhitespace: 'allow' })).message).toMatch(/whitespace/)
+    }
     expect(caught(() => assertServiceRoot(' ftp://h/odata', 'url', { edgeWhitespace: 'allow' })).argument).toBe('url')
   })
 

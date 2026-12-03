@@ -62,8 +62,10 @@ describe('fetchMetadataXml', () => {
     expect((err as Error).message).toMatch(message)
   })
 
-  it('fetchMetadataIndex refuses a connection without baseUrl as InvalidArgumentError (#320)', async () => {
-    const conn = { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' }
+  it.each([
+    { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' },
+    { serverTimezone: 'Europe/Moscow' },
+  ])('fetchMetadataIndex refuses a connection without baseUrl as InvalidArgumentError — %j (#320)', async (conn) => {
     await expect(fetchMetadataIndex(conn as never)).rejects.toMatchObject({
       name: 'InvalidArgumentError',
       argument: 'baseUrl',
