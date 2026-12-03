@@ -61,6 +61,8 @@ describe('assertServiceRoot — not a service root (#320)', () => {
     '\u001fhttp://h/odata/standard.odata',
     'http://h/odata/standard.odata\u00a0',
     '\ufeffhttp://h/odata/standard.odata',
+    'http://h/odata/standard.odata\u007f',
+    'http://h/odata/standard.odata\u0085',
   ])('refuses whitespace at an end: %j', (url) => {
     const e = caught(() => assertServiceRoot(url, 'opts.baseUrl'))
     expect(e.argument).toBe('opts.baseUrl')

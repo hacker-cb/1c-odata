@@ -203,11 +203,12 @@ export function assertServiceRoot(
 /**
  * Whether the UTF-16 unit `c` is whitespace or a control character a service
  * root must not begin or end with: a C0 control or space — what the WHATWG URL
- * parser drops at the ends while the raw string keeps it — or any other
- * Unicode whitespace (`\s`: a no-break space, a BOM, …).
+ * parser drops at the ends while the raw string keeps it —, DEL or a C1
+ * control (U+007F–U+009F), or any other Unicode whitespace (`\s`: a no-break
+ * space, a BOM, …).
  */
 function isEdgeSpace(c: number): boolean {
-  return c <= 0x20 || /\s/.test(String.fromCharCode(c))
+  return c <= 0x20 || (c >= 0x7f && c <= 0x9f) || /\s/.test(String.fromCharCode(c))
 }
 
 /** `url` without the C0 controls and spaces at its ends — what the WHATWG URL parser drops there. */
