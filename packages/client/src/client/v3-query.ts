@@ -62,7 +62,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
-      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select),
+      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select, this.state.expand),
     )
     const raw = await this.client.transportGet(url, opts)
     return parseV3Count(raw.body)
@@ -145,6 +145,6 @@ function queryWire(
 ): { select: readonly string[] | undefined; format: string } {
   const index = client.metadataIndex
   const typeName = typeNameOfPath(index, q.entitySet)
-  const select = wireSelect(index, typeName, q.state.select)
+  const select = wireSelect(index, typeName, q.state.select, q.state.expand)
   return { select, format: readFormat(index, typeName, { select: select ?? q.state.select, expand: q.state.expand }) }
 }

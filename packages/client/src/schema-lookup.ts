@@ -181,3 +181,69 @@ export function schemaOfSegment(
   const type = schema.properties[segment]?.type
   return type?.startsWith('Collection(') === true ? schemaOfRef(index, type) : undefined
 }
+
+/**
+ * Whether `name` is a reference of composite type in `schema` — what 1С
+ * declares as two properties, `<name>` and its dispatch property
+ * `<name>_Type` (both `Edm.String`), and no navigation: the type its value
+ * refers to is named per row, `<ns>.<Type>` in `<name>_Type`. A ValueStorage
+ * base, whose `_Type` is a content type, is none; nor is a name the schema
+ * lists as a navigation. Own keys only.
+ */
+export function isCompositeReference(schema: EntitySchema | undefined, name: string): boolean {
+  if (schema === undefined || schema.valueStorages?.includes(name) === true) return false
+  if (schema.navigation !== undefined && Object.hasOwn(schema.navigation, name)) return false
+  const { properties } = schema
+  const typeKey = `${name}_Type`
+  return (
+    Object.hasOwn(properties, name) &&
+    Object.hasOwn(properties, typeKey) &&
+    properties[name]?.type === 'Edm.String' &&
+    properties[typeKey]?.type === 'Edm.String'
+  )
+}
+
+/**
+ * The schema a path reaches through a reference of composite type — 1С's
+ * `<reference>/<Type>` (`Договор/Document_ДоговорНайма`, docs 17.4.6.4): the
+ * schema of `typeSegment` where `reference` is a composite reference of
+ * `schema` ({@link isCompositeReference}) and the index holds that type
+ * (#302). `undefined` otherwise.
+ */
+export function schemaOfCompositeType(
+  index: MetadataIndex | undefined,
+  schema: EntitySchema | undefined,
+  reference: string,
+  typeSegment: string | undefined,
+): EntitySchema | undefined {
+  if (typeSegment === undefined || !isCompositeReference(schema, reference)) return undefined
+  return schemaOfType(index, typeSegment)
+}
+
+/**
+ * The schema each segment of a `$select` / `$expand` path prefix leads to from
+ * `schema`, a composite reference taking its type segment with it
+ * (`Договор/Document_X/Файл` — `Договор`, `Document_X` → `Document_X`): a
+ * navigation's target, a tabular part's rows ({@link schemaOfSegment}), or a
+ * composite reference's type ({@link schemaOfCompositeType}). `undefined`
+ * where a segment leads nowhere the index knows.
+ */
+export function schemaOfPathSegments(
+  index: MetadataIndex | undefined,
+  schema: EntitySchema | undefined,
+  segments: readonly string[],
+): EntitySchema | undefined {
+  let at = schema
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i] as string
+    const composite = schemaOfCompositeType(index, at, segment, segments[i + 1])
+    if (composite !== undefined) {
+      at = composite
+      i++
+    } else {
+      at = schemaOfSegment(index, at, segment)
+    }
+    if (at === undefined) return undefined
+  }
+  return at
+}

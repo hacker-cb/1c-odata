@@ -4,7 +4,13 @@ import { type DataShape, DEFAULT_SHAPE } from './connection.js'
 import { InvalidArgumentError, ParseError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
-import { schemaOfType, typeNameOfNavigation, typeNameOfPath, typeNameOfRef } from './schema-lookup.js'
+import {
+  isCompositeReference,
+  schemaOfType,
+  typeNameOfNavigation,
+  typeNameOfPath,
+  typeNameOfRef,
+} from './schema-lookup.js'
 import { parseInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
@@ -276,7 +282,7 @@ function mapEntity(obj: Record<string, unknown>, opts: ParseOptions): Record<str
     // A `<Nav>@navigationLinkUrl` is an annotation of the `minimalmetadata` reply a read of a ValueStorage asks
     // for (#289), never data: dropped, so a row reads the same in either format.
     if (k.endsWith(NAVIGATION_LINK)) continue
-    setOwn(out, k, mapValue(v, k, schema, shape, opts))
+    setOwn(out, k, mapValue(v, k, schema, shape, opts, obj))
   }
 
   // Group ValueStorage triples: <X>_Base64Data + <X>_Type → ValueStorage, a null `_Base64Data` → out[base] = null;
@@ -311,6 +317,7 @@ function mapValue(
   schema: EntitySchema | undefined,
   shape: DataShape | undefined,
   opts: ParseOptions,
+  row?: Record<string, unknown>,
 ): unknown {
   const propType = schema?.properties[fieldName]?.type
   if (propType === 'Edm.Int64') {
@@ -334,7 +341,7 @@ function mapValue(
   // parent schema (absent → no conversion), diverging from the write path (write-transform.ts), which
   // already recurses with the nested type.
   if (Array.isArray(v)) {
-    const childOpts = withNestedTypeHint(opts, schema, fieldName, propType)
+    const childOpts = withNestedTypeHint(opts, schema, fieldName, propType, row)
     // An array inside the array (no OData V3 collection holds one) is read as an array again, never handed
     // to `mapEntity`, which would turn it into an object keyed `"0"`, `"1"`, …. The field's declared type
     // describes the items of this array, not those of one nested in it: that one is read schema-less.
@@ -347,7 +354,7 @@ function mapValue(
     )
   }
   if (typeof v === 'object' && v !== null) {
-    return mapEntity(v as Record<string, unknown>, withNestedTypeHint(opts, schema, fieldName, propType))
+    return mapEntity(v as Record<string, unknown>, withNestedTypeHint(opts, schema, fieldName, propType, row))
   }
   return v
 }
@@ -436,24 +443,64 @@ function parseDateTime(v: string, fieldName: string, typed: boolean, serverTimez
 /**
  * Build the `ParseOptions` for a nested value: adopt the nested type's own
  * `typeHint` when resolvable — a declared property's type, else, for a
- * navigation property an `$expand` brought, its target (`schema.navigation`) —
- * otherwise drop the parent `typeHint` so the nested value is parsed
- * schema-less: safer than misapplying the parent schema. An index without
- * `navigation` (one built before it was recorded) reads an expanded entity
- * schema-less, as it did.
+ * navigation property an `$expand` brought, its target (`schema.navigation`),
+ * else, for the `<reference>_Expanded` an `$expand` through a reference of
+ * composite type brought (1С sends the entity under that key, beside
+ * `<reference>`, whatever type the reference holds; #302), the type the row
+ * names in `<reference>_Type` — otherwise drop the parent `typeHint` so the
+ * nested value is parsed schema-less: safer than misapplying the parent
+ * schema. An index without `navigation` (one built before it was recorded)
+ * reads an expanded entity schema-less, as it did; so does a composite
+ * reference whose row carries no `<reference>_Type`, an empty one, or one
+ * naming a type the index does not hold (`StandardODATA.Undefined` among
+ * them).
  */
 function withNestedTypeHint(
   opts: ParseOptions,
   schema: EntitySchema | undefined,
   fieldName: string,
   propType: string | undefined,
+  row: Record<string, unknown> | undefined,
 ): ParseOptions {
-  const typeHint =
-    propType !== undefined
-      ? typeNameOfRef(opts.metadataIndex, propType)
-      : typeNameOfNavigation(opts.metadataIndex, schema, fieldName)
   const { typeHint: _parent, ...rest } = opts
+  let typeHint: string | undefined
+  if (propType !== undefined) {
+    typeHint = typeNameOfRef(opts.metadataIndex, propType)
+  } else if (schema?.navigation !== undefined && Object.hasOwn(schema.navigation, fieldName)) {
+    // A name the schema declares a navigation is one, its target known or not — never a composite's entity.
+    typeHint = typeNameOfNavigation(opts.metadataIndex, schema, fieldName)
+  } else {
+    typeHint = compositeTypeOf(opts, schema, fieldName, row)
+  }
   return typeHint !== undefined ? { ...rest, typeHint } : rest
+}
+
+/** The key 1С sends the entity an `$expand` through a reference of composite type brought under (17.4.6.4). */
+const EXPANDED = '_Expanded'
+
+/**
+ * The type of the entity under `<reference>_Expanded`, a composite reference
+ * of `schema`: the one `row` names in `<reference>_Type`
+ * (`StandardODATA.Catalog_Организации`), where the index holds it — else
+ * `undefined`. Only the row says it: 1С expands the reference whatever type
+ * its value has, the type segment of the `$expand` steering only what is
+ * expanded inside (checked live).
+ */
+function compositeTypeOf(
+  opts: ParseOptions,
+  schema: EntitySchema | undefined,
+  fieldName: string,
+  row: Record<string, unknown> | undefined,
+): string | undefined {
+  if (row === undefined || !fieldName.endsWith(EXPANDED)) return undefined
+  const base = fieldName.slice(0, -EXPANDED.length)
+  if (!isCompositeReference(schema, base)) return undefined
+  const typeKey = `${base}_Type`
+  const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
+  // One entity's type, never a collection's: `Collection(…)` names no entity under `<P>_Expanded`.
+  return typeof named === 'string' && named !== '' && !named.startsWith('Collection(')
+    ? typeNameOfRef(opts.metadataIndex, named)
+    : undefined
 }
 
 function safeParse(s: string): unknown {

@@ -1,6 +1,13 @@
 // packages/client/src/read-format.ts
 
-import { schemaOfRef, schemaOfSegment, schemaOfType, typeNameOfNavigation } from './schema-lookup.js'
+import {
+  isCompositeReference,
+  schemaOfCompositeType,
+  schemaOfPathSegments,
+  schemaOfRef,
+  schemaOfType,
+  typeNameOfNavigation,
+} from './schema-lookup.js'
 import { MINIMALMETADATA_JSON, NOMETADATA_JSON, nonBlank } from './url-builder.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
 
@@ -37,6 +44,9 @@ export interface ReadShape {
  *   `/*`; not the owner's own `**`, which leaves tabular parts out), or names
  *   the part bare, with `/*` / `/**`, or a storage of its rows
  *   (`Товары/<base or half>`).
+ * - and always where an `$expand` path goes through a reference of composite
+ *   type (`Договор/Document_X/…`, #302): 1С expands it whatever type its value
+ *   has, a type the EDMX does not list.
  * Where it is unclear whether 1С sends a storage, the heavier format is asked
  * for: it costs bytes, the other costs the field.
  */
@@ -66,6 +76,10 @@ function expandCarriesStorage(
 ): boolean {
   const [segment, ...rest] = segments
   if (segment === undefined || segment === '') return false
+  // A reference of composite type expanded (`Договор/Document_X/…`, #302) brings an entity of whatever type its
+  // value has — 1С expands it for any, the type segment steering only what is expanded inside — and the EDMX
+  // lists none of its types: whether a storage comes is unclear, so the heavier format is asked for.
+  if (isCompositeReference(schema, segment)) return true
   // `*` names every navigation of its level, and only ends a path (1С allows it nowhere else): one inside a
   // path names nothing here, rather than walk every navigation at every level after it.
   if (segment === '*' && rest.length > 0) return false
@@ -165,17 +179,23 @@ function names(list: readonly string[] | undefined): readonly string[] {
  * (#286): each name as 1С reads it — an entry holding several (`'Ref_Key,Файл'`)
  * is several, each trimmed, a path's segments too — and a ValueStorage's base,
  * of the row (`Файл`), of an entity an `$expand` path reaches through
- * `EntitySchema.navigation` (`Владелец/Файл`) or of a tabular part's rows
+ * `EntitySchema.navigation` (`Владелец/Файл`) or through a reference of
+ * composite type (`Договор/Document_X/Файл`, #302), or of a tabular part's rows
  * (`Товары/Файл`, #290), as its two halves
  * (`Файл_Base64Data`, `Файл_Type`), since 1С returns a storage only as those;
  * a name not repeated. Codegen declares the base alone, so a typed `select`
- * names it. `undefined` — the names go as given — without an index, for a type
- * it does not hold, or where nothing but separators was selected.
+ * names it. Where an `$expand` path goes through a reference of composite type
+ * (`Договор/Document_X/…`), the reference's `<P>_Type` joins a `$select` that
+ * neither names it nor keeps its owner whole: the row's `<P>_Type` is the one
+ * word on the type of the entity under `<P>_Expanded` (#302). `undefined` — the
+ * names go as given — without an index, for a type it does not hold, or where
+ * nothing but separators was selected.
  */
 export function wireSelect(
   index: MetadataIndex | undefined,
   typeName: string | undefined,
   select: readonly string[] | undefined,
+  expand?: readonly string[] | undefined,
 ): readonly string[] | undefined {
   const root = schemaOfType(index, typeName)
   if (index === undefined || root === undefined) return undefined
@@ -189,8 +209,7 @@ export function wireSelect(
   for (const name of names(select)) {
     const segments = name.split('/').map((s) => s.trim())
     const last = segments.pop() as string
-    let schema: EntitySchema | undefined = root
-    for (const segment of segments) schema = schemaOfSegment(index, schema, segment)
+    const schema = schemaOfPathSegments(index, root, segments)
     const at = segments.length === 0 ? '' : `${segments.join('/')}/`
     if (schema?.valueStorages?.includes(last) === true) {
       add(`${at}${last}_Base64Data`)
@@ -199,5 +218,46 @@ export function wireSelect(
       add(`${at}${last}`)
     }
   }
+  // A root `*` / `**` keeps every field of the row, a reference's `_Type` among them: nothing to add.
+  if (out.length > 0 && !out.includes('*') && !out.includes('**')) {
+    for (const { name, owner } of compositeTypeKeys(index, root, expand)) {
+      // The owner named whole — bare, `/*` or `/**` — brings it; an ancestor named bare need not: `Договор` alone
+      // is the reference's value, not the entity it brings.
+      if (owner === '' || ![owner, `${owner}/*`, `${owner}/**`].some((n) => out.includes(n))) add(name)
+    }
+  }
   return out.length > 0 ? out : undefined
+}
+
+/**
+ * The `<P>_Type` of each reference of composite type an `$expand` path goes
+ * through — `Договор_Type` for `Договор/Document_X/…`, `Владелец/Договор_Type`
+ * for `Владелец/Договор/…` — with the path of the entity that holds it.
+ */
+function compositeTypeKeys(
+  index: MetadataIndex,
+  root: EntitySchema,
+  expand: readonly string[] | undefined,
+): { name: string; owner: string }[] {
+  const out: { name: string; owner: string }[] = []
+  for (const path of names(expand)) {
+    const segments = path.split('/').map((s) => s.trim())
+    let schema: EntitySchema | undefined = root
+    let owner = ''
+    for (let i = 0; i < segments.length && schema !== undefined; i++) {
+      const segment = segments[i] as string
+      const at = owner === '' ? '' : `${owner}/`
+      if (isCompositeReference(schema, segment)) {
+        out.push({ name: `${at}${segment}_Type`, owner })
+        // Inside, by the type the path names — what 1С expands further for that type.
+        schema = schemaOfCompositeType(index, schema, segment, segments[i + 1])
+        owner = `${at}${segment}/${segments[i + 1]}`
+        i++
+      } else {
+        schema = schemaOfType(index, typeNameOfNavigation(index, schema, segment))
+        owner = `${at}${segment}`
+      }
+    }
+  }
+  return out
 }
