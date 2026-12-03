@@ -11,19 +11,6 @@ import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { DEFAULT_LIMITS } from '../../src/limits.js'
 import { registerDataTools } from '../../src/tools/data.js'
 
-// Isolate from the real OS keychain: the password comes from credentials.json.
-vi.mock('@napi-rs/keyring', () => ({
-  Entry: class {
-    getPassword(): string | null {
-      return null
-    }
-    setPassword(): void {}
-    deletePassword(): boolean {
-      return false
-    }
-  },
-}))
-
 const GUID = '11111111-2222-3333-4444-555555555555'
 /** 2^53 + 1: the first integer a JS number cannot hold — `Number` reads it as 2^53. */
 const BIG = '9007199254740993'
@@ -36,6 +23,7 @@ const EDMX = `<?xml version="1.0" encoding="utf-8"?>
         <Key><PropertyRef Name="Ref_Key"/></Key>
         <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
         <Property Name="Счётчик" Type="Edm.Int64" Nullable="true"/>
+        <Property Name="Дата" Type="Edm.DateTime" Nullable="true"/>
       </EntityType>
       <EntityType Name="AccumulationRegister_Товары">
         <Key><PropertyRef Name="Recorder"/></Key>
@@ -55,6 +43,9 @@ const EDMX = `<?xml version="1.0" encoding="utf-8"?>
   </edmx:DataServices>
 </edmx:Edmx>`
 
+/** 1С's empty date: `null` under the client's default `dateMode`, the wire string under `'string'`. */
+const EMPTY_DATE = '0001-01-01T00:00:00'
+
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 
 /** A 1С answering every request with an `Edm.Int64` of 2^53 + 1, as 1С sends it: a decimal string. */
@@ -64,8 +55,8 @@ function stubOneC(): void {
     if (url.endsWith('/$metadata')) return new Response(EDMX, { headers: { 'content-type': 'application/xml' } })
     if (url.includes('/$count')) return new Response('1', { headers: { 'content-type': 'text/plain' } })
     if (url.includes('/Balance(')) return json({ value: [{ КоличествоBalance: BIG }] })
-    if (url.includes(`Catalog_X(guid'${GUID}')`)) return json({ Ref_Key: GUID, Счётчик: BIG })
-    return json({ value: [{ Ref_Key: GUID, Счётчик: BIG }] })
+    if (url.includes(`Catalog_X(guid'${GUID}')`)) return json({ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE })
+    return json({ value: [{ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE }] })
   })
 }
 
@@ -141,6 +132,21 @@ describe('an Edm.Int64 past 2^53 reaches the agent exact (#316)', () => {
 
   it.each(reads)('%s: a hand-written null shape is no shape', async (name, args, pick) => {
     expect(pick(await tools(null)(name, args))).toBe(BIG)
+  })
+
+  it.each(reads)('%s: a hand-written null int64Mode is no int64Mode', async (name, args, pick) => {
+    expect(pick(await tools({ int64Mode: null })(name, args))).toBe(BIG)
+  })
+
+  it("keeps the stored shape's other keys: dateMode 'string' still reads the empty date as written", async () => {
+    const query = tools({ dateMode: 'string' } satisfies DataShape)
+    const row = ((await query('query', { entitySet: 'Catalog_X' })).value as Record<string, unknown>[])[0]
+    expect(row).toMatchObject({ Счётчик: BIG, Дата: EMPTY_DATE })
+  })
+
+  it('without a stored dateMode the empty date reads as null, as the client reads it', async () => {
+    const row = ((await tools()('query', { entitySet: 'Catalog_X' })).value as Record<string, unknown>[])[0]
+    expect(row).toMatchObject({ Счётчик: BIG, Дата: null })
   })
 
   it.each(reads)("%s: a stored int64Mode wins — 'number' rounds, as chosen", async (name, args, pick) => {

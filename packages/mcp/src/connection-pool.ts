@@ -84,13 +84,18 @@ export interface ConnectionPoolOptions {
  * `Edm.Int64` as `'string'`.
  */
 function connectionOf(stored: StoredConnection, password: string): Connection {
-  // `shape` is JSON from config.json: a hand-written `null` (or any non-object) is no shape.
+  // `shape` is JSON from config.json: a hand-written `null` (or any non-object) is no shape, and a key
+  // set to `null` is no key — it would override the default here, then read as the client's 'number'.
   const own = typeof stored.shape === 'object' && stored.shape !== null ? stored.shape : {}
+  const shape: DataShape = { ...MCP_DEFAULT_SHAPE }
+  for (const [key, value] of Object.entries(own)) {
+    if (value !== null && value !== undefined) Object.assign(shape, { [key]: value })
+  }
   return {
     baseUrl: stored.baseUrl,
     auth: { username: stored.login, password },
     serverTimezone: stored.serverTimezone,
-    shape: { ...MCP_DEFAULT_SHAPE, ...own },
+    shape,
   }
 }
 
