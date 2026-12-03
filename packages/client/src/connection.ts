@@ -79,8 +79,10 @@ export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({ int6
  */
 export interface Connection {
   /**
-   * Clean URL without userinfo. `parseConnectionUrl` strips trailing slashes
-   * during URL split; direct `baseUrl` assignments are passed through as-is.
+   * Clean URL without userinfo, query string or fragment — the OData service
+   * root, every request path is appended to it. `parseConnectionUrl` strips
+   * trailing slashes during URL split; direct `baseUrl` assignments are passed
+   * through as-is.
    */
   baseUrl: string
   /** Basic auth credentials. Use `parseConnectionUrl` to split from a URL with userinfo. */
@@ -130,6 +132,31 @@ export function defineConnection<const C extends Connection>(c: C): C {
 }
 
 /**
+ * Refuse a service root carrying a query string (`?…`) or a fragment (`#…`):
+ * every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to
+ * the root as a string, so a query would end up before it
+ * (`…/standard.odata?x=1/$metadata`) and the request goes elsewhere. 1С's
+ * service root takes neither. Checked on the raw string — an empty `?` or `#`
+ * included, which a parsed `URL` drops. The message carries no part of the URL:
+ * a query may hold a token, a URL credentials.
+ *
+ * Not public API: reached through the `/internal` subpath of this package, and
+ * called by `validateConnection`, `parseConnectionUrl`, the `ODataV3Client`
+ * constructor and `fetchMetadataXml`.
+ */
+export function assertBareBaseUrl(url: string, argument: string, hint = ''): void {
+  if (!/[?#]/.test(url)) return
+  throw new InvalidArgumentError(
+    `${argument} must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it${hint}`,
+    { argument },
+  )
+}
+
+/** How to write a reserved character into the credentials of a connection URL. */
+const ENCODE_CREDENTIALS_HINT =
+  '. Percent-encode @ / ? # in the credentials (%40, %2F, %3F, %23), and : in the password (%3A) — a username cannot hold one'
+
+/**
  * Split a URL with userinfo into a clean `baseUrl` + `auth`.
  *
  * INVARIANT — pure: no `process.env`, no I/O, no logging, no side effects.
@@ -137,9 +164,13 @@ export function defineConnection<const C extends Connection>(c: C): C {
  * introduce env reads, fetch, or fs access here — those belong on the edge
  * (user config file, refresh-snapshots.ts).
  *
- * Throws `InvalidArgumentError` on malformed URL or missing userinfo
- * (`argument: 'url'`). Original URL is NOT included in the error message
- * (credential-leakage guard).
+ * Throws `InvalidArgumentError` on malformed URL, missing userinfo,
+ * credentials that are not valid percent-encoding, or a query string or
+ * fragment (`?…`, `#…` — see `Connection.baseUrl`; a reserved character in the
+ * credentials is percent-encoded: `%3F` for `?`, `%23` for `#`),
+ * `argument: 'url'`.
+ * Original URL is NOT included in the error message (credential-leakage
+ * guard).
  *
  * @public
  */
@@ -154,19 +185,32 @@ export function parseConnectionUrl(url: string): {
     // `cause` deliberately omitted: Node's ERR_INVALID_URL carries the raw
     // input on `.input` (surfaced via util.inspect / console.log), which
     // would leak credentials when the URL contains userinfo.
-    throw new InvalidArgumentError('Invalid URL — see RFC 3986 syntax', {
+    throw new InvalidArgumentError(`Invalid URL — see RFC 3986 syntax${ENCODE_CREDENTIALS_HINT}`, {
       argument: 'url',
     })
   }
+  assertBareBaseUrl(url, 'url', ENCODE_CREDENTIALS_HINT)
   if (parsed.username === '' || parsed.password === '') {
     throw new InvalidArgumentError('URL must contain credentials in user:password@host form', {
       argument: 'url',
     })
   }
-  const username = decodeURIComponent(parsed.username)
-  const password = decodeURIComponent(parsed.password)
+  let username: string
+  let password: string
+  try {
+    username = decodeURIComponent(parsed.username)
+    password = decodeURIComponent(parsed.password)
+  } catch {
+    // A `%` with no two hex digits after it: a URIError would escape the
+    // InvalidArgumentError contract. `cause` omitted — it would echo nothing
+    // useful, and the credentials stay out of the error.
+    throw new InvalidArgumentError(
+      `URL credentials are not valid percent-encoded UTF-8 — a literal % is written %25, a non-ASCII character as its UTF-8 bytes${ENCODE_CREDENTIALS_HINT}`,
+      { argument: 'url' },
+    )
+  }
   const pathname = normalizeBaseUrl(parsed.pathname)
-  const baseUrl = `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}`
+  const baseUrl = `${parsed.protocol}//${parsed.host}${pathname}`
   return { baseUrl, auth: { username, password } }
 }
 
@@ -203,6 +247,7 @@ export function validateConnection(c: unknown): asserts c is Connection {
       { argument: 'baseUrl' },
     )
   }
+  assertBareBaseUrl(conn.baseUrl, 'baseUrl')
 
   if (!conn.auth || typeof conn.auth !== 'object') {
     throw new InvalidArgumentError('Connection.auth is required', { argument: 'auth' })
