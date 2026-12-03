@@ -2,11 +2,13 @@ import {
   type AuthOptions,
   type Connection,
   connectionAuth,
+  DEFAULT_RETRY_POLICY,
   MetadataError,
   type MetadataIndex,
   normalizeBaseUrl,
+  type RetryPolicy,
 } from '@1c-odata/client'
-import { request } from '@1c-odata/client/internal'
+import { requestWithRetry } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -24,14 +26,34 @@ export interface FetchMetadataXmlOptions {
   auth: AuthOptions
   /** Download timeout (ms). Default: 120 000 — `$metadata` is 10+ MB on real bases. */
   timeout?: number
-  /** Abort the download externally (combined with the timeout signal). */
+  /**
+   * Abort the download externally (combined with the timeout signal). It also
+   * ends a pause between retries at once, and no further attempt starts.
+   */
   signal?: AbortSignal
+  /**
+   * Retry policy for the download. Default: `DEFAULT_RETRY_POLICY` from
+   * `@1c-odata/client` — up to 3 retries on a `NetworkError` (connection
+   * refused / reset) or a `502` / `503` / `504`, 200 ms → 5 s apart with full
+   * jitter. `false` disables retries: a single attempt.
+   *
+   * Unlike `ODataV3Client`, whose retries stay off until a policy is given,
+   * the `$metadata` download retries by default: it is one idempotent GET at
+   * startup, and a short outage of the base or a balancer's `503` would
+   * otherwise fail `createDynamicClient`, the MCP server's schema load and
+   * `1c-odata fetch` outright. Only a fast failure is repeated — a
+   * `TimeoutError` (the per-attempt `timeout`), a caller's abort, a non-EDMX
+   * body and any other status are not — so the timeout is never multiplied on
+   * a hung base. `timeout` bounds each attempt, not the whole download.
+   */
+  retry?: RetryPolicy | false
 }
 
 /**
  * Fetch `$metadata` XML from a 1С OData endpoint via Basic auth.
  *
- * Returns the raw XML body. Non-2xx responses surface as a typed `HTTPError`
+ * A transient failure is retried per {@link FetchMetadataXmlOptions.retry}
+ * (on by default). Returns the raw XML body. Non-2xx responses surface as a typed `HTTPError`
  * (or one of its subclasses such as `PermissionError`) thrown from
  * `@1c-odata/client`'s transport pipeline — see `mapResponseToError`. The
  * thrown error's message includes the status code.
@@ -41,7 +63,7 @@ export interface FetchMetadataXmlOptions {
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   const trimmedBase = normalizeBaseUrl(opts.baseUrl)
   const url = `${trimmedBase}/$metadata`
-  const raw = await request(
+  const raw = await requestWithRetry(
     {
       method: 'GET',
       url,
@@ -51,7 +73,7 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
       },
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     },
-    { timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT },
+    { timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT, retry: opts.retry ?? DEFAULT_RETRY_POLICY },
   )
   assertEdmxResponse(raw, url)
   return raw.body
@@ -99,8 +121,14 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
 export interface FetchMetadataIndexOptions {
   /** Download timeout (ms). Default: 120 000. */
   timeout?: number
-  /** Abort the download externally. */
+  /** Abort the download externally, a pause between retries included. */
   signal?: AbortSignal
+  /**
+   * Retry policy for the `$metadata` download. Default:
+   * `DEFAULT_RETRY_POLICY`; `false` disables retries. See
+   * {@link FetchMetadataXmlOptions.retry}.
+   */
+  retry?: RetryPolicy | false
   /**
    * Entity-type whitelist predicate — see
    * `BuildMetadataIndexOptions.filter`. Default: the full model.
@@ -129,6 +157,7 @@ export async function fetchMetadataIndex(
     auth: connectionAuth(conn),
     timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(conn.baseUrl)}/$metadata`)
   return buildMetadataIndex(model, {

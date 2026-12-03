@@ -1,3 +1,4 @@
+import { DEFAULT_RETRY_POLICY } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -68,5 +69,53 @@ describe('createDynamicClient', () => {
     const client = await createDynamicClient(conn, { signal: controller.signal })
     controller.abort()
     await expect(client.query('Catalog_X').get()).rejects.toThrow()
+  })
+})
+
+describe('createDynamicClient — retries (#304)', () => {
+  it('retries the $metadata download by default', async () => {
+    let n = 0
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        n++ === 0
+          ? HttpResponse.text('down', { status: 503 })
+          : HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } }),
+      ),
+    )
+    const client = await createDynamicClient(conn)
+    expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
+    expect(n).toBe(2)
+  })
+
+  it('top-level retry: false makes the download a single attempt', async () => {
+    let n = 0
+    server.use(
+      http.get('http://example.test/odata/$metadata', () => {
+        n++
+        return HttpResponse.text('down', { status: 503 })
+      }),
+    )
+    await expect(createDynamicClient(conn, { retry: false })).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1)
+  })
+
+  it('the download’s retry does not reach the client — it keeps no retries unless client.retry is set', async () => {
+    stubMetadata()
+    let n = 0
+    server.use(
+      http.get('http://example.test/odata/Catalog_X', () => {
+        n++
+        return HttpResponse.text('down', { status: 503 })
+      }),
+    )
+    const fast = { ...DEFAULT_RETRY_POLICY, initialDelayMs: 1, maxDelayMs: 1, jitter: 'none' as const }
+    const client = await createDynamicClient(conn, { retry: fast })
+    await expect(client.query('Catalog_X').get()).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1)
+
+    n = 0
+    const retrying = await createDynamicClient(conn, { retry: false, client: { retry: fast } })
+    await expect(retrying.query('Catalog_X').get()).rejects.toMatchObject({ status: 503 })
+    expect(n).toBe(1 + fast.maxRetries)
   })
 })

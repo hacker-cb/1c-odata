@@ -1,7 +1,14 @@
-import { BasicAuth, MetadataError } from '@1c-odata/client'
-import { HttpResponse, http } from 'msw'
+import {
+  BasicAuth,
+  DEFAULT_RETRY_POLICY,
+  HTTPError,
+  MetadataError,
+  type RetryPolicy,
+  TimeoutError,
+} from '@1c-odata/client'
+import { delay, HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchMetadataIndex, fetchMetadataXml } from '../../src/fetch.js'
 
 const server = setupServer()
@@ -166,5 +173,126 @@ describe('fetchMetadataIndex', () => {
       expect(e).toBeInstanceOf(MetadataError)
       expect((e as MetadataError).request?.url).toBe('http://example.test/odata/$metadata')
     }
+  })
+})
+
+describe('fetchMetadataXml — retries (#304)', () => {
+  const URL = 'http://example.test/odata/$metadata'
+  const EDMX = '<edmx:Edmx/>'
+  const base = {
+    baseUrl: 'http://example.test/odata',
+    auth: BasicAuth({ username: 'u', password: 'p' }),
+    timeout: 30_000,
+  }
+  /** A fast, deterministic policy — the default's shape with 1 ms pauses. */
+  const fast: RetryPolicy = { ...DEFAULT_RETRY_POLICY, initialDelayMs: 1, maxDelayMs: 1, jitter: 'none' }
+
+  /** Answer each GET with the next of `replies` (the last one repeats); count the calls. */
+  function stub(...replies: (() => Response | Promise<Response>)[]): { calls: () => number } {
+    let n = 0
+    server.use(
+      http.get(URL, () => {
+        const reply = replies[Math.min(n, replies.length - 1)]
+        n++
+        return reply?.() ?? HttpResponse.text(EDMX)
+      }),
+    )
+    return { calls: () => n }
+  }
+  const ok = () => HttpResponse.text(EDMX, { status: 200, headers: { 'Content-Type': 'application/xml' } })
+  const status = (s: number) => () => HttpResponse.text('down', { status: s })
+
+  it('retries a 503 by default and returns the EDMX of the next attempt', async () => {
+    const s = stub(status(503), ok)
+    await expect(fetchMetadataXml(base)).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('retries a network failure by default', async () => {
+    const s = stub(() => HttpResponse.error(), ok)
+    await expect(fetchMetadataXml(base)).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('retries 502 and 504 as well', async () => {
+    const s = stub(status(502), status(504), ok)
+    await expect(fetchMetadataXml({ ...base, retry: fast })).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(3)
+  })
+
+  it('does not retry a status outside the policy (500, 401)', async () => {
+    const s500 = stub(status(500), ok)
+    await expect(fetchMetadataXml(base)).rejects.toMatchObject({ status: 500 })
+    expect(s500.calls()).toBe(1)
+    server.resetHandlers()
+    const s401 = stub(status(401), ok)
+    await expect(fetchMetadataXml(base)).rejects.toMatchObject({ status: 401 })
+    expect(s401.calls()).toBe(1)
+  })
+
+  it('does not retry a 200 that is not EDMX', async () => {
+    const s = stub(() => HttpResponse.text('<html/>', { status: 200, headers: { 'Content-Type': 'text/html' } }), ok)
+    await expect(fetchMetadataXml(base)).rejects.toBeInstanceOf(MetadataError)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('retry: false makes a single attempt', async () => {
+    const s = stub(status(503), ok)
+    await expect(fetchMetadataXml({ ...base, retry: false })).rejects.toMatchObject({ status: 503 })
+    expect(s.calls()).toBe(1)
+  })
+
+  it('gives up after maxRetries and throws the last attempt’s error', async () => {
+    const s = stub(status(503))
+    const err = await fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: 2 } }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(HTTPError)
+    expect((err as HTTPError).status).toBe(503)
+    expect(s.calls()).toBe(3)
+  })
+
+  it('does not retry a timeout — the per-attempt timeout is never multiplied', async () => {
+    const s = stub(async () => {
+      await delay(1_000)
+      return ok()
+    })
+    await expect(fetchMetadataXml({ ...base, timeout: 50, retry: fast })).rejects.toBeInstanceOf(TimeoutError)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('an abort during the pause between attempts ends the download at once, with no next attempt', async () => {
+    const s = stub(status(503), ok)
+    const controller = new AbortController()
+    const reason = new Error('cancelled by caller')
+    const started = Date.now()
+    const pending = fetchMetadataXml({
+      ...base,
+      signal: controller.signal,
+      retry: { ...fast, initialDelayMs: 10_000, maxDelayMs: 10_000 },
+    })
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    controller.abort(reason)
+    await expect(pending).rejects.toBe(reason)
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('an already-aborted signal makes no attempt', async () => {
+    const s = stub(ok)
+    const controller = new AbortController()
+    controller.abort(new Error('gone'))
+    await expect(fetchMetadataXml({ ...base, signal: controller.signal })).rejects.toThrow('gone')
+    expect(s.calls()).toBe(0)
+  })
+
+  it('fetchMetadataIndex forwards retry', async () => {
+    const conn = { baseUrl: 'http://example.test/odata', auth: { username: 'u', password: 'p' }, serverTimezone: 'UTC' }
+    const s = stub(status(503), ok)
+    await expect(fetchMetadataIndex(conn, { retry: false })).rejects.toMatchObject({ status: 503 })
+    expect(s.calls()).toBe(1)
+    server.resetHandlers()
+    const s2 = stub(status(503), ok)
+    // `ok` is a bare root, so the parse fails — past the download, which retried.
+    await expect(fetchMetadataIndex(conn, { retry: fast })).rejects.toBeInstanceOf(MetadataError)
+    expect(s2.calls()).toBe(2)
   })
 })
