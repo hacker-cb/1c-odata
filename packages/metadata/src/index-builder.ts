@@ -98,8 +98,8 @@ function buildEntitySetToType(model: EdmxModel, schemas: Record<string, EntitySc
 
 /**
  * Record the row type of each read function bound to an entity set — a
- * register's virtual table — by set, then by function: a `FunctionImport`
- * bound to a set `entitySetToType` lists (`entitySetPath`, read off its
+ * register's virtual table — by set, then by function: a bindable GET
+ * `FunctionImport` bound to a set `entitySetToType` lists (`entitySetPath`, read off its
  * `bindingParameter` in 1С, whose set and type names coincide) whose
  * `ReturnType` is `Collection(<ns>.<T>)` with `T` a type `schemas` holds
  * (#300). A write function (`Post`, `Unpost` — no `ReturnType`, a POST), one
@@ -118,8 +118,16 @@ function buildFunctions(
   const out: Record<string, Record<string, FunctionSchema>> = {}
   for (const fi of model.entityContainer.functionImports) {
     const set = fi.entitySetPath
-    // A read is a GET: a POST function returning a collection is no table a read reaches.
-    if (fi.httpMethod !== 'GET' || set === undefined || !Object.hasOwn(entitySetToType, set)) continue
+    // A virtual table is a bindable GET: a POST returning a collection is no table a read reaches, and an
+    // import not declared bindable is no route under its set, whatever set its parameters name.
+    if (
+      fi.isBindable !== true ||
+      fi.httpMethod !== 'GET' ||
+      set === undefined ||
+      !Object.hasOwn(entitySetToType, set)
+    ) {
+      continue
+    }
     const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
     if (rows === undefined || !rows.startsWith(prefix)) continue
     const type = rows.slice(prefix.length)
