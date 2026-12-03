@@ -26,19 +26,19 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
 // At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
 // ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
 // #288, #291, #297 — run 46284157594 among them; each time a rerun passed). As for the turnover tables (#238, #250),
-// each download carries a client timeout (40 s), and vitest retries the test — on a timeout or a broken-off read
-// alone (`TimeoutError`, or a `NetworkError` of ETIMEDOUT / terminated / a connect timeout), so any other failure,
-// an HTTP error page among them, still shows at once — after a pause: a stalled attempt fails at 40 s and the next
-// starts afresh. Three attempts 25 s apart span about 2 minutes 50 s, a stall of up to ~2 minutes waited out; the
-// test timeout applies to each attempt.
-const DOWNLOAD = { timeout: 40_000 }
+// each download carries a client timeout (30 s), and vitest retries the test — on a timeout or a broken-off read
+// alone, so any other failure, an HTTP error page among them, still shows at once — after a pause: a stalled
+// attempt fails at 30 s and the next starts afresh, the last at 100 s. Three attempts 20 s apart take at most
+// 130 s a test, 520 s for the four of this file — inside the 10-minute CI job, whose other packages run beside it.
+// The test timeout applies to each attempt.
+const DOWNLOAD = { timeout: 30_000 }
 // The condition is matched against the error's message (vitest takes no function here): a `TimeoutError` reads
 // "Request timed out after <n>ms", a `NetworkError` "Network error: …" — an `HTTPError` page reads neither.
 const STALL_TEST = {
-  timeout: 90_000,
+  timeout: 60_000,
   retry: {
     count: 2,
-    delay: 25_000,
+    delay: 20_000,
     condition: /^Request timed out after \d+ms$|^Network error: .*\b(ETIMEDOUT|terminated|UND_ERR_CONNECT_TIMEOUT)\b/,
   },
 }
