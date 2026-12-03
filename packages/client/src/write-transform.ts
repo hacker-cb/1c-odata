@@ -1,4 +1,5 @@
 import type { DateMode } from './connection.js'
+import { InvalidArgumentError } from './errors.js'
 import { setOwn } from './own-key.js'
 import { schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
@@ -68,9 +69,22 @@ function isPlainObject(v: object): boolean {
  * NB: `Date` cannot be fixed the same way — `toJSON` runs BEFORE the
  * replacer sees the value, so date conversion lives in the transforms above.
  *
+ * A number that is not finite (`NaN`, `±Infinity`) anywhere in the body is an
+ * `InvalidArgumentError` naming its field (`argument`), with or without
+ * `validateOnWrite`: no JSON number carries one, and `JSON.stringify` would
+ * send it as `null` — a cleared value in 1С, where an arithmetic slip was
+ * meant (#303).
+ *
  * @internal
  */
-export function bigintToStringReplacer(_key: string, v: unknown): unknown {
+export function bigintToStringReplacer(key: string, v: unknown): unknown {
+  if (typeof v === 'number' && !Number.isFinite(v)) {
+    const at = key === '' ? 'the write body' : `field ${JSON.stringify(key)}`
+    throw new InvalidArgumentError(
+      `Cannot write ${String(v)} in ${at}: JSON has no such number, and it would reach 1С as null`,
+      { argument: key, received: v },
+    )
+  }
   return typeof v === 'bigint' ? String(v) : v
 }
 

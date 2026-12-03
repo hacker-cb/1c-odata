@@ -2,6 +2,7 @@
 
 import { type DataShape, DEFAULT_SHAPE } from './connection.js'
 import { InvalidArgumentError, ParseError } from './errors.js'
+import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
 import { schemaOfType, typeNameOfNavigation, typeNameOfRef, typeNameOfSet } from './schema-lookup.js'
 import { parseInZone } from './timezone.js'
@@ -89,12 +90,14 @@ const INT64_WIRE = /^-?\d+$/
  * no sentinel handling, no tz conversion. User responsibility via parseInZone helper.
  *
  * A body without a `value` array, or with a row that is not an object, is a
- * `ParseError` — 1С sends an empty result as `"value": []`.
+ * `ParseError` — 1С sends an empty result as `"value": []`; so is one carrying
+ * an `odata.error` envelope at its root, naming the envelope's code and message.
  */
 export function parseV3Collection<T>(body: string, opts: ParseOptions): CollectionResult<T> {
   const parsed = safeParse(body)
   if (typeof parsed !== 'object' || parsed === null) throw new ParseError('Expected object at root')
   const obj = parsed as Record<string, unknown>
+  refuseErrorEnvelope(obj, 'Expected a "value" array in the collection response')
   // Before the rows: a malformed count fails the response without mapping them first.
   const count = inlineCount(obj['odata.count'])
   const value = collectionRows(parsed, obj.value).map((v) => mapEntity(v, opts))
@@ -129,6 +132,20 @@ function collectionRows(root: unknown, value: unknown): Record<string, unknown>[
     }
   })
   return value as Record<string, unknown>[]
+}
+
+/**
+ * Throw a `ParseError` where a 2xx body carries an `odata.error` envelope at
+ * its root — what 1С answers a failed request with, there with a 4xx / 5xx —
+ * naming the envelope's code and message: a proxy or a balancer passing it on
+ * with a 200 must not have it read as an entity or as rows (#301). No entity
+ * of 1С has a field of that name.
+ */
+function refuseErrorEnvelope(root: Record<string, unknown>, expected: string): void {
+  if (!Object.hasOwn(root, 'odata.error')) return
+  const { code, message } = jsonErrorBody(root['odata.error'])
+  const coded = code !== '' ? ` (code ${JSON.stringify(clip(code, 20))})` : ''
+  throw new ParseError(`${expected}, got an odata.error envelope${coded}: ${message}`)
 }
 
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */
@@ -178,7 +195,8 @@ function inlineCount(raw: unknown): number | undefined {
 /**
  * Parse a single-entity V3 response (e.g. `Catalog_X(guid'...')` GET).
  * The response object is the entity itself with `odata.metadata` alongside —
- * NOT wrapped in `value`.
+ * NOT wrapped in `value`. A body carrying an `odata.error` envelope at its root
+ * is a `ParseError` naming its code and message, never an entity (#301).
  */
 export function parseV3Single<T>(body: string, opts: ParseOptions): T {
   const parsed = safeParse(body)
@@ -187,6 +205,7 @@ export function parseV3Single<T>(body: string, opts: ParseOptions): T {
     throw new ParseError('Expected object at root')
   }
   const obj = parsed as Record<string, unknown>
+  refuseErrorEnvelope(obj, 'Expected an entity in the response')
   // Strip odata.metadata from the entity payload
   const { 'odata.metadata': _, ...rest } = obj
   return mapEntity(rest, opts) as T
