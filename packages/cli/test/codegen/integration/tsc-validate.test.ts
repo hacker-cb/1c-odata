@@ -101,6 +101,14 @@ describe('integration: tsc --noEmit on emitted output', () => {
     // regression on Windows quickly enough.
   }, 90_000)
 
+  // #317: with `include`, a ComplexType a kept set's function returns (`…_ExtDimensions`) pulls the types its
+  // properties name (`PointInTime`) — before, `complex-types.ts` referenced one it never emitted.
+  it('emitted output compiles — real/bp_v3.0.xml, include an accounting register', () => {
+    const xml = readFileSync(join(snapshotsDir, 'bp_v3.0.xml'), 'utf8')
+    const result = generate({ metadata: xml, include: ['AccountingRegister_Хозрасчетный'] })
+    tscValidateGenerated(join(tmpRoot, 'real-bp_v3.0-include'), result.files)
+  }, 60_000)
+
   const RUN_BIG_FIXTURES = process.env.CI_RUN_BIG_FIXTURES === '1' || process.env.CI === 'true'
 
   it.skipIf(!RUN_BIG_FIXTURES)(

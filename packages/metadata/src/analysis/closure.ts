@@ -27,7 +27,8 @@ export interface ClosureResult {
  * Compute transitive closure of `seed` filter. Walks NavProp targets,
  * tabular children, _RecordType companions, ComplexTypes referenced via
  * Property.type / Collection(<T>), FunctionImports bound to kept
- * EntitySets and their return-type ComplexTypes. Iterates to fixed point.
+ * EntitySets and their return-type ComplexTypes — whose own properties are
+ * walked in turn. Iterates to fixed point.
  */
 export function computeClosure(model: EdmxModel, filter: (name: string) => boolean): ClosureResult {
   const entityByName = new Map(model.entityTypes.map((e) => [e.name, e]))
@@ -61,6 +62,28 @@ export function computeClosure(model: EdmxModel, filter: (name: string) => boole
     const m = /^Collection\((.+)\)$/.exec(t)
     return m?.[1] ?? t
   }
+  /**
+   * Keep the type `typeRef` names (`<ns>.T` or `Collection(<ns>.T)`) — an EntityType unless `complexOnly`, or a
+   * ComplexType — recording why; true where it was not kept yet. The one rule every walk below pulls a type by.
+   */
+  const pull = (typeRef: string, reason: string, complexOnly = false): boolean => {
+    const inner = stripPrefix(innerOfCollection(typeRef))
+    if (inner === null) return false
+    let added = false
+    if (!complexOnly && entityByName.has(inner) && !entities.has(inner)) {
+      entities.add(inner)
+      additions.push({ kind: 'entity', name: inner, reason })
+      added = true
+    }
+    if (complexByName.has(inner) && !complexTypes.has(inner)) {
+      complexTypes.add(inner)
+      additions.push({ kind: 'complex', name: inner, reason })
+      added = true
+    }
+    return added
+  }
+  // Kept entities whose bound FIs' return types were walked — each set's FIs are walked once
+  const fisWalked = new Set<string>()
 
   let changed = true
   while (changed) {
@@ -82,18 +105,7 @@ export function computeClosure(model: EdmxModel, filter: (name: string) => boole
       }
 
       for (const p of e.properties) {
-        const inner = stripPrefix(innerOfCollection(p.type))
-        if (inner === null) continue
-        if (entityByName.has(inner) && !entities.has(inner)) {
-          entities.add(inner)
-          additions.push({ kind: 'entity', name: inner, reason: `${eName}.${p.name}` })
-          changed = true
-        }
-        if (complexByName.has(inner) && !complexTypes.has(inner)) {
-          complexTypes.add(inner)
-          additions.push({ kind: 'complex', name: inner, reason: `${eName}.${p.name}` })
-          changed = true
-        }
+        if (pull(p.type, `${eName}.${p.name}`)) changed = true
       }
     }
 
@@ -119,42 +131,29 @@ export function computeClosure(model: EdmxModel, filter: (name: string) => boole
       }
     }
 
+    // Return types of the FIs bound to kept EntitySets — inside the fixed point, so the ComplexType a function
+    // returns (`…_ExtDimensions`) has its own properties walked below (`PointInTime`, #317)
+    for (const eName of [...entities]) {
+      if (fisWalked.has(eName)) continue
+      fisWalked.add(eName)
+      for (const fi of fisByEntitySet.get(eName) ?? []) {
+        if (fi.returnType && pull(fi.returnType, `${eName}.${fi.name} return type`, true)) changed = true
+      }
+    }
+
     // ComplexType property walk
     for (const cName of [...complexTypes]) {
       const ct = complexByName.get(cName)
       if (!ct) continue
       for (const p of ct.properties) {
-        const inner = stripPrefix(innerOfCollection(p.type))
-        if (inner === null) continue
-        if (entityByName.has(inner) && !entities.has(inner)) {
-          entities.add(inner)
-          additions.push({ kind: 'entity', name: inner, reason: `${cName}.${p.name}` })
-          changed = true
-        }
-        if (complexByName.has(inner) && !complexTypes.has(inner)) {
-          complexTypes.add(inner)
-          additions.push({ kind: 'complex', name: inner, reason: `${cName}.${p.name}` })
-          changed = true
-        }
+        if (pull(p.type, `${cName}.${p.name}`)) changed = true
       }
     }
   }
 
-  // FIs bound to kept EntitySets + their return types
+  // FIs bound to kept EntitySets — their return types were walked in the loop above
   const functionImports: EdmxFunctionImport[] = []
-  for (const eName of entities) {
-    const fis = fisByEntitySet.get(eName) ?? []
-    for (const fi of fis) {
-      functionImports.push(fi)
-      if (fi.returnType) {
-        const inner = stripPrefix(innerOfCollection(fi.returnType))
-        if (inner !== null && complexByName.has(inner) && !complexTypes.has(inner)) {
-          complexTypes.add(inner)
-          additions.push({ kind: 'complex', name: inner, reason: `${eName}.${fi.name} return type` })
-        }
-      }
-    }
-  }
+  for (const eName of entities) functionImports.push(...(fisByEntitySet.get(eName) ?? []))
 
   // When no filter is active (all entities seeded, or no entities at all), include every
   // ComplexType — "orphan" types not reachable via property/FI walks must still be emitted

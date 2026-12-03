@@ -127,6 +127,50 @@ describe('computeClosure', () => {
     expect(r.functionImports.length).toBe(1)
   })
 
+  it("walks a function return type's properties to a fixed point (#317)", () => {
+    const model: EdmxModel = {
+      ...minimalModel,
+      entityTypes: [
+        { name: 'AR_X', key: ['Recorder'], properties: [], navigationProperties: [] },
+        { name: 'Catalog_Счета', key: ['Ref_Key'], properties: [], navigationProperties: [] },
+        { name: 'Catalog_Unrelated', key: ['Ref_Key'], properties: [], navigationProperties: [] },
+      ],
+      complexTypes: [
+        {
+          name: 'AR_X_ExtDimensions',
+          properties: [
+            { name: 'PointInTime', type: 'StandardODATA.PointInTime', nullable: true },
+            { name: 'Счёт', type: 'StandardODATA.Catalog_Счета', nullable: true },
+          ],
+        },
+        { name: 'PointInTime', properties: [{ name: 'Date', type: 'Edm.DateTime', nullable: false }] },
+        { name: 'Orphan', properties: [] },
+      ],
+      entityContainer: {
+        name: 'C',
+        entitySets: [{ name: 'AR_X', entityType: 'StandardODATA.AR_X' }],
+        functionImports: [
+          {
+            name: 'ExtDimensions',
+            httpMethod: 'GET',
+            entitySetPath: 'AR_X',
+            returnType: 'Collection(StandardODATA.AR_X_ExtDimensions)',
+            parameters: [],
+          },
+        ],
+      },
+    }
+    const r = computeClosure(model, (n) => n === 'AR_X')
+    expect([...r.complexTypes].sort()).toEqual(['AR_X_ExtDimensions', 'PointInTime'])
+    expect([...r.entities].sort()).toEqual(['AR_X', 'Catalog_Счета'])
+    expect(r.additions).toContainEqual({
+      kind: 'complex',
+      name: 'PointInTime',
+      reason: 'AR_X_ExtDimensions.PointInTime',
+    })
+    expect(r.functionImports.map((f) => f.name)).toEqual(['ExtDimensions'])
+  })
+
   it('reports closure additions in trace', () => {
     const r = computeClosure(minimalModel, (n) => n === 'Catalog_X')
     expect(r.additions).toContainEqual(expect.objectContaining({ name: 'Catalog_Контрагенты', kind: 'entity' }))
