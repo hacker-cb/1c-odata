@@ -10,7 +10,7 @@ import type { MetadataIndex } from './validate.js'
  * response, or any other transport.
  *
  * Validates structural shape: `schemaNamespace`, `schemas`, `entitySetToType`,
- * optional `shape`, optional `enums` — and that every `entitySetToType` value
+ * optional `shape`, optional `enums`, optional `functions` — and that every `entitySetToType` value
  * names a type `schemas` holds as its own key (an inherited name such as
  * `constructor` is none). Mismatches throw `MetadataError` with a
  * JSON-path breadcrumb pointing at the offending node (e.g.
@@ -115,6 +115,21 @@ function assertNavigationSchema(v: unknown, filePath: string, path: string): voi
   if (v.collection !== undefined && v.collection !== true) fail(filePath, `${path}.collection`, 'true', v.collection)
 }
 
+/**
+ * The virtual tables' row types — by set, then by function, each `{ type }`. A `type` naming no schema of the
+ * index is no refusal, as a navigation's is not: those rows read schema-less.
+ */
+function assertFunctions(v: unknown, filePath: string, path: string): void {
+  assertPlainObject(v, filePath, path)
+  for (const [set, fns] of Object.entries(v)) {
+    assertPlainObject(fns, filePath, `${path}.${set}`)
+    for (const [name, fn] of Object.entries(fns)) {
+      assertPlainObject(fn, filePath, `${path}.${set}.${name}`)
+      assertString(fn.type, filePath, `${path}.${set}.${name}.type`)
+    }
+  }
+}
+
 function assertDataShape(v: unknown, filePath: string, path: string): void {
   assertPlainObject(v, filePath, path)
   const i64 = v.int64Mode
@@ -166,4 +181,5 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
   }
   if (v.shape !== undefined) assertDataShape(v.shape, filePath, `${path}.shape`)
   if (v.enums !== undefined) assertEnumCatalog(v.enums, filePath, `${path}.enums`)
+  if (v.functions !== undefined) assertFunctions(v.functions, filePath, `${path}.functions`)
 }

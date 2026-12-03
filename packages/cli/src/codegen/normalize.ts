@@ -61,6 +61,8 @@ export function normalizeModel(
     entitySetToType: idx.entitySetToType,
     enums: idx.enums,
     shape: idx.shape,
+    // Last, and only where the model has any: an index without virtual tables stays byte-for-byte as it was.
+    ...(idx.functions !== undefined ? { functions: idx.functions } : {}),
   }
   return JSON.stringify(payload, null, 2)
 }

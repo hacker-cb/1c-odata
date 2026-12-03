@@ -45,8 +45,32 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
           expect(emitted.entitySetToType).toEqual(built.entitySetToType)
           expect(emitted.enums).toEqual(built.enums)
           expect(emitted.shape).toEqual(built.shape)
+          expect(emitted.functions).toEqual(built.functions)
+          // `functions` goes last — every other key of `__metadata.json` keeps its place.
+          expect(Object.keys(emitted).at(-1)).toBe('functions')
         }, 120_000)
       }
+
+      // Virtual tables (#300): every bindable FunctionImport of the snapshot returning `Collection(<ns>.T)` lands
+      // in the index under its set, as T — `SliceLast` / `SliceFirst` the set's own type, the others
+      // `<type>_Balance`, `_Turnover`, … as 1С declares them.
+      it('records the row type of every virtual table of the snapshot', () => {
+        const built = buildMetadataIndex(model)
+        const prefix = `${model.schemaNamespace}.`
+        let declared = 0
+        for (const fi of model.entityContainer.functionImports) {
+          const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
+          if (fi.entitySetPath === undefined || rows === undefined) continue
+          declared++
+          expect(built.functions?.[fi.entitySetPath]?.[fi.name]).toEqual({ type: rows.slice(prefix.length) })
+          if (fi.name === 'SliceLast' || fi.name === 'SliceFirst') {
+            expect(rows.slice(prefix.length)).toBe(built.entitySetToType[fi.entitySetPath])
+          }
+        }
+        expect(declared).toBeGreaterThan(1500)
+        const recorded = Object.values(built.functions ?? {}).reduce((n, fns) => n + Object.keys(fns).length, 0)
+        expect(recorded).toBe(declared)
+      }, 120_000)
 
       // Navigations (#283): every one of the snapshot's NavigationProperties resolves in 1С's EDMX, so each
       // lands in the index — as its target's local name, never `collection` (1С declares every end `0..1`).
@@ -84,6 +108,7 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
 
         expect(emitted.schemas).toEqual(built.schemas)
         expect(emitted.entitySetToType).toEqual(built.entitySetToType)
+        expect(emitted.functions).toEqual(built.functions)
         // Narrowing actually happened — the closure is far smaller than the base.
         const full = buildMetadataIndex(model)
         expect(Object.keys(built.schemas).length).toBeLessThan(Object.keys(full.schemas).length)

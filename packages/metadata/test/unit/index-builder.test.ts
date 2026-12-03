@@ -228,3 +228,88 @@ describe('buildMetadataIndex — a ComplexType records its storages too (#290)',
     expect(index.schemas.Document_X).not.toHaveProperty('valueStorages')
   })
 })
+
+// Virtual tables (#300), shaped as 1С declares them — a periodic register's SliceLast / SliceFirst returning its
+// own type, an accumulation register's Balance returning `<type>_Balance` (a ComplexType) — beside what is no
+// virtual table: a write function without ReturnType, one returning a primitive, an unbound one, one returning
+// a type the EDMX lacks, and one bound to a type no set has.
+const VIRTUAL_EDMX = `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="InformationRegister_Курсы">
+        <Key><PropertyRef Name="Period"/></Key>
+        <Property Name="Period" Type="Edm.DateTime" Nullable="false"/>
+        <Property Name="Кратность" Type="Edm.Int64" Nullable="true"/>
+      </EntityType>
+      <EntityType Name="AccumulationRegister_Товары">
+        <Key><PropertyRef Name="Recorder"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Document_X">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+      </EntityType>
+      <ComplexType Name="AccumulationRegister_Товары_Balance">
+        <Property Name="КоличествоBalance" Type="Edm.Double" Nullable="true"/>
+      </ComplexType>
+      <EntityContainer Name="StandardODATA" m:IsDefaultEntityContainer="true">
+        <EntitySet Name="InformationRegister_Курсы" EntityType="StandardODATA.InformationRegister_Курсы"/>
+        <EntitySet Name="AccumulationRegister_Товары" EntityType="StandardODATA.AccumulationRegister_Товары"/>
+        <EntitySet Name="Document_X" EntityType="StandardODATA.Document_X"/>
+        <FunctionImport Name="SliceLast" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.InformationRegister_Курсы)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.InformationRegister_Курсы"/>
+          <Parameter Name="Period" Type="Edm.DateTime"/>
+        </FunctionImport>
+        <FunctionImport Name="__proto__" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.InformationRegister_Курсы)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.InformationRegister_Курсы"/>
+        </FunctionImport>
+        <FunctionImport Name="Balance" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.AccumulationRegister_Товары_Balance)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
+        </FunctionImport>
+        <FunctionImport Name="Turnovers" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.AccumulationRegister_Товары_Turnover)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
+        </FunctionImport>
+        <FunctionImport Name="Post" IsBindable="true" IsSideEffecting="true">
+          <Parameter Name="bindingParameter" Type="StandardODATA.Document_X"/>
+        </FunctionImport>
+        <FunctionImport Name="Count" IsBindable="true" IsSideEffecting="false" ReturnType="Edm.Int32">
+          <Parameter Name="bindingParameter" Type="StandardODATA.Document_X"/>
+        </FunctionImport>
+        <FunctionImport Name="Free" IsSideEffecting="false" ReturnType="Collection(StandardODATA.Document_X)"/>
+        <FunctionImport Name="SliceFirst" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.Document_X)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.InformationRegister_Нет"/>
+        </FunctionImport>
+      </EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+
+describe('buildMetadataIndex — the row types of virtual tables (#300)', () => {
+  const model = parseEdmx(VIRTUAL_EDMX)
+  const index = buildMetadataIndex(model)
+
+  it('records each bound function returning rows of a type it holds, by set then by name, as an own key', () => {
+    expect(Object.keys(index.functions ?? {})).toEqual(['InformationRegister_Курсы', 'AccumulationRegister_Товары'])
+    const курсы = index.functions?.InformationRegister_Курсы as Record<string, unknown>
+    expect(Object.keys(курсы)).toEqual(['SliceLast', '__proto__'])
+    expect(курсы.SliceLast).toEqual({ type: 'InformationRegister_Курсы' })
+    expect(Object.getOwnPropertyDescriptor(курсы, '__proto__')?.value).toEqual({ type: 'InformationRegister_Курсы' })
+    expect(Object.getPrototypeOf(курсы)).toBe(Object.prototype)
+    // Turnovers' type is not in the EDMX: left out, never a dangling entry.
+    expect(index.functions?.AccumulationRegister_Товары).toEqual({
+      Balance: { type: 'AccumulationRegister_Товары_Balance' },
+    })
+  })
+
+  it('goes last, and only where there is one — an index without virtual tables has no key', () => {
+    expect(Object.keys(index).at(-1)).toBe('functions')
+    expect(Object.hasOwn(buildMetadataIndex(parseEdmx(PROTO_EDMX)), 'functions')).toBe(false)
+  })
+
+  it('narrows with the filter, and passes parseMetadataIndex through a JSON round trip', () => {
+    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'InformationRegister_Курсы' })
+    expect(Object.keys(narrowed.functions ?? {})).toEqual(['InformationRegister_Курсы'])
+    expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).functions).toEqual(index.functions)
+  })
+})

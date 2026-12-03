@@ -2,6 +2,7 @@ import {
   type DataShape,
   DEFAULT_SHAPE,
   type EntitySchema,
+  type FunctionSchema,
   type MetadataIndex,
   type NavigationSchema,
   type PropertySchema,
@@ -96,6 +97,38 @@ function buildEntitySetToType(model: EdmxModel, schemas: Record<string, EntitySc
 }
 
 /**
+ * Record the row type of each read function bound to an entity set — a
+ * register's virtual table — by set, then by function: a `FunctionImport`
+ * bound to a set `entitySetToType` lists (`entitySetPath`, read off its
+ * `bindingParameter` in 1С, whose set and type names coincide) whose
+ * `ReturnType` is `Collection(<ns>.<T>)` with `T` a type `schemas` holds
+ * (#300). A write function (`Post`, `Unpost` — no `ReturnType`) and one
+ * returning a primitive are not rows of a type and are left out. 1С declares
+ * each `SliceLast` / `SliceFirst` returning its set's own type and the others
+ * `<type>_Balance`, `_Turnover`, … — read from the EDMX, never derived from
+ * the name. A function named twice for a set keeps its last declaration.
+ */
+function buildFunctions(
+  model: EdmxModel,
+  schemas: Record<string, EntitySchema>,
+  entitySetToType: Record<string, string>,
+): Record<string, Record<string, FunctionSchema>> {
+  const prefix = `${model.schemaNamespace}.`
+  const out: Record<string, Record<string, FunctionSchema>> = {}
+  for (const fi of model.entityContainer.functionImports) {
+    const set = fi.entitySetPath
+    if (set === undefined || !Object.hasOwn(entitySetToType, set)) continue
+    const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
+    if (rows === undefined || !rows.startsWith(prefix)) continue
+    const type = rows.slice(prefix.length)
+    if (!Object.hasOwn(schemas, type)) continue
+    if (!Object.hasOwn(out, set)) setOwn(out, set, {})
+    setOwn(out[set] as Record<string, FunctionSchema>, fi.name, { type })
+  }
+  return out
+}
+
+/**
  * Build the enum catalog. Maps each EnumType to its underlyingType and
  * members (with numeric values).
  *
@@ -175,11 +208,16 @@ export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOpt
     keep = (typeName) => closure.entities.has(typeName) || closure.complexTypes.has(typeName)
   }
   const schemas = buildSchemas(model, keep)
-  return {
+  const entitySetToType = buildEntitySetToType(model, schemas)
+  const index: MetadataIndex = {
     schemaNamespace: model.schemaNamespace,
     schemas,
-    entitySetToType: buildEntitySetToType(model, schemas),
+    entitySetToType,
     shape,
     enums: buildEnums(model),
   }
+  // Last, and only where there is one: the rest of `__metadata.json` stays byte-for-byte as it was.
+  const functions = buildFunctions(model, schemas, entitySetToType)
+  if (Object.keys(functions).length > 0) index.functions = functions
+  return index
 }

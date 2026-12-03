@@ -4,7 +4,7 @@ import { type DataShape, DEFAULT_SHAPE } from './connection.js'
 import { InvalidArgumentError, ParseError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
-import { schemaOfType, typeNameOfNavigation, typeNameOfRef, typeNameOfSet } from './schema-lookup.js'
+import { schemaOfType, typeNameOfNavigation, typeNameOfPath, typeNameOfRef } from './schema-lookup.js'
 import { parseInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
@@ -26,12 +26,14 @@ export interface ParseOptions {
 }
 
 /**
- * Build `ParseOptions` for a parser call from a V3 client + entity-set context.
+ * Build `ParseOptions` for a parser call from a V3 client + read-path context.
  * Centralises the conditional spread idiom that previously appeared at 7 call
  * sites (now distributed across `client/v3-query.ts`, `client/v3-handles.ts`,
- * `client/v3-functions-proxy.ts`, and `register.ts`). Pass `withTypeHint =
- * false` for virtual-table FI results, where the row shape differs from the
- * entity type.
+ * `client/v3-functions-proxy.ts`, and `register.ts`). `path` is an entity set,
+ * or a virtual table of one (`<Set>/<Function>(…)`): its rows are typed by
+ * the function's row type (`MetadataIndex.functions`, #300) — the set's own
+ * type for `SliceLast` / `SliceFirst`, `<type>_Balance` and the like for the
+ * others — and read schema-less where the index does not record it.
  *
  * `client` is typed structurally (not as `ODataV3Client<unknown>`) so the
  * helper is callable with plain object literals from unit tests, AND so
@@ -47,10 +49,9 @@ export interface ParseOptions {
  */
 export function parseOptsFor(
   client: { serverTimezone: string; metadataIndex?: MetadataIndex | undefined; shape?: DataShape | undefined },
-  entitySet: string,
-  withTypeHint = true,
+  path: string,
 ): ParseOptions {
-  const typeHint = withTypeHint ? typeNameOfSet(client.metadataIndex, entitySet) : undefined
+  const typeHint = typeNameOfPath(client.metadataIndex, path)
   const shape = client.shape ?? client.metadataIndex?.shape
   return {
     serverTimezone: client.serverTimezone,

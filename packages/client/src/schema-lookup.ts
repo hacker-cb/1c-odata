@@ -25,8 +25,8 @@ export function schemaOfType(index: MetadataIndex | undefined, typeName: string 
 /**
  * The EntityType local name of `entitySet` — `undefined` without an index, for
  * a set it does not list (a virtual-table path such as
- * `Register_X/SliceLast()` among them), or for a set whose type it holds no
- * schema for.
+ * `Register_X/SliceLast()` among them: {@link typeNameOfPath} reads those), or
+ * for a set whose type it holds no schema for.
  */
 export function typeNameOfSet(index: MetadataIndex | undefined, entitySet: string): string | undefined {
   if (index === undefined || !Object.hasOwn(index.entitySetToType, entitySet)) return undefined
@@ -39,6 +39,38 @@ export function typeNameOfSet(index: MetadataIndex | undefined, entitySet: strin
  */
 export function schemaOfSet(index: MetadataIndex | undefined, entitySet: string): EntitySchema | undefined {
   return schemaOfType(index, typeNameOfSet(index, entitySet))
+}
+
+/**
+ * The type of the rows a read path returns — an entity set (`Catalog_X`, as
+ * {@link typeNameOfSet}), or a read function bound to one, a register's
+ * virtual table: `<Set>/<Function>`, `<Set>/<Function>()` or
+ * `<Set>/<Function>(<arguments>)`, the arguments' own `/` and `(` among them —
+ * by `MetadataIndex.functions` (#300). `undefined` without an index, for a
+ * path of another shape, a function the index does not record (an index built
+ * before it recorded them among them), or a row type it holds no schema for:
+ * the caller reads schema-less, as it did. Own keys only, as everywhere here.
+ */
+export function typeNameOfPath(index: MetadataIndex | undefined, path: string): string | undefined {
+  const slash = path.indexOf('/')
+  if (slash < 0) return typeNameOfSet(index, path)
+  const functions = index?.functions
+  if (functions === undefined) return undefined
+  const set = path.slice(0, slash)
+  const fn = /^([^/(]+)(?:\(.*\))?$/s.exec(path.slice(slash + 1))?.[1]
+  if (fn === undefined || !Object.hasOwn(functions, set)) return undefined
+  const fns = functions[set] as Record<string, { type: string }>
+  if (!Object.hasOwn(fns, fn)) return undefined
+  const typeName = fns[fn]?.type
+  return schemaOfType(index, typeName) !== undefined ? typeName : undefined
+}
+
+/**
+ * The schema of the rows a read path returns — {@link typeNameOfPath}, then
+ * its schema.
+ */
+export function schemaOfPath(index: MetadataIndex | undefined, path: string): EntitySchema | undefined {
+  return schemaOfType(index, typeNameOfPath(index, path))
 }
 
 /**

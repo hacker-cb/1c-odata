@@ -76,6 +76,28 @@ export interface MetadataIndex {
    * @public
    */
   enums?: Record<string, { underlyingType: string; members: { name: string; value?: number }[] }>
+  /**
+   * The row type of each read function bound to an entity set — a register's
+   * virtual table (`SliceLast`, `Balance`, `Turnovers`, …) — keyed by the set,
+   * then by the function: `<Set>/<Function>(…)` returns rows of `type`. Built
+   * from each bindable `FunctionImport` whose `ReturnType` is
+   * `Collection(<ns>.<a type the index holds>)` (#300). Absent in an index
+   * built before it was recorded: such rows read schema-less.
+   *
+   * @public
+   */
+  functions?: Record<string, Record<string, FunctionSchema>>
+}
+
+/**
+ * A read function of {@link MetadataIndex.functions}: the local name of the
+ * type its rows have, keyed like `MetadataIndex.schemas`. A `type` the index
+ * holds no schema for reads the rows schema-less.
+ *
+ * @public
+ */
+export interface FunctionSchema {
+  type: string
 }
 
 /**
