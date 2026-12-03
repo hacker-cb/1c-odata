@@ -9,7 +9,7 @@ import {
 import { delay, HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchMetadataIndex, fetchMetadataXml } from '../../src/fetch.js'
+import { DEFAULT_METADATA_RETRY_POLICY, fetchMetadataIndex, fetchMetadataXml } from '../../src/fetch.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -253,10 +253,29 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s.calls()).toBe(2)
   })
 
-  it('retries 502 and 504 as well', async () => {
-    const s = stub(status(502), status(504), ok)
-    await expect(fetchMetadataXml({ ...base, retry: fast })).resolves.toBe(EDMX)
-    expect(s.calls()).toBe(3)
+  it('retries a 502 by default', async () => {
+    const s = stub(status(502), ok)
+    await expect(fetchMetadataXml(base)).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('does not retry a 504 by default — a gateway that gave up waiting would only wait as long again', async () => {
+    const s = stub(status(504), ok)
+    await expect(fetchMetadataXml(base)).rejects.toMatchObject({ status: 504 })
+    expect(s.calls()).toBe(1)
+  })
+
+  it('retries a 504 under the client’s DEFAULT_RETRY_POLICY', async () => {
+    const s = stub(status(504), ok)
+    await expect(fetchMetadataXml({ ...base, retry: DEFAULT_RETRY_POLICY })).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('DEFAULT_METADATA_RETRY_POLICY is the client default without 504, deeply frozen', () => {
+    expect(DEFAULT_METADATA_RETRY_POLICY).toEqual({ ...DEFAULT_RETRY_POLICY, retryableStatuses: [502, 503] })
+    expect(Object.isFrozen(DEFAULT_METADATA_RETRY_POLICY)).toBe(true)
+    expect(Object.isFrozen(DEFAULT_METADATA_RETRY_POLICY.retryableStatuses)).toBe(true)
+    expect(Object.isFrozen(DEFAULT_METADATA_RETRY_POLICY.retryableMethods)).toBe(true)
   })
 
   it('does not retry a status outside the policy (500, 401)', async () => {
@@ -282,7 +301,7 @@ describe('fetchMetadataXml — retries (#304)', () => {
   })
 
   it('gives up after maxRetries and throws the last attempt’s error', async () => {
-    const s = stub(status(503))
+    const s = stub(status(502), status(502), status(503))
     const err = await fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: 2 } }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(HTTPError)
     expect((err as HTTPError).status).toBe(503)
@@ -300,6 +319,11 @@ describe('fetchMetadataXml — retries (#304)', () => {
 
   it('an abort during the pause between attempts ends the download at once, with no next attempt', async () => {
     const s = stub(status(503), ok)
+    let replied = 0
+    const onReply = () => {
+      replied++
+    }
+    server.events.on('response:mocked', onReply)
     const controller = new AbortController()
     const reason = new Error('cancelled by caller')
     const started = Date.now()
@@ -308,11 +332,14 @@ describe('fetchMetadataXml — retries (#304)', () => {
       signal: controller.signal,
       retry: { ...fast, initialDelayMs: 10_000, maxDelayMs: 10_000 },
     })
-    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    // The first reply is out, and a beat later read: the 10 s pause is under way.
+    await vi.waitFor(() => expect(replied).toBe(1))
+    await delay(50)
     controller.abort(reason)
     await expect(pending).rejects.toBe(reason)
     expect(Date.now() - started).toBeLessThan(5_000)
     expect(s.calls()).toBe(1)
+    server.events.removeListener('response:mocked', onReply)
   })
 
   it('an already-aborted signal makes no attempt', async () => {
@@ -329,9 +356,11 @@ describe('fetchMetadataXml — retries (#304)', () => {
     await expect(fetchMetadataIndex(conn, { retry: false })).rejects.toMatchObject({ status: 503 })
     expect(s.calls()).toBe(1)
     server.resetHandlers()
-    const s2 = stub(status(503), ok)
+    // A 500 the default never retries: only the policy handed down can.
+    const s2 = stub(status(500), ok)
+    const on500 = { ...fast, retryableStatuses: [500] }
     // `ok` is a bare root, so the parse fails — past the download, which retried.
-    await expect(fetchMetadataIndex(conn, { retry: fast })).rejects.toBeInstanceOf(MetadataError)
+    await expect(fetchMetadataIndex(conn, { retry: on500 })).rejects.toBeInstanceOf(MetadataError)
     expect(s2.calls()).toBe(2)
   })
 })

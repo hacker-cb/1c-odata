@@ -16,6 +16,7 @@ export { detectValueStorage } from './analysis/value-storage.js'
 export { type CreateDynamicClientOptions, createDynamicClient } from './dynamic-client.js'
 // ── $metadata download ──
 export {
+  DEFAULT_METADATA_RETRY_POLICY,
   type FetchMetadataIndexOptions,
   type FetchMetadataXmlOptions,
   fetchMetadataIndex,
