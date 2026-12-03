@@ -273,6 +273,49 @@ describe('expectVersion — the guarded write is never retried', () => {
     expect(hits).toMatchObject({ GET: 3, DELETE: 1, PATCH: 2 })
   })
 
+  it("the write keeps the call's signal, an accessor on the options' prototype included", async () => {
+    const controller = new AbortController()
+    class Opts {
+      expectVersion = 'v1'
+      get signal() {
+        return controller.signal
+      }
+    }
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        controller.abort() // after the check: only the write can still hear it
+        return versionReply()
+      }),
+      http.patch(entityUrl, () => {
+        hits.PATCH++
+        return HttpResponse.json({ Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await expect(c.entity('Catalog_X', key).patch({ Code: 'NEW' }, new Opts())).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(hits).toMatchObject({ GET: 1, PATCH: 0 })
+  })
+
+  it('a write without expectVersion reads its headers in the tick it was called, as before', async () => {
+    const seen: (string | null)[] = []
+    server.use(
+      http.patch(entityUrl, ({ request }) => {
+        seen.push(request.headers.get('x-mode'))
+        return HttpResponse.json({ Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const handle = c.entity('Catalog_X', key).withHeader('X-Mode', 'first')
+    const first = handle.patch({ Code: 'A' })
+    handle.withHeader('X-Mode', 'second')
+    await first
+    expect(seen).toEqual(['first'])
+  })
+
   it('the version read retries like any GET, then the write goes once', async () => {
     const hits = counted()
     server.use(

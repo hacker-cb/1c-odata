@@ -219,9 +219,14 @@ export interface MutationOptions extends RequestOptions {
    * pause in which another client may have changed the record, overwriting
    * that change unchecked — and checking the version again before it cannot
    * tell such a change from this write having landed before its error came
-   * back. A failed write therefore reaches you as its `HTTPError` (a `503`,
-   * say): read the record afresh and decide whether to write again, with its
-   * new `DataVersion`.
+   * back. A failed write therefore reaches you as its error — an `HTTPError`
+   * for a `503`, say, a `NetworkError` or `TimeoutError` where no reply came:
+   * read the record afresh and decide whether to write again, with its new
+   * `DataVersion`.
+   *
+   * The check and the write are two requests (1С ignores `If-Match`): a change
+   * another client makes between them is not caught. The guard narrows that
+   * window to one round trip; it does not close it.
    */
   expectVersion?: string
 }
