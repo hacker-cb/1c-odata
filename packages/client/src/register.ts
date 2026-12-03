@@ -6,7 +6,9 @@ import { InvalidArgumentError } from './errors.js'
 import { buildFunctionUrl } from './functions.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from './parser.js'
 import { assertNonNegativeInt } from './query/builder.js'
-import { formatOrderBy, isDate, qp } from './url-builder.js'
+import { readFormat, wireSelect } from './read-format.js'
+import { typeNameOfFunction } from './schema-lookup.js'
+import { formatOrderBy, isDate, NOMETADATA_JSON, qp } from './url-builder.js'
 
 /**
  * Args for `balance()` — single point in time. Both AccumulationRegister and
@@ -201,8 +203,12 @@ export interface ReadFiPage<R> {
  * an array of `{ field, dir? }` or a non-boolean `count` fails with
  * `InvalidArgumentError` before any request.
  */
-function readFiQueryParams(opts: ReadFiOptions | ReadFiCountOptions): { page: string[]; count: string[] } {
+function readFiQueryParams(
+  opts: ReadFiOptions | ReadFiCountOptions,
+  wire: (fields: readonly string[]) => readonly string[] = (fields) => fields,
+): { page: string[]; count: string[]; select: readonly string[] | undefined } {
   const params = filterParams(opts.filter)
+  let select: readonly string[] | undefined
   if (opts.select !== undefined) {
     if (!Array.isArray(opts.select) || !Array.from(opts.select).every((f) => typeof f === 'string')) {
       throw new InvalidArgumentError('ReadFiOptions.select must be an array of field-name strings', {
@@ -211,7 +217,10 @@ function readFiQueryParams(opts: ReadFiOptions | ReadFiCountOptions): { page: st
       })
     }
     const fields = opts.select.map((f) => f.trim()).filter((f) => f !== '')
-    if (fields.length > 0) params.push(qp('$select', fields.join(',')))
+    if (fields.length > 0) {
+      select = wire(fields)
+      params.push(qp('$select', select.join(',')))
+    }
   }
   // The count takes what shapes the rows — `$filter`, and `$select`, which on
   // the aggregating tables may roll them up — and nothing that pages them.
@@ -234,7 +243,7 @@ function readFiQueryParams(opts: ReadFiOptions | ReadFiCountOptions): { page: st
       received: opts.count,
     })
   }
-  return { page: params, count }
+  return { page: params, count, select }
 }
 
 /** The `$filter` of a virtual-table call — `[]` when absent or blank; a non-string fails with `InvalidArgumentError`. */
@@ -501,12 +510,19 @@ export class RegisterHelper<T> {
   ): Promise<R[] | ReadFiPage<R>> {
     const { top, skip, orderBy, count, select, filter, ...reqOpts } = opts
     const fiUrl = buildFunctionUrl(this.client.baseUrl, this.entitySet, funcName, {}, args, this.client.serverTimezone)
-    const params = readFiQueryParams(opts)
-    // withTypeHint=false: virtual-table FI results have a different shape than the entity type itself.
+    // The rows are of the table's own type (`MetadataIndex.functions`, #300): read with its schema, a
+    // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
+    const path = `${this.entitySet}/${funcName}`
+    const index = this.client.metadataIndex
+    const typeName = typeNameOfFunction(index, this.entitySet, funcName)
+    const params = readFiQueryParams(opts, (fields) => wireSelect(index, typeName, fields) ?? fields)
+    const format = readFormat(index, typeName, { select: params.select })
+    // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
+    if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
     const rows = async (call: RequestOptions): Promise<R[]> =>
       parseV3Collection<R>(
-        (await this.client.transportGet(withParams(fiUrl, params.page), call)).body,
-        parseOptsFor(this.client, this.entitySet, false),
+        (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,
+        parseOptsFor(this.client, path),
       ).value
     if (count !== true) return rows(reqOpts)
     const total = async (call: RequestOptions): Promise<number> =>

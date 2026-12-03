@@ -9,16 +9,28 @@ describe('parseOptsFor', () => {
     expect(parseOptsFor({ serverTimezone: tz }, 'AnySet')).toEqual({ serverTimezone: tz })
   })
 
-  it('omits typeHint when withTypeHint=false even with metadataIndex', () => {
+  it('types a virtual table by MetadataIndex.functions, and reads it schema-less without (#300)', () => {
     const idx: MetadataIndex = {
       schemaNamespace: 'StandardODATA',
       entitySetToType: { AccountingRegister_X: 'AccountingRegister_X' },
-      schemas: { AccountingRegister_X: { properties: {} } },
+      schemas: { AccountingRegister_X: { properties: {} }, AccountingRegister_X_Balance: { properties: {} } },
       shape: {},
     }
-    expect(parseOptsFor({ serverTimezone: tz, metadataIndex: idx }, 'AccountingRegister_X', false)).toEqual({
+    expect(parseOptsFor({ serverTimezone: tz, metadataIndex: idx }, 'AccountingRegister_X/Balance()')).toEqual({
       serverTimezone: tz,
       metadataIndex: idx,
+      shape: {},
+    })
+    const withFunctions = {
+      ...idx,
+      functions: { AccountingRegister_X: { Balance: { type: 'AccountingRegister_X_Balance' } } },
+    }
+    expect(
+      parseOptsFor({ serverTimezone: tz, metadataIndex: withFunctions }, 'AccountingRegister_X/Balance()'),
+    ).toEqual({
+      serverTimezone: tz,
+      typeHint: 'AccountingRegister_X_Balance',
+      metadataIndex: withFunctions,
       shape: {},
     })
   })

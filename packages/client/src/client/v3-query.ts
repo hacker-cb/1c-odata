@@ -1,7 +1,7 @@
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { readFormat, wireSelect } from '../read-format.js'
-import { schemaOfSet, typeNameOfSet } from '../schema-lookup.js'
+import { schemaOfPath, typeNameOfPath } from '../schema-lookup.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
@@ -19,16 +19,16 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   }
 
   /**
-   * The entity set's schema in the client's `MetadataIndex`, for `filter()`'s
-   * field types — `undefined` without an index or for a set it does not list
-   * (a virtual-table path such as `Register_X/SliceLast()` among them). Own
-   * keys only: an inherited name (`constructor`) is no set and no schema.
+   * The schema of the rows the query reads, for `filter()`'s field types — the
+   * entity set's, or a virtual table's row type (`Register_X/SliceLast()`,
+   * #300) — `undefined` without an index or for a path it does not record.
+   * Own keys only: an inherited name (`constructor`) is no set and no schema.
    *
    * @internal
    */
   protected override filterSchema(): { metadataIndex: MetadataIndex; entity: EntitySchema } | undefined {
     const metadataIndex = this.client.metadataIndex
-    const entity = schemaOfSet(metadataIndex, this.entitySet)
+    const entity = schemaOfPath(metadataIndex, this.entitySet)
     return metadataIndex !== undefined && entity !== undefined ? { metadataIndex, entity } : undefined
   }
 
@@ -62,7 +62,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
-      wireSelect(index, typeNameOfSet(index, this.entitySet), this.state.select),
+      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select),
     )
     const raw = await this.client.transportGet(url, opts)
     return parseV3Count(raw.body)
@@ -144,7 +144,7 @@ function queryWire(
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
   const index = client.metadataIndex
-  const typeName = typeNameOfSet(index, q.entitySet)
+  const typeName = typeNameOfPath(index, q.entitySet)
   const select = wireSelect(index, typeName, q.state.select)
   return { select, format: readFormat(index, typeName, { select: select ?? q.state.select, expand: q.state.expand }) }
 }

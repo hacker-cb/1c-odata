@@ -71,6 +71,8 @@ Guaranteed:
 
 An entity an `$expand` brings is read with the schema of the navigation's target type — `EntitySchema.navigation`, recorded by `buildMetadataIndex` — exactly as the row itself is: `Edm.Int64` and `Edm.DateTime` converted and checked, ValueStorage grouped. An index without `navigation` — a `__metadata.json` generated before it was recorded, or a cache of such an index — still loads and reads expanded entities schema-less (the contract above) until it is regenerated or fetched again. A navigation whose target the index holds no schema for reads schema-less too, rather than failing the index.
 
+The rows of a register's virtual table — `query('<Set>/SliceLast()')`, `client.register(set)`, `client.functions.<Set>.<Function>()` — are read with the schema of the type 1С declares them to have (the `FunctionImport`'s `ReturnType`, recorded by `buildMetadataIndex` in `MetadataIndex.functions`): the set's own type for `SliceLast` / `SliceFirst`, `<type>_Balance`, `_Turnover`, … for the others. An index without `functions` — generated or cached before it was recorded — reads them schema-less until it is regenerated or fetched again; a row type the index holds no schema for reads schema-less too.
+
 ## Codegen output
 
 `generated/` is a derived artifact in the consumer's repo. We promise:

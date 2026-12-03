@@ -2,6 +2,9 @@
 
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
+import { readFormat } from '../read-format.js'
+import { typeNameOfFunction } from '../schema-lookup.js'
+import { NOMETADATA_JSON, qp } from '../url-builder.js'
 import type { ODataV3Client } from './v3-client.js'
 
 /**
@@ -55,15 +58,22 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                   refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
                   return undefined
                 }
-                const raw = await client.transportGet(url, {})
+                // The rows are of the function's own type (`MetadataIndex.functions`, #300), read in the format
+                // that brings a ValueStorage's `_Type` where that type has one (#289) — in the URL as well as in
+                // `Accept`, as a query's is.
+                const index = client.metadataIndex
+                const format = readFormat(index, typeNameOfFunction(index, entitySet, funcName))
+                const read =
+                  format === NOMETADATA_JSON ? url : `${url}${url.includes('?') ? '&' : '?'}${qp('$format', format)}`
+                const raw = await client.transportGet(read, {}, format)
+                const path = `${entitySet}/${funcName}`
                 // Route through `parseV3Collection` so Edm.DateTime strings
                 // become `Date` instances and the 1С `0001-01-01T00:00:00`
                 // empty-date sentinel becomes `null`. All 12 canonical read
                 // FIs (Balance, Turnovers, SliceLast, …) return collections
                 // wrapped in `{ value: [...] }`. Scalar-returning read FIs
                 // are out of scope here — a follow-up may add a separate path.
-                // typeHint omitted: virtual-table FI results differ from entity shape.
-                const parsed = parseV3Collection<unknown>(raw.body, parseOptsFor(client, entitySet, false))
+                const parsed = parseV3Collection<unknown>(raw.body, parseOptsFor(client, path))
                 return parsed.value
               }
             },

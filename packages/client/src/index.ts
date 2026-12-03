@@ -66,6 +66,7 @@ export type { EntityKey } from './url-builder.js'
 export { normalizeBaseUrl } from './url-builder.js'
 export type {
   EntitySchema,
+  FunctionSchema,
   MetadataIndex,
   NavigationSchema,
   PropertySchema,

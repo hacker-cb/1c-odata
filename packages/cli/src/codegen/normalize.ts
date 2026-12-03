@@ -61,6 +61,8 @@ export function normalizeModel(
     entitySetToType: idx.entitySetToType,
     enums: idx.enums,
     shape: idx.shape,
+    // Last; absent where `buildMetadataIndex` records none, which `JSON.stringify` leaves out.
+    functions: idx.functions,
   }
   return JSON.stringify(payload, null, 2)
 }
