@@ -34,7 +34,8 @@ const DEFAULT_FETCH_TIMEOUT = 120_000
  * a gateway that gave up waiting for a hung base, where another attempt would
  * only wait as long again. A `NetworkError` is retried however late it came:
  * a connection reset after most of a 10+ MB body was read starts the download
- * anew, so in the worst case it takes up to `1 + maxRetries` times `timeout`.
+ * anew, so in the worst case it takes up to `1 + maxRetries` times `timeout`,
+ * plus the pauses.
  * The `signal` ends a pause between attempts at once.
  *
  * Pass `retry: DEFAULT_RETRY_POLICY` to retry `504` too, spread this one to

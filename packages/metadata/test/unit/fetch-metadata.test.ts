@@ -154,10 +154,11 @@ describe('fetchMetadataXml', () => {
 describe('fetchMetadataXml — EDMX root check', () => {
   it('rejects a run of comments with no EDMX root at once, without backtracking (ReDoS)', async () => {
     // A lazy comment body that may cross `-->` splits N comments 2^(N-1) ways:
-    // 26 took ~250 ms, 40 would block the event loop for hours.
+    // 26 took 0.25–1 s, 32 several seconds; 40 would block the event loop for
+    // hours, so a regression fails here on time rather than hanging the run.
     server.use(
       http.get('http://example.test/odata/$metadata', () =>
-        HttpResponse.text(`${'<!--a-->'.repeat(1000)}<x/>`, {
+        HttpResponse.text(`${'<!--a-->'.repeat(32)}<x/>`, {
           status: 200,
           headers: { 'Content-Type': 'application/xml' },
         }),
@@ -324,22 +325,29 @@ describe('fetchMetadataXml — retries (#304)', () => {
       replied++
     }
     server.events.on('response:mocked', onReply)
-    const controller = new AbortController()
-    const reason = new Error('cancelled by caller')
-    const started = Date.now()
-    const pending = fetchMetadataXml({
-      ...base,
-      signal: controller.signal,
-      retry: { ...fast, initialDelayMs: 10_000, maxDelayMs: 10_000 },
-    })
-    // The first reply is out, and a beat later read: the 10 s pause is under way.
-    await vi.waitFor(() => expect(replied).toBe(1))
-    await delay(50)
-    controller.abort(reason)
-    await expect(pending).rejects.toBe(reason)
-    expect(Date.now() - started).toBeLessThan(5_000)
-    expect(s.calls()).toBe(1)
-    server.events.removeListener('response:mocked', onReply)
+    try {
+      const controller = new AbortController()
+      const reason = new Error('cancelled by caller')
+      const started = Date.now()
+      // Settled into a value at once, so an early rejection is never unhandled.
+      const outcome = fetchMetadataXml({
+        ...base,
+        signal: controller.signal,
+        retry: { ...fast, initialDelayMs: 10_000, maxDelayMs: 10_000 },
+      }).then(
+        () => 'resolved',
+        (e: unknown) => e,
+      )
+      // The first reply is out, and a beat later read: the 10 s pause is under way.
+      await vi.waitFor(() => expect(replied).toBe(1))
+      await delay(50)
+      controller.abort(reason)
+      expect(await outcome).toBe(reason)
+      expect(Date.now() - started).toBeLessThan(5_000)
+      expect(s.calls()).toBe(1)
+    } finally {
+      server.events.removeListener('response:mocked', onReply)
+    }
   })
 
   it('an already-aborted signal makes no attempt', async () => {
