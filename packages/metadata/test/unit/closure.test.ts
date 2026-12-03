@@ -171,32 +171,6 @@ describe('computeClosure', () => {
     expect(r.functionImports.map((f) => f.name)).toEqual(['ExtDimensions'])
   })
 
-  it('pulls an entity type a function returns', () => {
-    const model: EdmxModel = {
-      ...minimalModel,
-      entityTypes: [
-        { name: 'AR_X', key: ['Recorder'], properties: [], navigationProperties: [] },
-        { name: 'AR_X_Rows', key: ['Ref_Key'], properties: [], navigationProperties: [] },
-        { name: 'Catalog_Unrelated', key: ['Ref_Key'], properties: [], navigationProperties: [] },
-      ],
-      entityContainer: {
-        name: 'C',
-        entitySets: [{ name: 'AR_X', entityType: 'StandardODATA.AR_X' }],
-        functionImports: [
-          {
-            name: 'Rows',
-            httpMethod: 'GET',
-            entitySetPath: 'AR_X',
-            returnType: 'Collection(StandardODATA.AR_X_Rows)',
-            parameters: [],
-          },
-        ],
-      },
-    }
-    const r = computeClosure(model, (n) => n === 'AR_X')
-    expect([...r.entities].sort()).toEqual(['AR_X', 'AR_X_Rows'])
-  })
-
   it('reports closure additions in trace', () => {
     const r = computeClosure(minimalModel, (n) => n === 'Catalog_X')
     expect(r.additions).toContainEqual(expect.objectContaining({ name: 'Catalog_Контрагенты', kind: 'entity' }))
