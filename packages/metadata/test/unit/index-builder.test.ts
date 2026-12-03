@@ -519,7 +519,7 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
     // sends the entity under `Номенклатура`, beside `Номенклатура_Key`.
     const server = setupServer(
       // The path goes percent-encoded (the Cyrillic, and the `/` inside the one segment `query()` takes).
-      http.get(/Balance/, () =>
+      http.get(/Balance/, ({ request }) =>
         HttpResponse.json({
           value: [
             {
@@ -527,11 +527,16 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
               Склад_Key: '00000000-0000-0000-0000-000000000002',
               Партия_Key: '00000000-0000-0000-0000-000000000003',
               КоличествоBalance: 3,
-              Номенклатура: {
-                Ref_Key: '00000000-0000-0000-0000-000000000001',
-                Код: '5',
-                Создан: '2026-01-02T03:04:05',
-              },
+              // Only where the request asked for it, as 1С sends it.
+              ...(new URL(request.url).searchParams.get('$expand') === 'Номенклатура'
+                ? {
+                    Номенклатура: {
+                      Ref_Key: '00000000-0000-0000-0000-000000000001',
+                      Код: '5',
+                      Создан: '2026-01-02T03:04:05',
+                    },
+                  }
+                : {}),
             },
           ],
         }),
