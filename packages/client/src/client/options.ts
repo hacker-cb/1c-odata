@@ -226,7 +226,7 @@ export interface MutationOptions extends RequestOptions {
    *
    * The check and the write are two requests (1С ignores `If-Match`): a change
    * another client makes between them is not caught. The guard narrows that
-   * window to one round trip; it does not close it.
+   * window; it does not close it.
    */
   expectVersion?: string
 }

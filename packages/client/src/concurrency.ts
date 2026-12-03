@@ -48,8 +48,8 @@ export async function assertExpectedVersion(
  * out with (#319): one attempt, `retry: false` over whatever policy the client
  * or the call carries — why is `MutationOptions.expectVersion`'s. The check's
  * own GET goes with `opts` as they are and retries like any read. The write
- * keeps the call's `signal` and `timeout`, read off `opts` by name (an
- * accessor on a prototype included), and nothing else of it.
+ * goes with what it took before: the call's own fields, and its `signal` read
+ * by name as the transport reads it (an accessor on a prototype included).
  *
  * Only for a call with `expectVersion` set; one without sends its write with
  * `opts` as they are, and never awaits this — the write's headers and body are
@@ -65,10 +65,9 @@ export async function guardWrite(
   opts: MutationOptions,
 ): Promise<RequestOptions> {
   await assertExpectedVersion(client, entitySet, key, expected, opts)
-  const { signal, timeout } = opts
-  return {
-    ...(signal !== undefined ? { signal } : {}),
-    ...(timeout !== undefined ? { timeout } : {}),
-    retry: false,
-  }
+  // What the write took before, less its retry: the call's own fields, and its signal read by name as the
+  // transport reads it (an accessor on a prototype included).
+  const { expectVersion: _expected, ...own } = opts
+  const signal = opts.signal
+  return { ...own, ...(signal !== undefined ? { signal } : {}), retry: false }
 }

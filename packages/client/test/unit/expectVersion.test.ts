@@ -285,11 +285,13 @@ describe('expectVersion — the guarded write is never retried', () => {
     server.use(
       http.get(entityUrl, () => {
         hits.GET++
-        controller.abort() // after the check: only the write can still hear it
         return versionReply()
       }),
-      http.patch(entityUrl, () => {
+      // Aborted once the write is under way: a write that lost the signal would wait the pause out and succeed.
+      http.patch(entityUrl, async () => {
         hits.PATCH++
+        controller.abort()
+        await new Promise((resolve) => setTimeout(resolve, 200))
         return HttpResponse.json({ Ref_Key: key })
       }),
     )
@@ -297,7 +299,7 @@ describe('expectVersion — the guarded write is never retried', () => {
     await expect(c.entity('Catalog_X', key).patch({ Code: 'NEW' }, new Opts())).rejects.toMatchObject({
       name: 'AbortError',
     })
-    expect(hits).toMatchObject({ GET: 1, PATCH: 0 })
+    expect(hits).toMatchObject({ GET: 1, PATCH: 1 })
   })
 
   it('a write without expectVersion reads its headers in the tick it was called, as before', async () => {
