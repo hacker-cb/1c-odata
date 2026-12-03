@@ -47,6 +47,31 @@ describe('fetchMetadataXml', () => {
     },
   )
 
+  // #320: from untyped code an `undefined` baseUrl reached normalizeBaseUrl and failed as a bare TypeError.
+  it.each([
+    [undefined, /^baseUrl is required/],
+    ['', /^baseUrl is required/],
+    ['http://example.test/odata ', /whitespace/],
+    ['ftp://example.test/odata', /http: or https:/],
+  ])('refuses baseUrl %j before any request (#320)', async (baseUrl, message) => {
+    const err = await fetchMetadataXml({
+      baseUrl: baseUrl as string,
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'baseUrl' })
+    expect((err as Error).message).toMatch(message)
+  })
+
+  it.each([
+    { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' },
+    { serverTimezone: 'Europe/Moscow' },
+  ])('fetchMetadataIndex refuses a connection without baseUrl as InvalidArgumentError — %j (#320)', async (conn) => {
+    await expect(fetchMetadataIndex(conn as never)).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'baseUrl',
+    })
+  })
+
   it('throws on non-2xx with helpful message', async () => {
     server.use(
       http.get('http://example.test/odata/$metadata', () => HttpResponse.text('Unauthorized', { status: 401 })),

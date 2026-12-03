@@ -79,10 +79,10 @@ export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({ int6
  */
 export interface Connection {
   /**
-   * Clean URL without userinfo, query string or fragment — the OData service
-   * root, every request path is appended to it. `parseConnectionUrl` strips
-   * trailing slashes during URL split; direct `baseUrl` assignments are passed
-   * through as-is.
+   * Clean `http:` / `https:` URL without userinfo, query string, fragment or
+   * whitespace at its ends — the OData service root, every request path is
+   * appended to it. `parseConnectionUrl` strips trailing slashes during URL
+   * split; direct `baseUrl` assignments are passed through as-is.
    */
   baseUrl: string
   /** Basic auth credentials. Use `parseConnectionUrl` to split from a URL with userinfo. */
@@ -132,24 +132,92 @@ export function defineConnection<const C extends Connection>(c: C): C {
 }
 
 /**
- * Refuse a service root carrying a query string (`?…`) or a fragment (`#…`):
- * every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to
- * the root as a string, so a query would end up before it
- * (`…/standard.odata?x=1/$metadata`) and the request goes elsewhere. 1С's
- * service root takes neither. Checked on the raw string — an empty `?` or `#`
- * included, which a parsed `URL` drops. The message carries no part of the URL:
- * a query may hold a token, a URL credentials.
+ * Refuse what cannot be an OData service root, before anything is sent to it:
+ * - not a non-empty string (`undefined` from untyped code included);
+ * - whitespace or a control character at either end — a root used as
+ *   written goes to another address (`…/standard.odata%20/$metadata`).
+ *   `edgeWhitespace: 'allow'` lets through what the WHATWG URL parser drops
+ *   there (C0 controls and space), for a URL that is parsed and rebuilt from
+ *   its parts, as `parseConnectionUrl` does; any other whitespace (a no-break
+ *   space, a BOM) the parser keeps, percent-encoded into the path, so it is
+ *   refused either way;
+ * - a query string (`?…`) or a fragment (`#…`): every request path
+ *   (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to the root as a
+ *   string, so a query would end up before it (`…/standard.odata?x=1/$metadata`)
+ *   and the request goes elsewhere. Checked on the raw string — an empty `?`
+ *   or `#` included, which a parsed `URL` drops;
+ * - not a URL, or a scheme other than `http:` / `https:` — 1С serves OData
+ *   over HTTP, and an `ftp:` root would fail only at the first request.
+ *
+ * Throws an `InvalidArgumentError` naming `argument`; the message carries no
+ * part of the URL — a query may hold a token, a URL credentials. `hint` is
+ * appended to the messages about the URL's syntax.
  *
  * Not public API: reached through the `/internal` subpath of this package, and
  * called by `validateConnection`, `parseConnectionUrl`, the `ODataV3Client`
  * constructor and `fetchMetadataXml`.
  */
-export function assertBareBaseUrl(url: string, argument: string, hint = ''): void {
-  if (!/[?#]/.test(url)) return
-  throw new InvalidArgumentError(
-    `${argument} must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it${hint}`,
-    { argument },
-  )
+export function assertServiceRoot(
+  url: unknown,
+  argument: string,
+  opts: { edgeWhitespace?: 'refuse' | 'allow'; hint?: string } = {},
+): asserts url is string {
+  const hint = opts.hint ?? ''
+  if (typeof url !== 'string' || url === '') {
+    throw new InvalidArgumentError(`${argument} is required — the OData service root, a non-empty http(s) URL`, {
+      argument,
+      received: url,
+    })
+  }
+  // Under 'allow', only what the URL parser itself drops — C0 controls and
+  // space — may stand at the ends; a no-break space or a BOM it keeps, and
+  // percent-encodes into the path.
+  const bare = opts.edgeWhitespace === 'allow' ? trimParserEdges(url) : url
+  if (isEdgeSpace(bare.charCodeAt(0)) || isEdgeSpace(bare.charCodeAt(bare.length - 1))) {
+    throw new InvalidArgumentError(
+      `${argument} must not begin or end with whitespace or a control character — the service root is used as written, and a request would go to another address`,
+      { argument },
+    )
+  }
+  if (/[?#]/.test(url)) {
+    throw new InvalidArgumentError(
+      `${argument} must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it${hint}`,
+      { argument },
+    )
+  }
+  let protocol: string
+  try {
+    protocol = new URL(url).protocol
+  } catch {
+    // `cause` deliberately omitted: Node's ERR_INVALID_URL carries the raw
+    // input on `.input`, which would leak credentials via util.inspect.
+    throw new InvalidArgumentError(`${argument} is not a valid URL${hint}`, { argument })
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new InvalidArgumentError(`${argument} must be an http: or https: URL — 1С serves OData over HTTP`, {
+      argument,
+    })
+  }
+}
+
+/**
+ * Whether the UTF-16 unit `c` is whitespace or a control character a service
+ * root must not begin or end with: a C0 control or space — what the WHATWG URL
+ * parser drops at the ends while the raw string keeps it —, DEL or a C1
+ * control (U+007F–U+009F), or any other Unicode whitespace (`\s`: a no-break
+ * space, a BOM, …).
+ */
+function isEdgeSpace(c: number): boolean {
+  return c <= 0x20 || (c >= 0x7f && c <= 0x9f) || /\s/.test(String.fromCharCode(c))
+}
+
+/** `url` without the C0 controls and spaces at its ends — what the WHATWG URL parser drops there. */
+function trimParserEdges(url: string): string {
+  let start = 0
+  let end = url.length
+  while (start < end && url.charCodeAt(start) <= 0x20) start++
+  while (end > start && url.charCodeAt(end - 1) <= 0x20) end--
+  return url.slice(start, end)
 }
 
 /** How to write a reserved character into the credentials of a connection URL. */
@@ -164,11 +232,13 @@ const ENCODE_CREDENTIALS_HINT =
  * introduce env reads, fetch, or fs access here — those belong on the edge
  * (user config file, refresh-snapshots.ts).
  *
- * Throws `InvalidArgumentError` on malformed URL, missing userinfo,
- * credentials that are not valid percent-encoding, or a query string or
- * fragment (`?…`, `#…` — see `Connection.baseUrl`; a reserved character in the
- * credentials is percent-encoded: `%3F` for `?`, `%23` for `#`),
- * `argument: 'url'`.
+ * Throws `InvalidArgumentError` on malformed URL, a scheme other than
+ * `http:` / `https:`, missing userinfo, credentials that are not valid
+ * percent-encoding, or a query string or fragment (`?…`, `#…` — see
+ * `Connection.baseUrl`; a reserved character in the credentials is
+ * percent-encoded: `%3F` for `?`, `%23` for `#`), `argument: 'url'`.
+ * Whitespace at the ends of `url` is dropped, as the URL parser drops it: the
+ * returned `baseUrl` is rebuilt from the parsed parts.
  * Original URL is NOT included in the error message (credential-leakage
  * guard).
  *
@@ -189,7 +259,10 @@ export function parseConnectionUrl(url: string): {
       argument: 'url',
     })
   }
-  assertBareBaseUrl(url, 'url', ENCODE_CREDENTIALS_HINT)
+  // Whitespace at the ends is allowed here alone: the parser drops it, and the
+  // root is rebuilt from the parsed parts — a URL read from a file or an env
+  // var with its trailing newline still makes a clean `baseUrl`.
+  assertServiceRoot(url, 'url', { edgeWhitespace: 'allow', hint: ENCODE_CREDENTIALS_HINT })
   if (parsed.username === '' || parsed.password === '') {
     throw new InvalidArgumentError('URL must contain credentials in user:password@host form', {
       argument: 'url',
@@ -227,27 +300,15 @@ export function validateConnection(c: unknown): asserts c is Connection {
   }
   const conn = c as Partial<Connection>
 
-  if (!conn.baseUrl || typeof conn.baseUrl !== 'string') {
-    throw new InvalidArgumentError('Connection.baseUrl is required (non-empty string)', {
-      argument: 'baseUrl',
-      received: conn.baseUrl,
-    })
-  }
-  let parsedUrl: URL
-  try {
-    parsedUrl = new URL(conn.baseUrl)
-  } catch {
-    // `cause` deliberately omitted: Node's ERR_INVALID_URL carries the raw
-    // input on `.input`, which would leak credentials via util.inspect.
-    throw new InvalidArgumentError('Connection.baseUrl is not a valid URL', { argument: 'baseUrl' })
-  }
+  // A non-empty http(s) URL with no whitespace at its ends, query or fragment (#309, #320).
+  assertServiceRoot(conn.baseUrl, 'baseUrl')
+  const parsedUrl = new URL(conn.baseUrl)
   if (parsedUrl.username || parsedUrl.password) {
     throw new InvalidArgumentError(
       'Connection.baseUrl must NOT contain credentials — use parseConnectionUrl() or set auth explicitly',
       { argument: 'baseUrl' },
     )
   }
-  assertBareBaseUrl(conn.baseUrl, 'baseUrl')
 
   if (!conn.auth || typeof conn.auth !== 'object') {
     throw new InvalidArgumentError('Connection.auth is required', { argument: 'auth' })

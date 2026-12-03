@@ -87,6 +87,8 @@ const { value: docs } = await trade
 
 See [`examples/basic`](./examples/basic) for a runnable end-to-end consumer.
 
+**The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor and `fetchMetadataXml` (so `fetchMetadataIndex`, `createDynamicClient`) throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
+
 ## Schema sources
 
 Every schema-driven runtime feature (DateTime / Int64 / ValueStorage handling, `validateOnWrite`) is powered by a `MetadataIndex`. The client doesn't care where it comes from — these are **peer sources, all producing identical runtime behavior**:

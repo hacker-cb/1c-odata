@@ -119,3 +119,30 @@ describe('createDynamicClient — retries (#304)', () => {
     expect(n).toBe(1 + fast.maxRetries)
   })
 })
+
+// #320: what the client's constructor would refuse is refused before the `$metadata` download — no handler is
+// set, so a request would fail the test (onUnhandledRequest: 'error') — and named as it was given.
+describe('createDynamicClient checks its input before the download (#320)', () => {
+  it.each([
+    [{ retry: true }, 'client.retry'],
+    [{ retry: { ...DEFAULT_RETRY_POLICY, maxRetries: Number.NaN } }, 'client.retry.maxRetries'],
+    [{ retry: null }, 'client.retry'],
+  ])('client %j → %s', async (client, argument) => {
+    const err = await createDynamicClient(conn, { client: client as never }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ name: 'InvalidArgumentError', argument })
+    expect((err as Error).message.startsWith(`${argument} must be`)).toBe(true)
+  })
+
+  it.each([
+    [{ ...conn, baseUrl: undefined }, 'baseUrl'],
+    [{ ...conn, baseUrl: 'http://example.test/odata ' }, 'baseUrl'],
+  ])('connection %j → %s', async (bad, argument) => {
+    await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
+  })
+
+  it('still takes a user with an empty password, as the client does', async () => {
+    stubMetadata()
+    const client = await createDynamicClient({ ...conn, auth: { username: 'Admin', password: '' } })
+    expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
+  })
+})

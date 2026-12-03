@@ -5,6 +5,7 @@ import {
   ODataV3Client,
   type ODataV3FunctionsBase,
 } from '@1c-odata/client'
+import { assertRetryPolicy } from '@1c-odata/client/internal'
 import { type FetchMetadataIndexOptions, fetchMetadataIndex } from './fetch.js'
 
 /**
@@ -74,11 +75,16 @@ export async function createDynamicClient<TFunctions = ODataV3FunctionsBase>(
   opts: CreateDynamicClientOptions = {},
 ): Promise<ODataV3Client<TFunctions>> {
   const { validateOnWrite, client, ...fetchOpts } = opts
-  const metadataIndex = await fetchMetadataIndex(conn, fetchOpts)
   // Pick the allowed client options explicitly — a blind spread of an object
   // that happens to carry extra keys (structural typing) must not be able to
   // override the connection's baseUrl / auth / serverTimezone.
   const { timeout, retry, hooks, signal } = client ?? {}
+  // A policy the client's constructor would refuse, refused before the
+  // `$metadata` download — up to `1 + maxRetries` attempts of a 10+ MB body —
+  // and named as it was given: `client.retry`, not the constructor's
+  // `opts.retry` (#320). The root is checked by the download itself.
+  assertRetryPolicy(retry, 'client.retry')
+  const metadataIndex = await fetchMetadataIndex(conn, fetchOpts)
   // One-signal ergonomics: the top-level signal cancelled the download and
   // also becomes the client umbrella unless client.signal overrides it.
   const umbrellaSignal = signal ?? fetchOpts.signal
