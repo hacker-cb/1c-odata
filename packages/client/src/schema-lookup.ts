@@ -187,11 +187,20 @@ export function schemaOfSegment(
  * declares as two properties, `<name>` and its dispatch property
  * `<name>_Type` (both `Edm.String`), and no navigation: the type its value
  * refers to is named per row, `<ns>.<Type>` in `<name>_Type`. A ValueStorage
- * base, whose `_Type` is a content type, is none. Own keys only.
+ * base, whose `_Type` is a content type, is none; nor is a name the schema
+ * lists as a navigation. Own keys only.
  */
 export function isCompositeReference(schema: EntitySchema | undefined, name: string): boolean {
   if (schema === undefined || schema.valueStorages?.includes(name) === true) return false
-  return Object.hasOwn(schema.properties, name) && Object.hasOwn(schema.properties, `${name}_Type`)
+  if (schema.navigation !== undefined && Object.hasOwn(schema.navigation, name)) return false
+  const { properties } = schema
+  const typeKey = `${name}_Type`
+  return (
+    Object.hasOwn(properties, name) &&
+    Object.hasOwn(properties, typeKey) &&
+    properties[name]?.type === 'Edm.String' &&
+    properties[typeKey]?.type === 'Edm.String'
+  )
 }
 
 /**

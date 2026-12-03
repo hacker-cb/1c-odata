@@ -131,6 +131,12 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * `'*'` is all properties (incl. tabular — large for documents). No fields
    * (`select(...[])`, or blank names only) sends no `$select` — all
    * properties, as 1С reads an empty `$select=` too.
+   *
+   * With a `MetadataIndex` the `$select` sent is adjusted to what 1С reads: a
+   * ValueStorage `<X>` goes as its halves `<X>_Base64Data`, `<X>_Type`, and an
+   * `expand()` through a reference of composite type (`Договор/Document_X/…`)
+   * adds the reference's `Договор_Type` where the selection leaves it out — the
+   * row's word on the type of the entity under `Договор_Expanded` (#302).
    */
   select<K extends keyof T & string>(...fields: (K | '*' | '**')[]): this {
     this.state.select = fields as string[]

@@ -5,7 +5,7 @@
 // `Catalog_КлючиАналитикиУчетаПоПартнерам?$expand=Контрагент/Catalog_Контрагенты/Партнер` answers
 // `"Контрагент_Expanded": { …, "Партнер": { … } }`, and with `$select=Контрагент/Catalog_Контрагенты/Description`
 // leaves `Контрагент_Type` out.
-import { BasicAuth, type MetadataIndex, ODataV3Client } from '@1c-odata/client'
+import { BasicAuth, type EntitySchema, type MetadataIndex, ODataV3Client } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -66,7 +66,7 @@ const index: MetadataIndex = {
   },
   shape: { int64Mode: 'number', dateMode: 'date' },
 }
-const keys = index.schemas.Catalog_Ключи
+const keys = index.schemas.Catalog_Ключи as EntitySchema
 
 describe('schema-lookup — a reference of composite type', () => {
   it('is <P> beside <P>_Type, never a ValueStorage base', () => {
@@ -101,42 +101,55 @@ describe('read-format — select and format through a composite reference', () =
     expect(wireSelect(index, 'Catalog_Ключи', ['Контрагент/Catalog_Нет/Скан'])).toEqual(['Контрагент/Catalog_Нет/Скан'])
   })
 
-  it('readFormat asks minimalmetadata where the referred entity comes back with a storage', () => {
-    const expand = ['Контрагент/Catalog_Контрагенты']
-    // Only the reference selected besides the key: none of the row's own storage, the referred one whole.
-    expect(readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key', 'Контрагент/Catalog_Контрагенты'], expand })).toBe(
-      MINIMALMETADATA_JSON,
-    )
+  it('an $expand through it adds the reference’s <P>_Type to a $select that leaves it out — at any depth', () => {
+    const expand = ['Контрагент/Catalog_Контрагенты/Партнер']
+    expect(wireSelect(index, 'Catalog_Ключи', ['Ref_Key', 'Контрагент/Catalog_Контрагенты/Код'], expand)).toEqual([
+      'Ref_Key',
+      'Контрагент/Catalog_Контрагенты/Код',
+      'Контрагент_Type',
+    ])
+    // Named already, or the row kept whole: nothing added.
     expect(
-      readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key', 'Контрагент/Catalog_Контрагенты/Скан_Type'], expand }),
-    ).toBe(MINIMALMETADATA_JSON)
-    expect(
-      readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key', 'Контрагент/Catalog_Контрагенты/Код'], expand }),
-    ).toBe(NOMETADATA_JSON)
-    // Through it to a navigation of the referred type — Партнеры has no storage.
-    expect(
-      readFormat(index, 'Catalog_Ключи', {
-        select: ['Ref_Key', 'Контрагент/Catalog_Контрагенты/Партнер'],
-        expand: ['Контрагент/Catalog_Контрагенты/Партнер'],
-      }),
-    ).toBe(NOMETADATA_JSON)
-    expect(
-      readFormat(index, 'Catalog_Ключи', {
-        select: ['Ref_Key', 'Контрагент/Catalog_Контрагенты/*'],
-        expand: ['Контрагент/Catalog_Контрагенты/*'],
-      }),
-    ).toBe(MINIMALMETADATA_JSON)
-    // 1С expands nothing of a composite reference without its type: `Контрагент/*` brings no storage.
-    expect(readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key'], expand: ['Контрагент/*'] })).toBe(NOMETADATA_JSON)
+      wireSelect(index, 'Catalog_Ключи', ['Контрагент_Type', 'Контрагент/Catalog_Контрагенты/Код'], expand),
+    ).toEqual(['Контрагент_Type', 'Контрагент/Catalog_Контрагенты/Код'])
+    expect(wireSelect(index, 'Catalog_Ключи', ['*'], expand)).toEqual(['*'])
+    // No $select: nothing to add to — 1С sends every field, `_Type` among them.
+    expect(wireSelect(index, 'Catalog_Ключи', undefined, expand)).toBeUndefined()
+    // Behind a navigation: the reference's `_Type` under its owner's path.
+    const deep: MetadataIndex = {
+      ...index,
+      schemas: {
+        ...index.schemas,
+        Catalog_Обёртка: { properties: {}, navigation: { Ключ: { type: 'Catalog_Ключи' } } },
+      },
+    }
+    expect(wireSelect(deep, 'Catalog_Обёртка', ['Ключ/Ref_Key'], ['Ключ/Контрагент/Catalog_Контрагенты'])).toEqual([
+      'Ключ/Ref_Key',
+      'Ключ/Контрагент_Type',
+    ])
+    // A navigation, not a composite reference: nothing added.
+    expect(wireSelect(index, 'Catalog_Контрагенты', ['Код'], ['Партнер'])).toEqual(['Код'])
+  })
+
+  it('readFormat asks minimalmetadata for any $expand through it — 1С expands it for whatever type its value has', () => {
+    for (const expand of [
+      ['Контрагент/Catalog_Контрагенты'],
+      ['Контрагент/Catalog_Контрагенты/Партнер'],
+      ['Контрагент/Document_Договор'], // no storage in the named type — another may come
+    ]) {
+      expect(readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key', 'Контрагент_Type'], expand })).toBe(
+        MINIMALMETADATA_JSON,
+      )
+    }
+    expect(readFormat(index, 'Catalog_Ключи', { select: ['Ref_Key'] })).toBe(NOMETADATA_JSON)
   })
 })
 
-function rows(body: unknown, extra: { expand?: string[] } = {}): Record<string, unknown>[] {
+function rows(body: unknown): Record<string, unknown>[] {
   return parseV3Collection<Record<string, unknown>>(JSON.stringify(body), {
     serverTimezone: TZ,
     typeHint: 'Catalog_Ключи',
     metadataIndex: index,
-    ...(extra.expand !== undefined ? { expand: extra.expand, expandAt: '' } : {}),
   }).value
 }
 
@@ -149,8 +162,8 @@ const REFERRED = {
   Партнер: { Ref_Key: g, Код: '7' },
 }
 
-describe('parser — <P>_Expanded read with its type (#302)', () => {
-  it('by the type the row names in <P>_Type — its fields, storage and navigation; the key kept as 1С sends it', () => {
+describe('parser — <P>_Expanded read with the type its row names (#302)', () => {
+  it('by <P>_Type — its fields, storage and navigation; the key kept as 1С sends it', () => {
     const [row] = rows({
       value: [
         {
@@ -164,6 +177,7 @@ describe('parser — <P>_Expanded read with its type (#302)', () => {
     })
     expect(row).not.toHaveProperty('Контрагент_Expanded@navigationLinkUrl')
     expect(row?.Контрагент).toBe(g)
+    expect(row?.Контрагент_Type).toBe('StandardODATA.Catalog_Контрагенты')
     expect(row?.Контрагент_Expanded).toEqual({
       Ref_Key: g,
       Код: 42,
@@ -172,31 +186,7 @@ describe('parser — <P>_Expanded read with its type (#302)', () => {
     })
   })
 
-  it('by the one type the query’s $expand names, where the row leaves <P>_Type out — at any depth', () => {
-    const body = { value: [{ Ref_Key: g, Контрагент: g, Контрагент_Expanded: { Код: '42', Партнер: { Код: '7' } } }] }
-    expect(rows(body, { expand: ['Контрагент/Catalog_Контрагенты/Партнер'] })[0]?.Контрагент_Expanded).toEqual({
-      Код: 42,
-      Партнер: { Код: 7 },
-    })
-    // Several entries in one string, as the URL joins them.
-    expect(rows(body, { expand: ['Ref_Key,Контрагент/Catalog_Контрагенты'] })[0]?.Контрагент_Expanded).toMatchObject({
-      Код: 42,
-    })
-  })
-
-  it('schema-less where the type is named nowhere, twice in the $expand, or not held by the index', () => {
-    const body = { value: [{ Контрагент: g, Контрагент_Expanded: { Код: '42' } }] }
-    expect(rows(body)[0]?.Контрагент_Expanded).toEqual({ Код: '42' })
-    expect(
-      rows(body, { expand: ['Контрагент/Catalog_Контрагенты', 'Контрагент/Document_Договор'] })[0]?.Контрагент_Expanded,
-    ).toEqual({ Код: '42' })
-    expect(rows(body, { expand: ['Контрагент/Catalog_Нет'] })[0]?.Контрагент_Expanded).toEqual({ Код: '42' })
-    // The row's word wins over the $expand: one it names the index lacks (`Undefined`) reads schema-less.
-    const undef = { value: [{ Контрагент_Type: 'StandardODATA.Undefined', Контрагент_Expanded: { Код: '42' } }] }
-    expect(rows(undef, { expand: ['Контрагент/Catalog_Контрагенты'] })[0]?.Контрагент_Expanded).toEqual({ Код: '42' })
-  })
-
-  it('the row’s type names a different entity per row', () => {
+  it('a different type per row, each with its own schema', () => {
     const [a, b] = rows({
       value: [
         { Контрагент_Type: 'StandardODATA.Catalog_Контрагенты', Контрагент_Expanded: { Код: '1' } },
@@ -206,6 +196,36 @@ describe('parser — <P>_Expanded read with its type (#302)', () => {
     expect(a?.Контрагент_Expanded).toEqual({ Код: 1 })
     expect(b?.Контрагент_Expanded).toEqual({ Номер: 2, Код: '3' })
   })
+
+  it('schema-less, never an error, with no <P>_Type, an empty one, or one the index does not hold', () => {
+    for (const named of [
+      {},
+      { Контрагент_Type: '' },
+      { Контрагент_Type: 'StandardODATA.Undefined' },
+      { Контрагент_Type: 5 },
+    ]) {
+      expect(rows({ value: [{ ...named, Контрагент_Expanded: { Код: '1x' } }] })[0]?.Контрагент_Expanded).toEqual({
+        Код: '1x',
+      })
+    }
+  })
+
+  it('a declared navigation named `<P>_Expanded` stays a navigation, its target known or not', () => {
+    const withNav: MetadataIndex = {
+      ...index,
+      schemas: {
+        ...index.schemas,
+        Catalog_Ключи: { ...keys, navigation: { Контрагент_Expanded: { type: 'Catalog_Нет' } } },
+      },
+    }
+    const [row] = parseV3Collection<Record<string, unknown>>(
+      JSON.stringify({
+        value: [{ Контрагент_Type: 'StandardODATA.Catalog_Контрагенты', Контрагент_Expanded: { Код: '1x' } }],
+      }),
+      { serverTimezone: TZ, typeHint: 'Catalog_Ключи', metadataIndex: withNav },
+    ).value
+    expect(row?.Контрагент_Expanded).toEqual({ Код: '1x' })
+  })
 })
 
 const server = setupServer()
@@ -213,26 +233,41 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterAll(() => server.close())
 beforeEach(() => server.resetHandlers())
 
+const client = () =>
+  new ODataV3Client({
+    baseUrl: 'http://example.test/odata',
+    auth: BasicAuth({ username: 'u', password: 'p' }),
+    serverTimezone: TZ,
+    metadataIndex: index,
+  })
+
 describe('a query through a composite reference (#302)', () => {
-  it('selects the storage by halves, asks minimalmetadata, reads the expanded entity with its type', async () => {
+  it('asks <P>_Type and minimalmetadata; reads the entity by the type 1С actually sent, not the $expand’s', async () => {
     let url = ''
     let accept = ''
     server.use(
       http.get(/Catalog_/, ({ request }) => {
         url = decodeURIComponent(request.url)
         accept = request.headers.get('accept') ?? ''
+        // As measured live: `$expand=Контрагент/Catalog_Контрагенты`, yet a row referring to another type gets
+        // that entity, whole.
         return HttpResponse.json({
-          value: [{ Ref_Key: g, Контрагент_Expanded: { Код: '42', Скан_Base64Data: 'eA==', Скан_Type: 'image/png' } }],
+          value: [
+            {
+              Ref_Key: g,
+              Контрагент_Type: 'StandardODATA.Catalog_Контрагенты',
+              Контрагент_Expanded: { Код: '42', Скан_Base64Data: 'eA==', Скан_Type: 'image/png' },
+            },
+            {
+              Ref_Key: g,
+              Контрагент_Type: 'StandardODATA.Document_Договор',
+              Контрагент_Expanded: { Ref_Key: g, Номер: '17', Код: 'Д-1' },
+            },
+          ],
         })
       }),
     )
-    const client = new ODataV3Client({
-      baseUrl: 'http://example.test/odata',
-      auth: BasicAuth({ username: 'u', password: 'p' }),
-      serverTimezone: TZ,
-      metadataIndex: index,
-    })
-    const r = await client
+    const r = await client()
       .query<Record<string, unknown>>('Catalog_Ключи')
       .select(
         'Ref_Key' as never,
@@ -242,10 +277,21 @@ describe('a query through a composite reference (#302)', () => {
       .expand('Контрагент/Catalog_Контрагенты' as never)
       .get()
     expect(url).toContain(
-      '$select=Ref_Key,Контрагент/Catalog_Контрагенты/Код,Контрагент/Catalog_Контрагенты/Скан_Base64Data,Контрагент/Catalog_Контрагенты/Скан_Type',
+      '$select=Ref_Key,Контрагент/Catalog_Контрагенты/Код,Контрагент/Catalog_Контрагенты/Скан_Base64Data,Контрагент/Catalog_Контрагенты/Скан_Type,Контрагент_Type',
     )
     expect(url).toContain(`$format=${MINIMALMETADATA_JSON}`)
     expect(accept).toBe(MINIMALMETADATA_JSON)
     expect(r.value[0]?.Контрагент_Expanded).toEqual({ Код: 42, Скан: { contentType: 'image/png', base64Data: 'eA==' } })
+    // Document_Договор's own schema: `Номер` an Int64, `Код` (not in it) as sent — no ParseError on 'Д-1'.
+    expect(r.value[1]?.Контрагент_Expanded).toEqual({ Ref_Key: g, Номер: 17, Код: 'Д-1' })
+  })
+
+  it('a row without <P>_Type reads its expanded entity schema-less', async () => {
+    server.use(http.get(/Catalog_/, () => HttpResponse.json({ value: [{ Контрагент_Expanded: { Код: '42' } }] })))
+    const r = await client()
+      .query<Record<string, unknown>>('Catalog_Ключи')
+      .expand('Контрагент/Catalog_Контрагенты' as never)
+      .get()
+    expect(r.value[0]?.Контрагент_Expanded).toEqual({ Код: '42' })
   })
 })

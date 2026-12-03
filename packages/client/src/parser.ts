@@ -29,18 +29,6 @@ export interface ParseOptions {
    * @internal
    */
   shape?: DataShape
-  /**
-   * The query's `$expand`, and where in it the value being read stands (`''`
-   * for a row, `Владелец`, `Договор/Document_X`, …): what types an entity a
-   * reference of composite type brings where the row does not say it in
-   * `<reference>_Type` (#302). Absent outside a query, and inside a value no
-   * `$expand` reaches (a tabular part's rows, a ComplexType).
-   *
-   * @internal
-   */
-  expand?: readonly string[]
-  /** @internal See {@link ParseOptions.expand}. */
-  expandAt?: string
 }
 
 /**
@@ -353,8 +341,7 @@ function mapValue(
   // parent schema (absent → no conversion), diverging from the write path (write-transform.ts), which
   // already recurses with the nested type.
   if (Array.isArray(v)) {
-    // A tabular part's rows: no `$expand` reaches into them (1С expands none there).
-    const { expand: _expand, expandAt: _at, ...childOpts } = withNestedTypeHint(opts, schema, fieldName, propType, row)
+    const childOpts = withNestedTypeHint(opts, schema, fieldName, propType, row)
     // An array inside the array (no OData V3 collection holds one) is read as an array again, never handed
     // to `mapEntity`, which would turn it into an object keyed `"0"`, `"1"`, …. The field's declared type
     // describes the items of this array, not those of one nested in it: that one is read schema-less.
@@ -458,15 +445,15 @@ function parseDateTime(v: string, fieldName: string, typed: boolean, serverTimez
  * `typeHint` when resolvable — a declared property's type, else, for a
  * navigation property an `$expand` brought, its target (`schema.navigation`),
  * else, for the `<reference>_Expanded` an `$expand` through a reference of
- * composite type brought (`Договор/Document_X/…` — 1С sends the entity under
- * that key, beside `<reference>`; #302), the type the row names in
- * `<reference>_Type` or, where the row does not carry it (a `$select` left it
- * out), the one type the query's `$expand` names for that reference —
- * otherwise drop the parent `typeHint` so the nested value is parsed
- * schema-less: safer than misapplying the parent schema. An index without
- * `navigation` (one built before it was recorded) reads an expanded entity
- * schema-less, as it did; so does a composite reference whose type is named
- * nowhere, or twice in the `$expand`.
+ * composite type brought (1С sends the entity under that key, beside
+ * `<reference>`, whatever type the reference holds; #302), the type the row
+ * names in `<reference>_Type` — otherwise drop the parent `typeHint` so the
+ * nested value is parsed schema-less: safer than misapplying the parent
+ * schema. An index without `navigation` (one built before it was recorded)
+ * reads an expanded entity schema-less, as it did; so does a composite
+ * reference whose row carries no `<reference>_Type`, an empty one, or one
+ * naming a type the index does not hold (`StandardODATA.Undefined` among
+ * them).
  */
 function withNestedTypeHint(
   opts: ParseOptions,
@@ -475,71 +462,42 @@ function withNestedTypeHint(
   propType: string | undefined,
   row: Record<string, unknown> | undefined,
 ): ParseOptions {
-  const { typeHint: _parent, expand, expandAt, ...rest } = opts
+  const { typeHint: _parent, ...rest } = opts
   let typeHint: string | undefined
-  let at: string | undefined
   if (propType !== undefined) {
     typeHint = typeNameOfRef(opts.metadataIndex, propType)
-  } else {
+  } else if (schema?.navigation !== undefined && Object.hasOwn(schema.navigation, fieldName)) {
+    // A name the schema declares a navigation is one, its target known or not — never a composite's entity.
     typeHint = typeNameOfNavigation(opts.metadataIndex, schema, fieldName)
-    let segment = fieldName
-    if (typeHint === undefined) {
-      const base = compositeBase(schema, fieldName)
-      if (base !== undefined) {
-        typeHint = compositeTypeOf(opts, base, row)
-        segment = typeHint !== undefined ? `${base}/${typeHint}` : base
-      }
-    }
-    if (expandAt !== undefined) at = expandAt === '' ? segment : `${expandAt}/${segment}`
+  } else {
+    typeHint = compositeTypeOf(opts, schema, fieldName, row)
   }
-  return {
-    ...rest,
-    ...(typeHint !== undefined ? { typeHint } : {}),
-    ...(expand !== undefined && at !== undefined ? { expand, expandAt: at } : {}),
-  }
+  return typeHint !== undefined ? { ...rest, typeHint } : rest
 }
 
 /** The key 1С sends the entity an `$expand` through a reference of composite type brought under (17.4.6.4). */
 const EXPANDED = '_Expanded'
 
-/** The composite reference `<reference>_Expanded` is the expanded entity of, in `schema` — else `undefined`. */
-function compositeBase(schema: EntitySchema | undefined, fieldName: string): string | undefined {
-  if (!fieldName.endsWith(EXPANDED)) return undefined
-  const base = fieldName.slice(0, -EXPANDED.length)
-  return isCompositeReference(schema, base) ? base : undefined
-}
-
 /**
- * The type of the entity a composite reference `base` brought: the one its
- * `<base>_Type` in `row` names (`StandardODATA.Document_X`) — `undefined` for
- * a type the index does not hold, `StandardODATA.Undefined` among them — or,
- * where the row does not carry `<base>_Type`, the one type the query's
- * `$expand` names for `base` at this level (`<at>/<base>/<Type>/…`).
+ * The type of the entity under `<reference>_Expanded`, a composite reference
+ * of `schema`: the one `row` names in `<reference>_Type`
+ * (`StandardODATA.Catalog_Организации`), where the index holds it — else
+ * `undefined`. Only the row says it: 1С expands the reference whatever type
+ * its value has, the type segment of the `$expand` steering only what is
+ * expanded inside (checked live).
  */
 function compositeTypeOf(
   opts: ParseOptions,
-  base: string,
+  schema: EntitySchema | undefined,
+  fieldName: string,
   row: Record<string, unknown> | undefined,
 ): string | undefined {
+  if (row === undefined || !fieldName.endsWith(EXPANDED)) return undefined
+  const base = fieldName.slice(0, -EXPANDED.length)
+  if (!isCompositeReference(schema, base)) return undefined
   const typeKey = `${base}_Type`
-  if (row !== undefined && Object.hasOwn(row, typeKey)) {
-    const named = row[typeKey]
-    return typeof named === 'string' ? typeNameOfRef(opts.metadataIndex, named) : undefined
-  }
-  if (opts.expand === undefined || opts.expandAt === undefined) return undefined
-  const prefix = opts.expandAt === '' ? [] : opts.expandAt.split('/')
-  const types = new Set<string>()
-  for (const entry of opts.expand) {
-    for (const path of entry.split(',')) {
-      const segments = path.split('/').map((s) => s.trim())
-      if (segments.length < prefix.length + 2 || segments[prefix.length] !== base) continue
-      if (prefix.every((p, i) => segments[i] === p)) types.add(segments[prefix.length + 1] as string)
-    }
-  }
-  const [only] = types
-  return types.size === 1 && only !== undefined && schemaOfType(opts.metadataIndex, only) !== undefined
-    ? only
-    : undefined
+  const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
+  return typeof named === 'string' && named !== '' ? typeNameOfRef(opts.metadataIndex, named) : undefined
 }
 
 function safeParse(s: string): unknown {

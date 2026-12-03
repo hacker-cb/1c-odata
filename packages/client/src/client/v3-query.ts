@@ -37,14 +37,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const { select, format } = queryWire(this.client, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
-    // The `$expand` goes with the rows: where a row leaves a composite reference's `_Type` out, the type its
-    // expanded entity has is the one the `$expand` names (#302).
-    const expand = this.state.expand
-    const parse = parseOptsFor(this.client, this.entitySet)
-    return parseV3Collection<T>(
-      raw.body,
-      expand !== undefined && expand.length > 0 ? { ...parse, expand, expandAt: '' } : parse,
-    )
+    return parseV3Collection<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
   /** Escape hatch — return native `Response` without parsing. */
@@ -69,7 +62,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
-      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select),
+      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select, this.state.expand),
     )
     const raw = await this.client.transportGet(url, opts)
     return parseV3Count(raw.body)
@@ -152,6 +145,6 @@ function queryWire(
 ): { select: readonly string[] | undefined; format: string } {
   const index = client.metadataIndex
   const typeName = typeNameOfPath(index, q.entitySet)
-  const select = wireSelect(index, typeName, q.state.select)
+  const select = wireSelect(index, typeName, q.state.select, q.state.expand)
   return { select, format: readFormat(index, typeName, { select: select ?? q.state.select, expand: q.state.expand }) }
 }

@@ -158,6 +158,8 @@ Everything URL-shaped works without a schema: query builder + filter DSL, CRUD, 
 | IDE completion / field-name safety | with codegen types | `UntypedEntity` (open index signature) |
 | `Edm.Int64` on read | `number` / `bigint` per `int64Mode` | stays a wire **string** |
 | ValueStorage triples on read | grouped into `{ contentType, base64Data }` | flat `<X>_Base64Data` + `<X>_Type` fields |
+| `$select` on the wire | a ValueStorage `<X>` goes as `<X>_Base64Data,<X>_Type`; an `$expand` through a composite reference (`Договор/Document_X/…`) adds its `Договор_Type` | as given |
+| Entity a composite reference brings (`Договор_Expanded`) | read with the schema of the type its row names in `Договор_Type` | schema-less |
 | Clearing a date on write | `null` → sentinel automatically | pass `ONEC_EMPTY_DATE` explicitly (`null` stays `null`) |
 | `validateOnWrite` | ✅ | ❌ (throws at construction) |
 | GUID strings in the filter DSL | `guid'…'` for every `Edm.Guid` field the index lists (past it, as schema-less) | `guid'…'` for `*_Key` references; `guid('…')` for any other GUID field |
