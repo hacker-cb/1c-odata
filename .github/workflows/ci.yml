@@ -184,6 +184,18 @@ jobs:
     runs-on: ubuntu-latest
     needs: [detect-secrets, test-and-build]
     timeout-minutes: 10
+    # One live job at a time on the 1С stand, across every branch and PR
+    # (#326): two PRs' live runs overlapping on it — one posting documents,
+    # the other reading an accounting register's Balance() — are suspected of
+    # timing the read out. The same group on test-example, test-live and
+    # test-write. `queue: max` keeps every waiting job (up to 100, FIFO by the
+    # moment it began waiting): the default `queue: single` cancels a pending
+    # job when another arrives, which would turn a waiting required check of
+    # one PR into a cancelled one. Waiting is not counted by timeout-minutes.
+    concurrency:
+      group: live-1c-stand
+      cancel-in-progress: false
+      queue: max
     # End-to-end smoke test of the example consumer flow against a live 1С
     # base. Covers what `turbo typecheck` cannot from committed metadata:
     #   - `1c-odata fetch` round-trip (CLI network path, auth, proxy).
@@ -241,6 +253,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [detect-secrets, test-and-build]
     timeout-minutes: 10
+    # The live-stand queue — see test-example.
+    concurrency:
+      group: live-1c-stand
+      cancel-in-progress: false
+      queue: max
     # detect-secrets runs only on the canonical repo and verifies all 5
     # secrets are present, so the fact that this job has detect-secrets in
     # its `needs` is sufficient gating — if detect-secrets skipped (fork)
@@ -270,6 +287,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [detect-secrets, test-live]
     timeout-minutes: 10
+    # The live-stand queue — see test-example.
+    concurrency:
+      group: live-1c-stand
+      cancel-in-progress: false
+      queue: max
     # `allow-writes` is the explicit feature flag (set ONEC_TESTS_ALLOW_WRITES=true
     # in repo secrets to opt in). Owner-only restriction is inherited via the
     # detect-secrets dependency.
