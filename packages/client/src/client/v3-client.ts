@@ -121,12 +121,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   protected readonly opts: ClientOptions
 
   constructor(opts: ODataV3ClientOptions) {
-    if (!opts.baseUrl) {
+    // Read once: the value checked is the value kept.
+    const baseUrl = opts.baseUrl
+    if (!baseUrl) {
       throw new InvalidArgumentError('ClientOptions.baseUrl is required', { argument: 'opts.baseUrl' })
     }
     // A query or fragment would land before every request path (#309);
     // `validateConnection` checks the same for the Connection path.
-    assertBareBaseUrl(opts.baseUrl, 'opts.baseUrl')
+    assertBareBaseUrl(baseUrl, 'opts.baseUrl')
     if (!opts.auth) {
       throw new InvalidArgumentError('ClientOptions.auth is required', { argument: 'opts.auth' })
     }
@@ -162,7 +164,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
-    this.opts = { ...opts, baseUrl: normalizeBaseUrl(opts.baseUrl) }
+    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl) }
     this.v3Opts = opts
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }

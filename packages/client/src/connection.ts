@@ -144,13 +144,16 @@ export function defineConnection<const C extends Connection>(c: C): C {
  * called by `validateConnection`, `parseConnectionUrl`, the `ODataV3Client`
  * constructor and `fetchMetadataXml`.
  */
-export function assertBareBaseUrl(url: string, argument: string): void {
+export function assertBareBaseUrl(url: string, argument: string, hint = ''): void {
   if (!/[?#]/.test(url)) return
   throw new InvalidArgumentError(
-    `${argument} must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it`,
+    `${argument} must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it${hint}`,
     { argument },
   )
 }
+
+/** How to write a reserved character into the credentials of a connection URL. */
+const ENCODE_CREDENTIALS_HINT = '. Percent-encode @ : / ? # in the credentials (%40, %3A, %2F, %3F, %23)'
 
 /**
  * Split a URL with userinfo into a clean `baseUrl` + `auth`.
@@ -160,9 +163,11 @@ export function assertBareBaseUrl(url: string, argument: string): void {
  * introduce env reads, fetch, or fs access here — those belong on the edge
  * (user config file, refresh-snapshots.ts).
  *
- * Throws `InvalidArgumentError` on malformed URL, missing userinfo, or a
- * query string or fragment (`?…`, `#…` — see `Connection.baseUrl`; a `?` or
- * `#` in the credentials is percent-encoded: `%3F`, `%23`), `argument: 'url'`.
+ * Throws `InvalidArgumentError` on malformed URL, missing userinfo,
+ * credentials that are not valid percent-encoding, or a query string or
+ * fragment (`?…`, `#…` — see `Connection.baseUrl`; a reserved character in the
+ * credentials is percent-encoded: `%3F` for `?`, `%23` for `#`),
+ * `argument: 'url'`.
  * Original URL is NOT included in the error message (credential-leakage
  * guard).
  *
@@ -179,23 +184,30 @@ export function parseConnectionUrl(url: string): {
     // `cause` deliberately omitted: Node's ERR_INVALID_URL carries the raw
     // input on `.input` (surfaced via util.inspect / console.log), which
     // would leak credentials when the URL contains userinfo.
-    throw new InvalidArgumentError('Invalid URL — see RFC 3986 syntax', {
+    throw new InvalidArgumentError(`Invalid URL — see RFC 3986 syntax${ENCODE_CREDENTIALS_HINT}`, {
       argument: 'url',
     })
   }
-  if (/[?#]/.test(url)) {
-    throw new InvalidArgumentError(
-      'URL must not contain a query string (?…) or a fragment (#…) — it is the OData service root, and every request path is appended to it. Percent-encode a ? or # in the credentials (%3F, %23)',
-      { argument: 'url' },
-    )
-  }
+  assertBareBaseUrl(url, 'url', ENCODE_CREDENTIALS_HINT)
   if (parsed.username === '' || parsed.password === '') {
     throw new InvalidArgumentError('URL must contain credentials in user:password@host form', {
       argument: 'url',
     })
   }
-  const username = decodeURIComponent(parsed.username)
-  const password = decodeURIComponent(parsed.password)
+  let username: string
+  let password: string
+  try {
+    username = decodeURIComponent(parsed.username)
+    password = decodeURIComponent(parsed.password)
+  } catch {
+    // A `%` with no two hex digits after it: a URIError would escape the
+    // InvalidArgumentError contract. `cause` omitted — it would echo nothing
+    // useful, and the credentials stay out of the error.
+    throw new InvalidArgumentError(
+      `URL credentials are not valid percent-encoding — write a literal % as %25${ENCODE_CREDENTIALS_HINT}`,
+      { argument: 'url' },
+    )
+  }
   const pathname = normalizeBaseUrl(parsed.pathname)
   const baseUrl = `${parsed.protocol}//${parsed.host}${pathname}`
   return { baseUrl, auth: { username, password } }
