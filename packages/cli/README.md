@@ -75,6 +75,16 @@ By default `1c-odata fetch` retries a network failure or a `502` / `503` up to 3
 
 Each target is `{ connection, include?, fetchTimeout?, fetchRetry? }` — `include` is a glob whitelist of entity-type names (`Catalog_*`), and the dependency closure auto-expands.
 
+The config is loaded with [c12](https://github.com/unjs/c12), so it may be layered: `$production` / `$development` / `$env: { <name>: … }` applied under `NODE_ENV`, `extends: ['./base.config.ts']`, a `.1c-odatarc`. Objects merge key by key; a list — `include`, `fetchRetry.retryableStatuses` — is taken whole from the layer above, never concatenated with the one below, and `[]` empties it:
+
+```ts
+export default defineCodegenConfig({
+  targets: { trade: { connection: trade, include: ['Catalog_*', 'Document_*'] } },
+  // NODE_ENV=production: only the catalogs, the connection kept from above
+  $production: { targets: { trade: { include: ['Catalog_*'] } } },
+})
+```
+
 ## Programmatic use
 
 `runFetch` / `runGenerate` / `loadConfig` are exported from `@1c-odata/cli` (and `generate` from `@1c-odata/cli/codegen`) for scripting the pipeline without the bin.

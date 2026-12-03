@@ -226,3 +226,69 @@ export default defineCodegenConfig({
     }
   })
 })
+
+describe('loadConfig — config layers replace arrays (#321)', () => {
+  /** A base config with `include` and a `fetchRetry` list, and what `layer` sets over them. */
+  const config = (layer: string) => `export default {
+  fetchRetry: { ...${POLICY}, retryableStatuses: [503] },
+  targets: { x: { connection: ${VALID_CONN}, include: ['Catalog_A', 'Catalog_B'] } },
+  ${layer}
+}`
+
+  async function loadUnder(nodeEnv: string | undefined, source: string) {
+    writeFileSync(join(tmp, '1c-odata.config.ts'), source)
+    const saved = process.env.NODE_ENV
+    if (nodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = nodeEnv
+    try {
+      return (await loadConfig({ cwd: tmp })).config
+    } finally {
+      if (saved === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = saved
+    }
+  }
+
+  it('$production replaces include and fetchRetry.retryableStatuses, keeping the keys it does not set', async () => {
+    const c = await loadUnder(
+      'production',
+      config(
+        `$production: { fetchRetry: { ...${POLICY}, retryableStatuses: [502] }, targets: { x: { include: ['Catalog_C'] } } },`,
+      ),
+    )
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [502], maxRetries: 3 })
+    expect(c.targets.x?.include).toEqual(['Catalog_C'])
+    // Objects still merge: the target keeps the connection the override does not set.
+    expect(c.targets.x?.connection.baseUrl).toBe('http://example.test/odata')
+  })
+
+  it('an empty array in $env.<name> empties the list', async () => {
+    const c = await loadUnder(
+      'staging',
+      config(
+        `$env: { staging: { fetchRetry: { ...${POLICY}, retryableStatuses: [] }, targets: { x: { include: [] } } } },`,
+      ),
+    )
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [] })
+    expect(c.targets.x?.include).toEqual([])
+  })
+
+  it('without the environment the base lists stand', async () => {
+    const c = await loadUnder(undefined, config(`$production: { targets: { x: { include: ['Catalog_C'] } } },`))
+    expect(c.targets.x?.include).toEqual(['Catalog_A', 'Catalog_B'])
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [503] })
+  })
+
+  it('a config replaces the lists of the layer it extends', async () => {
+    writeFileSync(
+      join(tmp, 'base.config.ts'),
+      `export default { fetchRetry: { ...${POLICY}, retryableStatuses: [503] }, targets: { x: { connection: ${VALID_CONN}, include: ['Catalog_A'] } } }`,
+    )
+    const c = await loadUnder(
+      undefined,
+      `export default { extends: ['./base.config.ts'], fetchRetry: { ...${POLICY}, retryableStatuses: [502] }, targets: { x: { include: ['Catalog_C'] } } }`,
+    )
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [502] })
+    expect(c.targets.x?.include).toEqual(['Catalog_C'])
+    expect(c.targets.x?.connection.baseUrl).toBe('http://example.test/odata')
+  })
+})

@@ -120,6 +120,45 @@ function validateTarget(name: string, target: CodegenTarget): void {
 }
 
 /**
+ * Merge config layers — `$production` / `$env.<name>` under `NODE_ENV`,
+ * `extends`, the rc file — the highest first, as c12 hands them (#321). Plain
+ * objects merge key by key; anything else — an array (`include`,
+ * `fetchRetry.retryableStatuses`) included — is taken whole from the highest
+ * layer that sets it, so an override replaces a list and `[]` empties it.
+ * c12's default (`defu`) concatenates arrays instead. A `null` or `undefined`
+ * leaves the lower layer's value, as under `defu`.
+ */
+function mergeConfigLayers<T>(...layers: Array<T | null | undefined>): T {
+  let merged: Record<string, unknown> = {}
+  // Lowest first, so each higher layer lands over what is below it.
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i]
+    if (isPlainObject(layer)) merged = mergeOver(merged, layer)
+  }
+  return merged as T
+}
+
+/** `upper` over `lower`, key by key, as {@link mergeConfigLayers} describes. */
+function mergeOver(lower: Record<string, unknown>, upper: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...lower }
+  for (const key of Object.keys(upper)) {
+    if (key === '__proto__' || key === 'constructor') continue
+    const value = upper[key]
+    if (value === null || value === undefined) continue
+    const below = out[key]
+    out[key] = isPlainObject(value) && isPlainObject(below) ? mergeOver(below, value) : value
+  }
+  return out
+}
+
+/** A `{…}` literal or an `Object.create(null)` — not an array, a class instance or a module namespace. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
  * Load `1c-odata.config.ts` from the project root using c12.
  *
  * Auto-sources `.env` then `.env.local` (relative to `cwd`) before evaluating
@@ -148,6 +187,7 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
     cwd: opts.cwd,
     name: '1c-odata',
     dotenv: { fileName: ['.env', '.env.local'] },
+    merger: mergeConfigLayers,
     ...(opts.configFile !== undefined ? { configFile: opts.configFile } : {}),
   })
   if (!result.configFile) {

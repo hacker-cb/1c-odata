@@ -56,6 +56,9 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
   if (firstError !== undefined) throw firstError
 }
 
+/** The errors {@link prefixTargetError} has already tagged — one thrown again keeps its single prefix. */
+const PREFIXED = new WeakSet<Error>()
+
 /**
  * Tag an error with the failing target's name. Mutates an `Error`'s message
  * in-place rather than wrapping — wrapping would lose `instanceof HTTPError` /
@@ -66,8 +69,12 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
  */
 function prefixTargetError(name: string, e: unknown): unknown {
   if (e instanceof Error) {
-    if (!e.message.includes(`"${name}"`)) {
+    // Whether the prefix is there is recorded, never read off the message: a
+    // message quoting a response body may hold `"<name>"` anywhere — a 503
+    // `application/problem+json` with `"status"` for a target named `status`.
+    if (!PREFIXED.has(e)) {
       e.message = `fetch failed for target "${name}": ${e.message}`
+      PREFIXED.add(e)
     }
     return e
   }
