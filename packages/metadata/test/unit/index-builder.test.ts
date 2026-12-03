@@ -495,14 +495,31 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
     expect(narrowed.schemas.AccumulationRegister_Товары_Balance?.navigation).toEqual(
       index.schemas.AccumulationRegister_Товары_Balance?.navigation,
     )
+    expect(parseMetadataIndex(JSON.parse(JSON.stringify(narrowed))).schemas).toEqual(narrowed.schemas)
     expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).schemas).toEqual(index.schemas)
+  })
+
+  it('judges a row type two registers return on the whole EDMX — a filter keeping one of them changes nothing', () => {
+    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'AccumulationRegister_Товары' })
+    expect(narrowed.functions?.AccumulationRegister_Товары).toHaveProperty('Общие')
+    expect(narrowed.schemas.Общая_Balance).not.toHaveProperty('navigation')
+  })
+
+  it('gives each schema its own navigation object — one changed leaves the others as they were', () => {
+    const built = buildMetadataIndex(model)
+    const balance = built.schemas.AccumulationRegister_Товары_Balance?.navigation
+    if (balance?.Склад === undefined) throw new Error('fixture: Balance lacks Склад')
+    balance.Склад.type = 'Catalog_Другая'
+    expect(built.schemas.AccumulationRegister_Товары_Turnover?.navigation?.Склад?.type).toBe('Catalog_Склады')
+    expect(built.schemas.AccumulationRegister_Товары_RecordType?.navigation?.Склад?.type).toBe('Catalog_Склады')
   })
 
   describe('read through the client', () => {
     // Checked live (GET only): УТ 11.5 `AccumulationRegister_ТоварыНаСкладах/Balance()?$expand=Номенклатура,Склад`
     // sends the entity under `Номенклатура`, beside `Номенклатура_Key`.
     const server = setupServer(
-      http.get(/AccumulationRegister_Товары\/Balance\(\)/, () =>
+      // The path goes percent-encoded (the Cyrillic, and the `/` inside the one segment `query()` takes).
+      http.get(/Balance/, () =>
         HttpResponse.json({
           value: [
             {

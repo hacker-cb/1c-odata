@@ -156,8 +156,11 @@ function buildFunctions(
  * nothing is derived from a name beyond that. So an accounting register's
  * `Account_Key` / `Валюта_Key` get none: its record type declares `AccountDr`
  * / `AccountCr`, never `Account`, and such an expanded entity reads
- * schema-less. A row type more than one register returns, whose registers
- * would give it different navigations, gets none (1С declares no such type).
+ * schema-less. A row type more than one register of the EDMX returns, whose
+ * registers would give it different navigations, gets none (1С declares no
+ * such type) — judged on the whole EDMX, so a filter that keeps one of those
+ * registers gives the row none either. Each navigation is a copy: no two
+ * schemas share one object.
  */
 function addRowNavigation(
   model: EdmxModel,
@@ -166,22 +169,52 @@ function addRowNavigation(
   functions: Record<string, Record<string, FunctionSchema>>,
 ): void {
   const complexNames = new Set(model.complexTypes.map((c) => c.name))
-  const found = new Map<string, Record<string, NavigationSchema> | null>()
+  const conflicted = conflictedRows(model, complexNames)
   for (const [set, fns] of Object.entries(functions)) {
     const recordType = `${entitySetToType[set]}_RecordType`
     const declared = Object.hasOwn(schemas, recordType) ? schemas[recordType]?.navigation : undefined
     for (const { type } of Object.values(fns)) {
-      if (!complexNames.has(type) || !Object.hasOwn(schemas, type)) continue
+      if (!complexNames.has(type) || conflicted.has(type) || !Object.hasOwn(schemas, type)) continue
       const navigation = rowNavigation(schemas[type] as EntitySchema, declared ?? {})
-      const before = found.get(type)
-      if (before === undefined) found.set(type, navigation)
-      else if (before !== null && !sameNavigation(before, navigation)) found.set(type, null)
+      if (Object.keys(navigation).length > 0) (schemas[type] as EntitySchema).navigation = navigation
     }
   }
-  for (const [type, navigation] of found) {
-    if (navigation !== null && Object.keys(navigation).length > 0)
-      (schemas[type] as EntitySchema).navigation = navigation
+}
+
+/**
+ * The row types two registers of the EDMX return with different navigations
+ * — read off the whole model, whatever the filter keeps: the bindable GET
+ * functions returning `Collection(<ns>.T)` of a ComplexType, by the type of
+ * the set each is bound to, and the navigations of that type's
+ * `<type>_RecordType` a row of T would take (`rowNavigation`'s rule, by
+ * target type name).
+ */
+function conflictedRows(model: EdmxModel, complexNames: Set<string>): Set<string> {
+  const prefix = `${model.schemaNamespace}.`
+  const local = (t: string): string | undefined => (t.startsWith(prefix) ? t.slice(prefix.length) : undefined)
+  const typeOfSet = new Map(model.entityContainer.entitySets.map((s) => [s.name, local(s.entityType)]))
+  // The last declaration of a name wins, as in `buildSchemas`.
+  const entityByName = new Map(model.entityTypes.map((t) => [t.name, t]))
+  const rowProps = new Map(model.complexTypes.map((c) => [c.name, new Set(c.properties.map((p) => p.name))]))
+  const seen = new Map<string, string>()
+  const out = new Set<string>()
+  for (const fi of model.entityContainer.functionImports) {
+    if (fi.isBindable !== true || fi.httpMethod !== 'GET' || fi.entitySetPath === undefined) continue
+    const owner = typeOfSet.get(fi.entitySetPath)
+    const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
+    const row = rows === undefined ? undefined : local(rows)
+    if (owner === undefined || row === undefined || !complexNames.has(row)) continue
+    const props = rowProps.get(row) ?? new Set<string>()
+    const navigation: string[] = []
+    for (const np of entityByName.get(`${owner}_RecordType`)?.navigationProperties ?? []) {
+      if (props.has(`${np.name}_Key`) && !props.has(np.name)) navigation.push(`${np.name}=${np.resolvedTargetType}`)
+    }
+    const signature = navigation.sort().join('\n')
+    const before = seen.get(row)
+    if (before === undefined) seen.set(row, signature)
+    else if (before !== signature) out.add(row)
   }
+  return out
 }
 
 /** The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>`. */
@@ -194,18 +227,10 @@ function rowNavigation(
     if (!name.endsWith('_Key')) continue
     const base = name.slice(0, -'_Key'.length)
     if (Object.hasOwn(declared, base) && !Object.hasOwn(row.properties, base)) {
-      setOwn(navigation, base, declared[base] as NavigationSchema)
+      setOwn(navigation, base, { ...(declared[base] as NavigationSchema) })
     }
   }
   return navigation
-}
-
-function sameNavigation(a: Record<string, NavigationSchema>, b: Record<string, NavigationSchema>): boolean {
-  const names = Object.keys(a)
-  return (
-    names.length === Object.keys(b).length &&
-    names.every((n) => Object.hasOwn(b, n) && a[n]?.type === b[n]?.type && a[n]?.collection === b[n]?.collection)
-  )
 }
 
 /**

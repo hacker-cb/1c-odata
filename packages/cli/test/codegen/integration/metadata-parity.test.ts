@@ -116,7 +116,8 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
       it('gives each virtual table row the navigations of its register record type', () => {
         const built = buildMetadataIndex(model)
         const complex = new Set(model.complexTypes.map((c) => c.name))
-        const expected = new Map<string, Record<string, unknown>>()
+        // Per row type, the navigations each register returning it would give it; two different → none.
+        const expected = new Map<string, Record<string, unknown> | null>()
         for (const [set, fns] of Object.entries(built.functions ?? {})) {
           const declared = built.schemas[`${built.entitySetToType[set]}_RecordType`]?.navigation ?? {}
           for (const { type } of Object.values(fns)) {
@@ -124,19 +125,38 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
             const row = built.schemas[type]?.properties ?? {}
             const navigation: Record<string, unknown> = {}
             for (const name of Object.keys(row)) {
-              const base = name.endsWith('_Key') ? name.slice(0, -4) : undefined
-              if (base !== undefined && declared[base] !== undefined && row[base] === undefined)
+              const base = name.endsWith('_Key') ? name.slice(0, -'_Key'.length) : undefined
+              if (base !== undefined && Object.hasOwn(declared, base) && !Object.hasOwn(row, base))
                 navigation[base] = declared[base]
             }
-            expected.set(type, navigation)
+            const before = expected.get(type)
+            expected.set(
+              type,
+              before === undefined || JSON.stringify(before) === JSON.stringify(navigation) ? navigation : null,
+            )
           }
         }
         let recorded = 0
         for (const [type, navigation] of expected) {
-          expect(built.schemas[type]?.navigation ?? {}, type).toEqual(navigation)
-          recorded += Object.keys(navigation).length
+          const actual = built.schemas[type]?.navigation
+          if (navigation === null || Object.keys(navigation).length === 0) expect(actual, type).toBeUndefined()
+          else expect(actual, type).toEqual(navigation)
+          recorded += Object.keys(actual ?? {}).length
         }
+        // Pinned from the snapshots: the rule's own measure, not a copy of it.
         expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 412)
+        if (file === 'trade_v11.5.xml') {
+          expect(built.schemas.AccumulationRegister_ТоварыНаСкладах_Balance?.navigation).toMatchObject({
+            Номенклатура: { type: 'Catalog_Номенклатура' },
+            Склад: { type: 'Catalog_Склады' },
+          })
+        } else {
+          // An accounting register: `Организация` is declared as is; the Dr/Cr-split `Account` / `Валюта` are not.
+          const navigation = built.schemas.AccountingRegister_Хозрасчетный_Balance?.navigation ?? {}
+          expect(navigation).toMatchObject({ Организация: { type: 'Catalog_Организации' } })
+          expect(navigation).not.toHaveProperty('Account')
+          expect(navigation).not.toHaveProperty('Валюта')
+        }
         // No other ComplexType gets one.
         for (const c of model.complexTypes) {
           if (!expected.has(c.name)) expect(built.schemas[c.name]?.navigation, c.name).toBeUndefined()
