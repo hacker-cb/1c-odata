@@ -317,6 +317,27 @@ describe('a query through a composite reference (#302)', () => {
     expect(r.value[1]?.Контрагент_Expanded).toEqual({ Ref_Key: g, Номер: 17, Код: 'Д-1' })
   })
 
+  it('count() sends the same $select as get(), <P>_Type included — it counts the rows get() returns', async () => {
+    const urls: string[] = []
+    server.use(
+      http.get(/Catalog_/, ({ request }) => {
+        urls.push(decodeURIComponent(request.url))
+        return request.url.includes('/$count') ? new HttpResponse('1') : HttpResponse.json({ value: [] })
+      }),
+    )
+    const q = client()
+      .query<Record<string, unknown>>('Catalog_Ключи')
+      .select('Ref_Key' as never, 'Контрагент/Catalog_Контрагенты/Код' as never)
+      .expand('Контрагент/Catalog_Контрагенты' as never)
+    await q.get()
+    await q.count()
+    const selects = urls.map((u) => /\$select=([^&]*)/.exec(u)?.[1])
+    expect(selects).toEqual([
+      'Ref_Key,Контрагент/Catalog_Контрагенты/Код,Контрагент_Type',
+      'Ref_Key,Контрагент/Catalog_Контрагенты/Код,Контрагент_Type',
+    ])
+  })
+
   it('a row without <P>_Type reads its expanded entity schema-less', async () => {
     server.use(http.get(/Catalog_/, () => HttpResponse.json({ value: [{ Контрагент_Expanded: { Код: '42' } }] })))
     const r = await client()
