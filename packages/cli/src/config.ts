@@ -127,31 +127,47 @@ function validateTarget(name: string, target: CodegenTarget): void {
  * layer that sets it, so an override replaces a list and `[]` empties it.
  * c12's default (`defu`) concatenates arrays instead. A `null` or `undefined`
  * leaves the lower layer's value, as under `defu`.
+ *
+ * One list is still joined, as c12 joins it: the top-level `extends`, which
+ * c12 reads off the merged config to load the layers below — a `$production`
+ * with an `extends` of its own adds to the base config's, never drops it.
  */
 function mergeConfigLayers<T>(...layers: Array<T | null | undefined>): T {
   let merged: Record<string, unknown> = {}
   // Lowest first, so each higher layer lands over what is below it.
   for (let i = layers.length - 1; i >= 0; i--) {
     const layer = layers[i]
-    if (isPlainObject(layer)) merged = mergeOver(merged, layer)
+    if (isPlainObject(layer)) merged = mergeOver(merged, layer, true)
   }
   return merged as T
 }
 
-/** `upper` over `lower`, key by key, as {@link mergeConfigLayers} describes. */
-function mergeOver(lower: Record<string, unknown>, upper: Record<string, unknown>): Record<string, unknown> {
+/** `upper` over `lower`, key by key, as {@link mergeConfigLayers} describes; `top` — the config's own level. */
+function mergeOver(
+  lower: Record<string, unknown>,
+  upper: Record<string, unknown>,
+  top = false,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { ...lower }
   for (const key of Object.keys(upper)) {
-    if (key === '__proto__' || key === 'constructor') continue
+    // Assigning `__proto__` would set the prototype; any other key, `constructor` too, is a plain own key.
+    if (key === '__proto__') continue
     const value = upper[key]
     if (value === null || value === undefined) continue
     const below = out[key]
-    out[key] = isPlainObject(value) && isPlainObject(below) ? mergeOver(below, value) : value
+    if (top && key === 'extends' && below !== undefined) {
+      out[key] = [...[value].flat(), ...[below].flat()]
+    } else {
+      out[key] = isPlainObject(value) && isPlainObject(below) ? mergeOver(below, value) : value
+    }
   }
   return out
 }
 
-/** A `{…}` literal or an `Object.create(null)` — not an array, a class instance or a module namespace. */
+/**
+ * A `{…}` literal or an `Object.create(null)` — a module namespace among the
+ * latter, as under `defu` — not an array or a class instance.
+ */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false
   const proto = Object.getPrototypeOf(value)

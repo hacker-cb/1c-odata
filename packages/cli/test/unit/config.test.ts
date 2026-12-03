@@ -249,13 +249,12 @@ describe('loadConfig — config layers replace arrays (#321)', () => {
   }
 
   it('$production replaces include and fetchRetry.retryableStatuses, keeping the keys it does not set', async () => {
+    // The override names the list alone: maxRetries and the rest come from the base policy below it.
     const c = await loadUnder(
       'production',
-      config(
-        `$production: { fetchRetry: { ...${POLICY}, retryableStatuses: [502] }, targets: { x: { include: ['Catalog_C'] } } },`,
-      ),
+      config(`$production: { fetchRetry: { retryableStatuses: [502] }, targets: { x: { include: ['Catalog_C'] } } },`),
     )
-    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [502], maxRetries: 3 })
+    expect(c.fetchRetry).toMatchObject({ retryableStatuses: [502], maxRetries: 3, retryableMethods: ['GET'] })
     expect(c.targets.x?.include).toEqual(['Catalog_C'])
     // Objects still merge: the target keeps the connection the override does not set.
     expect(c.targets.x?.connection.baseUrl).toBe('http://example.test/odata')
@@ -276,6 +275,22 @@ describe('loadConfig — config layers replace arrays (#321)', () => {
     const c = await loadUnder(undefined, config(`$production: { targets: { x: { include: ['Catalog_C'] } } },`))
     expect(c.targets.x?.include).toEqual(['Catalog_A', 'Catalog_B'])
     expect(c.fetchRetry).toMatchObject({ retryableStatuses: [503] })
+  })
+
+  it("a $production extends adds to the base config's, as c12 joins them, never drops it", async () => {
+    writeFileSync(join(tmp, 'base.config.ts'), `export default { targets: { x: { connection: ${VALID_CONN} } } }`)
+    writeFileSync(join(tmp, 'prod.config.ts'), `export default { fetchTimeout: 5000 }`)
+    const c = await loadUnder(
+      'production',
+      `export default { extends: ['./base.config.ts'], $production: { extends: ['./prod.config.ts'] } }`,
+    )
+    expect(c.targets.x?.connection.baseUrl).toBe('http://example.test/odata')
+    expect(c.fetchTimeout).toBe(5000)
+  })
+
+  it('keeps a target named constructor', async () => {
+    const c = await loadUnder(undefined, `export default { targets: { constructor: { connection: ${VALID_CONN} } } }`)
+    expect(Object.keys(c.targets)).toEqual(['constructor'])
   })
 
   it('a config replaces the lists of the layer it extends', async () => {

@@ -172,8 +172,10 @@ describe('runFetch', () => {
       }),
     )
     expect(err).toBeInstanceOf(HTTPError)
-    expect(err.message).toMatch(/^fetch failed for target "status": HTTP 503/)
-    expect(err.message).toContain('"status"')
+    const prefix = 'fetch failed for target "status": '
+    expect(err.message.startsWith(`${prefix}HTTP 503`)).toBe(true)
+    // The case of the finding: the message past the prefix quotes the body, `"status"` included.
+    expect(err.message.slice(prefix.length)).toContain('"status"')
   })
 
   it('a non-EDMX body holding the target name in quotes still gets the prefix', async () => {
