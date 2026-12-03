@@ -649,10 +649,9 @@ async function awaitOnError(
  * @throws {HTTPError} (and its subclasses `BusinessError`, `ConcurrencyError`,
  *   `PermissionError`) when the server returns HTTP ≥ 400. The exact subclass
  *   is decided by `mapResponseToError` based on status + `odata.error.code`.
- * @throws {ParseError} when a JSON/XML error body is unparseable (invalid JSON
- *   or a missing `odata.error` wrapper). A non-OData body (HTML/proxy page,
- *   wrong path, over-long URL) instead yields an `HTTPError` with
- *   `errorFormat: 'none'` and the status preserved.
+ *   A non-OData body (HTML/proxy page, a balancer's own JSON, JSON that does
+ *   not parse, wrong path, over-long URL) yields an `HTTPError` with
+ *   `errorFormat: 'none'` and the status preserved — never a `ParseError`.
  * @throws {DOMException} `AbortError` (`error.name === 'AbortError'`) is
  *   rethrown unchanged when the user-issued `AbortSignal` fires.
  * @throws whatever a hook throws in time, unchanged — not wrapped, not
@@ -766,8 +765,8 @@ export async function request(
  * @throws {HTTPError} (and subclasses) when the server returns HTTP ≥ 400.
  *   Note: for the error path the body IS consumed in order to map to the
  *   typed error; the caller never sees the body in that case.
- * @throws {ParseError} when a JSON/XML error body is unparseable. A non-OData
- *   body yields an `HTTPError` with `errorFormat: 'none'` (status preserved).
+ *   A non-OData body (JSON without `odata.error` or not parsing included)
+ *   yields an `HTTPError` with `errorFormat: 'none'` (status preserved).
  * @throws {DOMException} `AbortError` (`error.name === 'AbortError'`) is
  *   rethrown unchanged when the user-issued `AbortSignal` fires.
  * @throws whatever a hook throws in time, unchanged — not wrapped, not

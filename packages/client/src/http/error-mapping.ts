@@ -4,7 +4,6 @@ import {
   HTTPError,
   type ODataError,
   type ODataErrorBody,
-  ParseError,
   PermissionError,
   type RequestContext,
 } from '../errors.js'
@@ -17,11 +16,14 @@ import {
  *   412                         → ConcurrencyError
  *   400/404/405/406/411/501/etc → HTTPError (generic)
  * When the body is NOT a recognizable OData envelope (HTML/XHTML/proxy error
- * page, wrong path, over-long URL) → HTTPError with `errorFormat: 'none'`, the
- * real status preserved, no category subclass, and a truncated `rawBody`
- * snippet; IIS's own `400 Invalid URL` page gets a message naming its
- * per-segment length limit. A body that CLAIMS JSON but fails to parse / lacks the `odata.error`
- * wrapper → ParseError (a genuine parse failure, distinct from "no envelope").
+ * page, wrong path, over-long URL, a balancer's own JSON such as
+ * `{"message":"Service Unavailable"}` or `application/problem+json`, a JSON
+ * body that does not parse) → HTTPError with `errorFormat: 'none'`, the real
+ * status preserved, no category subclass, and a truncated `rawBody` snippet;
+ * IIS's own `400 Invalid URL` page gets a message naming its per-segment
+ * length limit. An error response never becomes a `ParseError`: its status is
+ * what the caller (and retry, #307) acts on — a `ParseError` stays for a
+ * malformed body where data was expected.
  *
  * @internal — wired into `http/transport.ts`; not part of the public surface.
  * Consumers should catch the typed error thrown by `request()` / `requestStream()`
@@ -45,18 +47,20 @@ export async function mapResponseToError(
     let obj: unknown
     try {
       obj = JSON.parse(body)
-    } catch (e) {
-      return new ParseError(`Invalid JSON in error body (status ${status})`, { cause: e, request })
+    } catch {
+      // Not even JSON, whatever the content-type says: no envelope.
+      return noEnvelopeError(status, statusText, ct, body, request)
     }
-    // `null`, a number, a string, an array: valid JSON, but no envelope.
+    // `null`, a number, a string, an array, an object without `odata.error`
+    // (a balancer's `{"message":…}`, `application/problem+json`): valid JSON,
+    // but no envelope.
     const err =
       typeof obj === 'object' && obj !== null && !Array.isArray(obj)
         ? (obj as { 'odata.error'?: unknown })['odata.error']
         : undefined
-    if (err === undefined || err === null)
-      return new ParseError(`Response missing odata.error wrapper (status ${status})`, { request })
+    if (err === undefined || err === null) return noEnvelopeError(status, statusText, ct, body, request)
     // Tolerate envelope-shape drift: a present-but-odd `odata.error` still yields
-    // a usable HTTPError instead of a misleading "Invalid JSON" ParseError.
+    // a usable HTTPError with the envelope's code and message.
     parsed = jsonErrorBody(err)
     format = 'json'
   } else if (mediaType.includes('xml')) {
@@ -83,9 +87,9 @@ export async function mapResponseToError(
 
 /**
  * Build the `errorFormat: 'none'` HTTPError for a non-2xx whose body is not a
- * recognizable OData envelope (HTML/XHTML/proxy page, wrong path, over-long
- * URL). The real status survives; a short preview goes inline in the message
- * and the full truncated body travels in `rawBody`.
+ * recognizable OData envelope (HTML/XHTML/proxy page or JSON, wrong path,
+ * over-long URL). The real status survives; a short preview goes inline in the
+ * message and the full truncated body travels in `rawBody`.
  */
 function noEnvelopeError(
   status: number,
@@ -98,12 +102,18 @@ function noEnvelopeError(
   const message = iisInvalidUrlMessage(status, statusText, ct, body, request.url) ?? genericMessage()
   function genericMessage(): string {
     const preview = truncateRaw(body, 160)
+    // A 5xx without 1С's envelope comes from what stands in front of the base —
+    // a balancer, a proxy, the web server — not from a wrong URL.
+    const hint =
+      status >= 500
+        ? 'A balancer, a proxy or the web server in front of 1С answered instead — ' +
+          'the base may be unavailable or overloaded.'
+        : 'Check the request URL — a wrong entity-set path, a missing base, or an ' +
+          'over-long URL (1С rejects requests past its URL-length limit) typically ' +
+          'produces this instead of a JSON odata.error envelope.'
     return (
       `HTTP ${status} ${statusText}: server returned no OData error envelope ` +
-      `(content-type "${ct || 'none'}"). Check the request URL — a wrong ` +
-      `entity-set path, a missing base, or an over-long URL (1С rejects requests ` +
-      `past its URL-length limit) typically produces this instead of a JSON ` +
-      `odata.error envelope.${preview ? ` Body starts: ${preview}` : ''}`
+      `(content-type "${ct || 'none'}"). ${hint}${preview ? ` Body starts: ${preview}` : ''}`
     )
   }
   return new HTTPError(message, {

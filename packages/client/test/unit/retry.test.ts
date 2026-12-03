@@ -177,7 +177,7 @@ describe('requestWithRetry — only wire failures are network errors (#189)', ()
     expect(n).toBe(1)
   })
 
-  it('a JSON error body of null is a ParseError, not a retried NetworkError', async () => {
+  it('a JSON error body of null is an HTTPError with its status — retried by status, never as a NetworkError (#307)', async () => {
     let n = 0
     server.use(
       http.patch(`${base}/Catalog_X`, () => {
@@ -186,9 +186,32 @@ describe('requestWithRetry — only wire failures are network errors (#189)', ()
       }),
     )
     const err = await requestWithRetry(patch, { retry: writePolicy }).catch((e: unknown) => e)
-    expect(err).toBeInstanceOf(ParseError)
+    expect(err).toBeInstanceOf(HTTPError)
+    expect(err).not.toBeInstanceOf(ParseError)
     expect(err).not.toBeInstanceOf(NetworkError)
-    expect(n).toBe(1)
+    expect((err as HTTPError).status).toBe(500)
+    // writePolicy retries a 500: initial attempt + maxRetries (2).
+    expect(n).toBe(3)
+  })
+
+  it.each([
+    ['application/json', '{"message":"Service Unavailable"}'],
+    ['application/problem+json', '{"title":"Service Unavailable","status":503}'],
+  ])('a 503 with %s and no odata.error is retried by the policy (#307)', async (ct, body) => {
+    let n = 0
+    server.use(
+      http.get(`${base}/Catalog_X`, () => {
+        n++
+        if (n < 3) return new HttpResponse(body, { status: 503, headers: { 'content-type': ct } })
+        return HttpResponse.json({ value: [] })
+      }),
+    )
+    const res = await requestWithRetry(
+      { method: 'GET', url: `${base}/Catalog_X`, headers: { Authorization: auth.header } },
+      { retry: retryPolicy },
+    )
+    expect(res.status).toBe(200)
+    expect(n).toBe(3)
   })
 
   it('a failed fetch is still a NetworkError, and still retried', async () => {

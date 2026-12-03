@@ -265,13 +265,17 @@ describe('mapResponseToError', () => {
     })
   })
 
-  it('keeps ParseError for a body that claims JSON but is malformed', async () => {
+  it('maps a body that claims JSON but does not parse to a no-envelope HTTPError with its status (#307)', async () => {
     const err = await mapResponseToError(400, 'Bad Request', { 'content-type': 'application/json' }, '{not json', req)
-    expect(err).toBeInstanceOf(ParseError)
+    expect(err).toBeInstanceOf(HTTPError)
+    expect(err).not.toBeInstanceOf(ParseError)
+    expect((err as HTTPError).status).toBe(400)
+    expect((err as HTTPError).errorFormat).toBe('none')
+    expect((err as HTTPError).rawBody).toBe('{not json')
     expect(err.request).toEqual(req)
   })
 
-  it('maps a JSON body that is no object — null, a number, a string, an array — to ParseError (#189)', async () => {
+  it('maps a JSON body that is no object — null, a number, a string, an array — to a no-envelope HTTPError (#189, #307)', async () => {
     for (const body of ['null', '42', '"oops"', '[]']) {
       const err = await mapResponseToError(
         500,
@@ -280,9 +284,51 @@ describe('mapResponseToError', () => {
         body,
         req,
       )
-      expect(err).toBeInstanceOf(ParseError)
+      expect(err).toBeInstanceOf(HTTPError)
+      expect(err).not.toBeInstanceOf(BusinessError)
+      expect((err as HTTPError).status).toBe(500)
+      expect((err as HTTPError).errorFormat).toBe('none')
       expect(err.request).toEqual(req)
     }
+  })
+
+  describe('a JSON body without odata.error — a balancer or proxy answering (#307)', () => {
+    const balancer = '{"message":"Service Unavailable"}'
+    const problem = '{"type":"about:blank","title":"Service Unavailable","status":503}'
+
+    it.each([
+      ['application/json', balancer],
+      ['application/json; charset=utf-8', balancer],
+      ['application/problem+json', problem],
+    ])('503 with %s is an HTTPError with the status, the body in the message and rawBody', async (ct, body) => {
+      const err = await mapResponseToError(503, 'Service Unavailable', { 'content-type': ct }, body, req)
+      expect(err).toBeInstanceOf(HTTPError)
+      expect(err).not.toBeInstanceOf(ParseError)
+      const h = err as HTTPError
+      expect(h.status).toBe(503)
+      expect(h.statusText).toBe('Service Unavailable')
+      expect(h.errorFormat).toBe('none')
+      expect(h.code).toBeUndefined()
+      expect(h.odata).toBeUndefined()
+      expect(h.rawBody).toBe(body)
+      expect(h.message).toContain(`Body starts: ${body}`)
+      // A 5xx points at what stands in front of 1С, not at the URL.
+      expect(h.message).toMatch(/balancer, a proxy or the web server/)
+      expect(h.message).not.toMatch(/Check the request URL/)
+      expect(h.request).toEqual(req)
+    })
+
+    it('a 401 without the envelope is a plain HTTPError, no PermissionError — as for an HTML page', async () => {
+      const err = await mapResponseToError(401, 'Unauthorized', { 'content-type': 'application/json' }, balancer, req)
+      expect(err).toBeInstanceOf(HTTPError)
+      expect(err).not.toBeInstanceOf(PermissionError)
+      expect((err as HTTPError).status).toBe(401)
+    })
+
+    it('a 4xx keeps the advice to check the URL', async () => {
+      const err = await mapResponseToError(404, 'Not Found', { 'content-type': 'application/json' }, balancer, req)
+      expect(err.message).toMatch(/Check the request URL/)
+    })
   })
 
   it('never throws on an odata.error code that is no scalar (#189)', async () => {
