@@ -92,6 +92,23 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
         expect(recorded).toBe(declared)
       }, 120_000)
 
+      // #317: the types a function's return type names through its properties are in the closure too —
+      // `PointInTime`, a property of `…_ExtDimensions` that `AccountingRegister_Хозрасчетный`'s functions return.
+      if (file === 'bp_v3.0.xml') {
+        it('an include closure holds the types of the properties of a function return type', () => {
+          const include = ['AccountingRegister_Хозрасчетный']
+          const emitted = JSON.parse(generate({ metadata: xml, include }).files.get('__metadata.json')!) as Record<
+            string,
+            unknown
+          >
+          const built = buildMetadataIndex(model, { filter: buildNameFilter({ include }) })
+          expect(built.schemas).toHaveProperty('AccountingRegister_Хозрасчетный_ExtDimensions')
+          expect(built.schemas).toHaveProperty('PointInTime')
+          expect(emitted.schemas).toEqual(built.schemas)
+          expect(emitted.functions).toEqual(built.functions)
+        }, 120_000)
+      }
+
       // With `include`, the emitted `__metadata.json` must be narrowed to the
       // SAME dependency closure as the generated `.ts` — i.e. exactly what
       // `buildMetadataIndex(model, { filter })` produces for the same filter,

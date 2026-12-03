@@ -119,6 +119,26 @@ export function computeClosure(model: EdmxModel, filter: (name: string) => boole
       }
     }
 
+    // Return types of the FIs bound to kept EntitySets — inside the fixed point, so the ComplexType a function
+    // returns (`…_ExtDimensions`) has its own properties walked below (`PointInTime`, #317)
+    for (const eName of [...entities]) {
+      for (const fi of fisByEntitySet.get(eName) ?? []) {
+        if (!fi.returnType) continue
+        const inner = stripPrefix(innerOfCollection(fi.returnType))
+        if (inner === null) continue
+        if (entityByName.has(inner) && !entities.has(inner)) {
+          entities.add(inner)
+          additions.push({ kind: 'entity', name: inner, reason: `${eName}.${fi.name} return type` })
+          changed = true
+        }
+        if (complexByName.has(inner) && !complexTypes.has(inner)) {
+          complexTypes.add(inner)
+          additions.push({ kind: 'complex', name: inner, reason: `${eName}.${fi.name} return type` })
+          changed = true
+        }
+      }
+    }
+
     // ComplexType property walk
     for (const cName of [...complexTypes]) {
       const ct = complexByName.get(cName)
@@ -140,21 +160,9 @@ export function computeClosure(model: EdmxModel, filter: (name: string) => boole
     }
   }
 
-  // FIs bound to kept EntitySets + their return types
+  // FIs bound to kept EntitySets — their return types were walked in the loop above
   const functionImports: EdmxFunctionImport[] = []
-  for (const eName of entities) {
-    const fis = fisByEntitySet.get(eName) ?? []
-    for (const fi of fis) {
-      functionImports.push(fi)
-      if (fi.returnType) {
-        const inner = stripPrefix(innerOfCollection(fi.returnType))
-        if (inner !== null && complexByName.has(inner) && !complexTypes.has(inner)) {
-          complexTypes.add(inner)
-          additions.push({ kind: 'complex', name: inner, reason: `${eName}.${fi.name} return type` })
-        }
-      }
-    }
-  }
+  for (const eName of entities) functionImports.push(...(fisByEntitySet.get(eName) ?? []))
 
   // When no filter is active (all entities seeded, or no entities at all), include every
   // ComplexType — "orphan" types not reachable via property/FI walks must still be emitted
