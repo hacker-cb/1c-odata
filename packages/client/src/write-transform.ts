@@ -5,7 +5,7 @@ import { schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import { isDate } from './url-builder.js'
-import { type EntitySchema, type MetadataIndex, nonFiniteNumber } from './validate.js'
+import { type EntitySchema, type MetadataIndex, numberObjectValue } from './validate.js'
 
 /** Transform a single Edm.DateTime field value into wire form. */
 function transformDateTime(v: unknown, tz: string): unknown {
@@ -62,57 +62,44 @@ function isPlainObject(v: object): boolean {
 }
 
 /**
- * `JSON.stringify` replacer: serialize `bigint` as its decimal string — the
- * wire form of `Edm.Int64`. Without it `JSON.stringify` throws `TypeError`
- * on any bigint, breaking the `int64Mode: 'bigint'` read → write round-trip.
- *
- * NB: `Date` cannot be fixed the same way — `toJSON` runs BEFORE the
- * replacer sees the value, so date conversion lives in the transforms above.
+ * A write body as the JSON 1С receives — `bigint` as its decimal string (the
+ * wire form of `Edm.Int64`; `JSON.stringify` throws on one otherwise, breaking
+ * the `int64Mode: 'bigint'` read → write round-trip), `JSON.stringify`'s own
+ * rules for everything else. `Date` is the transforms' above: its `toJSON`
+ * runs before a replacer sees it.
  *
  * A number that is not finite (`NaN`, `±Infinity`, a `Number` object holding
- * one) is an `InvalidArgumentError` naming its key: no JSON number carries
- * one, and `JSON.stringify` would send it as `null` (#303). The write path
- * refuses such a body before any request ({@link assertFiniteNumbers}); this
- * catches what only a `toJSON` returns.
+ * one) anywhere — what a `toJSON` returns included — is an
+ * `InvalidArgumentError` whose `argument` is its path (`Товары[1].Количество`):
+ * no JSON number carries one, and `JSON.stringify` would send it as `null`, a
+ * cleared value in 1С where an arithmetic slip was meant (#303). Serialized
+ * once, before any request of the write (`ODataV3Client.prepareWrite`), so a
+ * getter or a `toJSON` is read once, as it was.
  *
  * @internal
  */
-export function bigintToStringReplacer(key: string, v: unknown): unknown {
-  const n = nonFiniteNumber(v)
-  if (n !== undefined) throw nonFiniteError(key, n)
-  return typeof v === 'bigint' ? String(v) : v
+export function serializeWriteBody(body: unknown): string {
+  // The path of each object or array the serialization has entered, by identity — what a field's is built on.
+  const paths = new WeakMap<object, string>()
+  return JSON.stringify(body, function (this: unknown, key: string, v: unknown): unknown {
+    const at = pathOf(paths, this, key)
+    const n = typeof v === 'number' ? v : numberObjectValue(v)
+    if (n !== undefined) {
+      if (!Number.isFinite(n)) throw nonFiniteError(at, n)
+      return n // a Number object as the number it holds — its `valueOf` read once
+    }
+    if (typeof v === 'bigint') return String(v)
+    if (typeof v === 'object' && v !== null) paths.set(v, at)
+    return v
+  })
 }
 
-/**
- * Refuse a write body holding a number that is not finite anywhere — a field,
- * a tabular part's row, an array — with an `InvalidArgumentError` naming its
- * path (`Товары[1].Количество`, the `argument` too): `JSON.stringify` would
- * send it as `null`, a cleared value in 1С where an arithmetic slip was meant
- * (#303). Run before any request of the write, the `expectVersion` read
- * among them. Walks what `JSON.stringify` sends — own enumerable fields; an
- * object with a `toJSON` is not entered, what it returns being checked as it
- * is serialized (`bigintToStringReplacer`).
- *
- * @internal
- */
-export function assertFiniteNumbers(body: unknown): void {
-  walkFinite(body, '', new Set())
-}
-
-function walkFinite(v: unknown, path: string, entered: Set<object>): void {
-  const n = nonFiniteNumber(v)
-  if (n !== undefined) throw nonFiniteError(path, n)
-  if (typeof v !== 'object' || v === null || serializesItself(v)) return
-  // A cycle is `JSON.stringify`'s to refuse, with its own TypeError.
-  if (entered.has(v)) return
-  entered.add(v)
-  if (Array.isArray(v)) {
-    for (const [i, item] of v.entries()) walkFinite(item, `${path}[${i}]`, entered)
-  } else {
-    for (const k of Object.keys(v))
-      walkFinite((v as Record<string, unknown>)[k], path === '' ? k : `${path}.${k}`, entered)
-  }
-  entered.delete(v)
+/** The path of `key` under `holder` — `''` for the body itself (its holder is `JSON.stringify`'s own wrapper). */
+function pathOf(paths: WeakMap<object, string>, holder: unknown, key: string): string {
+  const parent = typeof holder === 'object' && holder !== null ? paths.get(holder) : undefined
+  if (parent === undefined) return key
+  if (Array.isArray(holder)) return `${parent}[${key}]`
+  return parent === '' ? key : `${parent}.${key}`
 }
 
 function nonFiniteError(at: string, n: number): InvalidArgumentError {
@@ -121,6 +108,17 @@ function nonFiniteError(at: string, n: number): InvalidArgumentError {
     `Cannot write ${String(n)} in ${where}: JSON has no such number, and it would reach 1С as null`,
     { argument: at, received: n },
   )
+}
+
+/**
+ * A write body already serialized by {@link serializeWriteBody} — what
+ * `prepareWrite` hands the transport, so the body is checked before any
+ * request of the write and serialized only once.
+ *
+ * @internal
+ */
+export class SerializedBody {
+  constructor(readonly json: string) {}
 }
 
 /** Type guard for the grouped ValueStorage read form `{ contentType, base64Data }`. */

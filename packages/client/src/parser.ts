@@ -246,6 +246,8 @@ export function parseV3Single<T>(body: string, opts: ParseOptions): T {
  * The one parser of a `/$count` body — `.count()`, register virtual tables.
  */
 export function parseV3Count(body: string): number {
+  // An `odata.error` envelope passed on with a 200 names its code and message, as a row read's does (#301).
+  if (body.trimStart().startsWith('{')) refuseErrorBody(body, 'Expected a row count in /$count')
   return strictCount(body, '/$count')
 }
 

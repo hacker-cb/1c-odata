@@ -8,9 +8,9 @@ import { BasicAuth, InvalidArgumentError, ODataV3Client, ParseError } from '@1c-
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { parseV3Collection, parseV3Single } from '../../src/parser.js'
+import { parseV3Collection, parseV3Count, parseV3Single } from '../../src/parser.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../../src/validate.js'
-import { bigintToStringReplacer } from '../../src/write-transform.js'
+import { serializeWriteBody } from '../../src/write-transform.js'
 
 const TZ = 'Europe/Moscow'
 const ENVELOPE = {
@@ -60,6 +60,13 @@ describe('an odata.error envelope in a 2xx body (#301)', () => {
     expect(msg).toBe(
       `Expected an entity in the response, got an odata.error envelope (code "-1"): ${'Ж'.repeat(1000)}…`,
     )
+  })
+
+  it('parseV3Count refuses it with its code and message; a count reads as before', () => {
+    expect(() => parseV3Count(JSON.stringify(ENVELOPE))).toThrow(
+      'Expected a row count in /$count, got an odata.error envelope (code "6"): Обнаружены лишние сегменты в запросе!',
+    )
+    expect(parseV3Count(' 42\n')).toBe(42)
   })
 
   it('a null odata.error is no envelope — as the error mapping of a non-2xx reads it', () => {
@@ -237,26 +244,85 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
     expect(hit).toBe(false)
   })
 
-  it('a toJSON is not entered — what it returns is checked as it is serialized', async () => {
+  it('what a toJSON returns is checked, with its full path, and before the expectVersion read', async () => {
+    let reads = 0
+    server.use(
+      http.get(/Document_X/, () => {
+        reads++
+        return HttpResponse.json({ Ref_Key: key, DataVersion: 'v1' })
+      }),
+    )
     const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
     await expect(
       client.entity('Document_X', key).patch({ Сумма: Number.NaN, toJSON: () => ({ Сумма: 0 }) }),
     ).resolves.toBeDefined()
     expect(hit).toBe(true)
     hit = false
-    await expect(client.entity('Document_X', key).patch({ toJSON: () => ({ Сумма: Number.NaN }) })).rejects.toThrow(
-      'Cannot write NaN in field "Сумма"',
-    )
+    const err = await client
+      .entity('Document_X', key)
+      .patch({ Товары: [{}, { toJSON: () => ({ Количество: Number.NaN }) }] }, { expectVersion: 'v1' })
+      .catch((e: unknown) => e)
+    expect((err as InvalidArgumentError).argument).toBe('Товары[1].Количество')
+    expect(reads).toBe(0)
     expect(hit).toBe(false)
   })
 
-  it('the replacer: a bare non-finite body, and finite numbers and bigints as before', () => {
-    expect(() => JSON.stringify(Number.NaN, bigintToStringReplacer)).toThrow(
+  it('the body is read once, as JSON.stringify reads it — a getter, an own `entries`, a storage’s extra field', async () => {
+    let reads = 0
+    const body = {
+      get Сумма() {
+        reads++
+        return reads === 1 ? 5 : Number.NaN
+      },
+    }
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    let sent: unknown
+    server.use(
+      http.patch(/Document_X/, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: key })
+      }),
+    )
+    await client.entity('Document_X', key).patch(body)
+    expect(sent).toEqual({ Сумма: 5 })
+    const rows = Object.assign([{ Количество: 1 }], { entries: null })
+    await client.entity('Document_X', key).patch({ Товары: rows })
+    expect(sent).toEqual({ Товары: [{ Количество: 1 }] })
+    const withStorage = new ODataV3Client({
+      baseUrl,
+      auth,
+      serverTimezone: TZ,
+      metadataIndex: {
+        schemaNamespace: 'StandardODATA',
+        schemas: {
+          Document_X: {
+            properties: {
+              Файл_Base64Data: { type: 'Edm.Binary', nullable: true },
+              Файл_Type: { type: 'Edm.String', nullable: true },
+            },
+            valueStorages: ['Файл'],
+          },
+        },
+        entitySetToType: { Document_X: 'Document_X' },
+      },
+    })
+    await withStorage
+      .entity('Document_X', key)
+      .patch({ Файл: { contentType: 'text/plain', base64Data: 'eA==', Прогресс: Number.NaN } } as never)
+    expect(sent).toEqual({ Файл_Base64Data: 'eA==', Файл_Type: 'text/plain' })
+  })
+
+  it('serializeWriteBody: a bare non-finite body, Number objects by what JSON writes, finite values as before', () => {
+    expect(() => serializeWriteBody(Number.NaN)).toThrow(
       'Cannot write NaN in the write body: JSON has no such number, and it would reach 1С as null',
     )
-    expect(() => JSON.stringify({ a: Object(Number.NaN) }, bigintToStringReplacer)).toThrow(InvalidArgumentError)
-    expect(JSON.stringify({ a: 1.5, b: 2n, c: [0], d: Object(3) }, bigintToStringReplacer)).toBe(
-      '{"a":1.5,"b":"2","c":[0],"d":3}',
-    )
+    expect(() => serializeWriteBody({ a: Object(Number.NaN) })).toThrow(InvalidArgumentError)
+    class Tricky extends Number {
+      override valueOf(): number {
+        return Number.POSITIVE_INFINITY
+      }
+    }
+    expect(() => serializeWriteBody({ a: new Tricky(1) })).toThrow('field "a"')
+    expect(serializeWriteBody({ a: 1.5, b: 2n, c: [0], d: Object(3) })).toBe('{"a":1.5,"b":"2","c":[0],"d":3}')
   })
 })

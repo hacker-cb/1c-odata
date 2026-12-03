@@ -202,21 +202,34 @@ function fieldIssue(
 
 /**
  * `v` where it is a number that is not finite (`NaN`, `±Infinity`) — a
- * primitive, or a `Number` object of any realm, which `JSON.stringify` unwraps
- * and writes as `null` the same — else `undefined`.
+ * primitive, or a `Number` object whose value `JSON.stringify` would write
+ * ({@link numberObjectValue}), as `null` the same — else `undefined`.
  *
  * @internal
  */
 export function nonFiniteNumber(v: unknown): number | undefined {
-  let n: unknown = v
-  if (typeof v === 'object' && v !== null) {
-    try {
-      n = Number.prototype.valueOf.call(v) // throws for anything but a Number object
-    } catch {
-      return undefined
-    }
+  const n = typeof v === 'number' ? v : numberObjectValue(v)
+  return n !== undefined && !Number.isFinite(n) ? n : undefined
+}
+
+/**
+ * The number `JSON.stringify` writes for a `Number` object of any realm — its
+ * `ToNumber`, an overridden `valueOf` included — else `undefined`. A plain
+ * object or an array (the rows of a write) is none, and is told apart without
+ * a throw.
+ *
+ * @internal
+ */
+export function numberObjectValue(v: unknown): number | undefined {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined
+  const proto: unknown = Object.getPrototypeOf(v)
+  if (proto === null || proto === Object.prototype) return undefined
+  try {
+    Number.prototype.valueOf.call(v) // throws for anything but a Number object
+  } catch {
+    return undefined
   }
-  return typeof n === 'number' && !Number.isFinite(n) ? n : undefined
+  return Number(v)
 }
 
 /** Property names belonging to a ValueStorage triple — excluded from validation. */
