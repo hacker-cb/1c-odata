@@ -2,6 +2,7 @@ import {
   type Connection,
   clientOptionsFromConnection,
   connectionAuth,
+  type DataShape,
   InvalidArgumentError,
   type MetadataIndex,
   ODataV3Client,
@@ -57,6 +58,16 @@ export interface ReadPool {
   refresh(name: string): void
 }
 
+/**
+ * The data shape every connection of the server reads with, under its own
+ * stored `shape`: `Edm.Int64` as the wire's decimal string. The client's
+ * default (`'number'`) rounds a value past 2^53 — two keys
+ * `9007199254740992` and `…993` would read as one — and `bigint` has no JSON
+ * form, while a tool's answer is JSON: a string is the one exact form an
+ * agent receives (#316).
+ */
+const MCP_DEFAULT_SHAPE: Readonly<DataShape> = Object.freeze({ int64Mode: 'string' })
+
 export interface ConnectionPoolOptions {
   /** `$metadata` download timeout (ms). 1С EDMX is 10+ MB on real bases. */
   fetchTimeout?: number
@@ -67,13 +78,19 @@ export interface ConnectionPoolOptions {
  * place deciding what of a descriptor reaches the client, so the cache key
  * below follows it. `label` is cosmetic and `addedBy` only decides which
  * password is read: neither is in it.
+ *
+ * Its `shape` is {@link MCP_DEFAULT_SHAPE} under the stored one, key by key:
+ * a stored `int64Mode` wins, a stored shape without one still reads
+ * `Edm.Int64` as `'string'`.
  */
 function connectionOf(stored: StoredConnection, password: string): Connection {
+  // `shape` is JSON from config.json: a hand-written `null` (or any non-object) is no shape.
+  const own = typeof stored.shape === 'object' && stored.shape !== null ? stored.shape : {}
   return {
     baseUrl: stored.baseUrl,
     auth: { username: stored.login, password },
     serverTimezone: stored.serverTimezone,
-    ...(stored.shape !== undefined ? { shape: stored.shape } : {}),
+    shape: { ...MCP_DEFAULT_SHAPE, ...own },
   }
 }
 
@@ -83,12 +100,8 @@ function connectionOf(stored: StoredConnection, password: string): Connection {
  * reordered but equal shape reads as unchanged.
  */
 function descriptorKey(stored: StoredConnection): string {
-  const { baseUrl, auth, serverTimezone, shape } = connectionOf(stored, '')
-  // `shape` is JSON from config.json: a hand-written `null` is no shape, as the client takes it.
-  const sortedShape =
-    shape === undefined || shape === null
-      ? null
-      : Object.fromEntries(Object.entries(shape).sort(([a], [b]) => a.localeCompare(b)))
+  const { baseUrl, auth, serverTimezone, shape = {} } = connectionOf(stored, '')
+  const sortedShape = Object.fromEntries(Object.entries(shape).sort(([a], [b]) => a.localeCompare(b)))
   return JSON.stringify([baseUrl, auth.username, serverTimezone, sortedShape])
 }
 

@@ -238,7 +238,12 @@ export function registerDataTools(server: McpServer, pool: ReadPool, limits: Lim
       inputSchema: {
         connection: z.string().describe('Connection name'),
         entitySet: z.string().describe('Entity set, e.g. Catalog_Валюты'),
-        filter: z.string().optional().describe('Raw OData $filter, e.g. "DeletionMark eq false"'),
+        filter: z
+          .string()
+          .optional()
+          .describe(
+            'Raw OData $filter, e.g. "DeletionMark eq false". An Edm.Int64 field reads as a decimal string ("Code": "123") — exact past 2^53; in a filter it is a number, unquoted ("Code eq 123").',
+          ),
         select: z
           .array(z.string())
           .optional()
