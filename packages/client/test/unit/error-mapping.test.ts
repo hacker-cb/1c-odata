@@ -272,6 +272,7 @@ describe('mapResponseToError', () => {
     expect((err as HTTPError).status).toBe(400)
     expect((err as HTTPError).errorFormat).toBe('none')
     expect((err as HTTPError).rawBody).toBe('{not json')
+    expect(err.cause).toBeInstanceOf(SyntaxError)
     expect(err.request).toEqual(req)
   })
 
@@ -323,6 +324,14 @@ describe('mapResponseToError', () => {
       expect(err).toBeInstanceOf(HTTPError)
       expect(err).not.toBeInstanceOf(PermissionError)
       expect((err as HTTPError).status).toBe(401)
+    })
+
+    it('a JSON 400 whose content-type parameter mentions html is not taken for the IIS page', async () => {
+      const ct = 'application/problem+json; profile="https://example.test/errors.html"'
+      const body = '{"title":"The request URL is invalid"}'
+      const err = await mapResponseToError(400, 'Bad Request', { 'content-type': ct }, body, req)
+      expect(err.message).not.toMatch(/IIS rejected/)
+      expect(err.message).toContain('server returned no OData error envelope')
     })
 
     it('a 4xx keeps the advice to check the URL', async () => {

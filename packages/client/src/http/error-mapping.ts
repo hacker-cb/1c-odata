@@ -47,9 +47,10 @@ export async function mapResponseToError(
     let obj: unknown
     try {
       obj = JSON.parse(body)
-    } catch {
-      // Not even JSON, whatever the content-type says: no envelope.
-      return noEnvelopeError(status, statusText, ct, body, request)
+    } catch (e) {
+      // Not even JSON, whatever the content-type says: no envelope. The
+      // parser's error stays as the cause.
+      return noEnvelopeError(status, statusText, ct, body, request, e)
     }
     // `null`, a number, a string, an array, an object without `odata.error`
     // (a balancer's `{"message":…}`, `application/problem+json`): valid JSON,
@@ -97,17 +98,18 @@ function noEnvelopeError(
   ct: string,
   body: string,
   request: RequestContext,
+  cause?: unknown,
 ): HTTPError {
   const rawBody = truncateRaw(body, 512)
   const message = iisInvalidUrlMessage(status, statusText, ct, body, request.url) ?? genericMessage()
   function genericMessage(): string {
     const preview = truncateRaw(body, 160)
-    // A 5xx without 1С's envelope comes from what stands in front of the base —
-    // a balancer, a proxy, the web server — not from a wrong URL.
+    // A 5xx without 1С's envelope usually comes from what stands in front of
+    // the base — a balancer, a proxy, the web server — rather than a wrong URL.
     const hint =
       status >= 500
-        ? 'A balancer, a proxy or the web server in front of 1С answered instead — ' +
-          'the base may be unavailable or overloaded.'
+        ? 'Usually a balancer, a proxy or the web server in front of 1С answered instead — ' +
+          'the base may be unavailable or overloaded; a wrong path or method can produce it too.'
         : 'Check the request URL — a wrong entity-set path, a missing base, or an ' +
           'over-long URL (1С rejects requests past its URL-length limit) typically ' +
           'produces this instead of a JSON odata.error envelope.'
@@ -122,6 +124,7 @@ function noEnvelopeError(
     errorFormat: 'none',
     request,
     ...(rawBody ? { rawBody } : {}),
+    ...(cause !== undefined ? { cause } : {}),
   })
 }
 
@@ -152,7 +155,9 @@ function iisInvalidUrlMessage(
   body: string,
   url: string,
 ): string | null {
-  if (status !== 400 || !ct.toLowerCase().includes('html') || !IIS_INVALID_URL_PAGE.test(body)) return null
+  // The media type alone: a JSON body whose content-type parameter mentions html is no IIS page.
+  const mediaType = (ct.split(';')[0] ?? '').trim().toLowerCase()
+  if (status !== 400 || !mediaType.includes('html') || !IIS_INVALID_URL_PAGE.test(body)) return null
   const head = `HTTP ${status} ${statusText}: IIS rejected the request URL as invalid ("Invalid URL")`
   const longest = longestPathSegment(url)
   if (longest > IIS_URL_SEGMENT_MAX) {
