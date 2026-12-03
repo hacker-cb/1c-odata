@@ -23,10 +23,30 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
   return out
 }
 
+// At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
+// ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
+// #288, #291, #297 — run 46284157594 among them; each time a rerun passed). As for the turnover tables (#238, #250),
+// each download carries a client timeout (30 s), and vitest retries the test — on a timeout or a broken-off read
+// alone, so any other failure, an HTTP error page among them, still shows at once — after a pause: a stalled
+// attempt fails at 30 s and the next starts afresh, the last at 100 s. Three attempts 20 s apart take at most
+// 130 s a test, 520 s for the four of this file — inside the 10-minute CI job, whose other packages run beside it.
+// The test timeout applies to each attempt.
+const DOWNLOAD = { timeout: 30_000 }
+// The condition is matched against the error's message (vitest takes no function here): a `TimeoutError` reads
+// "Request timed out after <n>ms", a `NetworkError` "Network error: …" — an `HTTPError` page reads neither.
+const STALL_TEST = {
+  timeout: 60_000,
+  retry: {
+    count: 2,
+    delay: 20_000,
+    condition: /^Request timed out after \d+ms$|^Network error: .*\b(ETIMEDOUT|terminated|UND_ERR_CONNECT_TIMEOUT)\b/,
+  },
+}
+
 for (const { id, conn } of activeConnections()) {
   describe(`live: runtime metadata against ${id}`, () => {
-    it('fetchMetadataIndex builds a full index from live $metadata', async () => {
-      const idx = await fetchMetadataIndex(conn)
+    it('fetchMetadataIndex builds a full index from live $metadata', STALL_TEST, async () => {
+      const idx = await fetchMetadataIndex(conn, DOWNLOAD)
       expect(idx.schemaNamespace).toBe('StandardODATA')
       expect(Object.keys(idx.schemas).length).toBeGreaterThan(1000)
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
@@ -34,14 +54,14 @@ for (const { id, conn } of activeConnections()) {
       expect(idx.schemas['Catalog_Файлы']?.valueStorages).toContain('ФайлХранилище')
       // Shape defaults are always resolved and persisted.
       expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
-    }, 180_000)
+    })
 
-    it('createDynamicClient queries a base with zero generated files', async () => {
-      const client = await createDynamicClient(conn, { client: { timeout: 30_000 } })
+    it('createDynamicClient queries a base with zero generated files', STALL_TEST, async () => {
+      const client = await createDynamicClient(conn, { ...DOWNLOAD, client: { timeout: 30_000 } })
       const { value } = await client.query('Catalog_Валюты').top(2).get()
       expect(Array.isArray(value)).toBe(true)
       expect(value.length).toBeGreaterThan(0)
       expect(typeof value[0]?.Ref_Key).toBe('string')
-    }, 180_000)
+    })
   })
 }
