@@ -109,6 +109,40 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
         }, 120_000)
       }
 
+      // Virtual table rows (#318): a ComplexType row carries `<X>_Key` only; it gets the navigation `<X>` its
+      // register's `<type>_RecordType` declares — every such `_Key` of the snapshot, and nothing else. Measured:
+      // 1012 on УТ 11.5 (every `_Key` of every row), 412 on БП 3.0 (an accounting register's Dr/Cr-split
+      // `Account` / `Валюта` / … and a `_Key` whose record type has no navigation get none).
+      it('gives each virtual table row the navigations of its register record type', () => {
+        const built = buildMetadataIndex(model)
+        const complex = new Set(model.complexTypes.map((c) => c.name))
+        const expected = new Map<string, Record<string, unknown>>()
+        for (const [set, fns] of Object.entries(built.functions ?? {})) {
+          const declared = built.schemas[`${built.entitySetToType[set]}_RecordType`]?.navigation ?? {}
+          for (const { type } of Object.values(fns)) {
+            if (!complex.has(type)) continue
+            const row = built.schemas[type]?.properties ?? {}
+            const navigation: Record<string, unknown> = {}
+            for (const name of Object.keys(row)) {
+              const base = name.endsWith('_Key') ? name.slice(0, -4) : undefined
+              if (base !== undefined && declared[base] !== undefined && row[base] === undefined)
+                navigation[base] = declared[base]
+            }
+            expected.set(type, navigation)
+          }
+        }
+        let recorded = 0
+        for (const [type, navigation] of expected) {
+          expect(built.schemas[type]?.navigation ?? {}, type).toEqual(navigation)
+          recorded += Object.keys(navigation).length
+        }
+        expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 412)
+        // No other ComplexType gets one.
+        for (const c of model.complexTypes) {
+          if (!expected.has(c.name)) expect(built.schemas[c.name]?.navigation, c.name).toBeUndefined()
+        }
+      }, 120_000)
+
       // With `include`, the emitted `__metadata.json` must be narrowed to the
       // SAME dependency closure as the generated `.ts` — i.e. exactly what
       // `buildMetadataIndex(model, { filter })` produces for the same filter,

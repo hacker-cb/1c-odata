@@ -139,6 +139,76 @@ function buildFunctions(
 }
 
 /**
+ * Record, in the schema of each ComplexType row of a register's virtual table
+ * (`<Reg>_Balance`, `_Turnover`, `_BalanceAndTurnover`, …), the navigations an
+ * `$expand` of that row can follow (#318). 1С declares none on such a row — a
+ * ComplexType carries no `NavigationProperty`, a dimension there being only
+ * `<X>_Key` — yet answers `<Reg>/Balance()?$expand=<X>` with the entity under
+ * `<X>`, beside `<X>_Key`, as on the register's records.
+ *
+ * Read from the declarations: the row type is the `ReturnType` of a read
+ * function bound to the register's set (`functions`, from its
+ * `bindingParameter`); the navigations are those of the register's record
+ * type `<type>_RecordType` — the EntityType 1С declares them on, linked to the
+ * register by name as the closure links it — as `addNavigation` recorded them,
+ * so only one whose target the index holds. A row gets the navigation `<X>`
+ * of the record type where it has a property `<X>_Key` and none named `<X>`;
+ * nothing is derived from a name beyond that. So an accounting register's
+ * `Account_Key` / `Валюта_Key` get none: its record type declares `AccountDr`
+ * / `AccountCr`, never `Account`, and such an expanded entity reads
+ * schema-less. A row type more than one register returns, whose registers
+ * would give it different navigations, gets none (1С declares no such type).
+ */
+function addRowNavigation(
+  model: EdmxModel,
+  schemas: Record<string, EntitySchema>,
+  entitySetToType: Record<string, string>,
+  functions: Record<string, Record<string, FunctionSchema>>,
+): void {
+  const complexNames = new Set(model.complexTypes.map((c) => c.name))
+  const found = new Map<string, Record<string, NavigationSchema> | null>()
+  for (const [set, fns] of Object.entries(functions)) {
+    const recordType = `${entitySetToType[set]}_RecordType`
+    const declared = Object.hasOwn(schemas, recordType) ? schemas[recordType]?.navigation : undefined
+    for (const { type } of Object.values(fns)) {
+      if (!complexNames.has(type) || !Object.hasOwn(schemas, type)) continue
+      const navigation = rowNavigation(schemas[type] as EntitySchema, declared ?? {})
+      const before = found.get(type)
+      if (before === undefined) found.set(type, navigation)
+      else if (before !== null && !sameNavigation(before, navigation)) found.set(type, null)
+    }
+  }
+  for (const [type, navigation] of found) {
+    if (navigation !== null && Object.keys(navigation).length > 0)
+      (schemas[type] as EntitySchema).navigation = navigation
+  }
+}
+
+/** The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>`. */
+function rowNavigation(
+  row: EntitySchema,
+  declared: Record<string, NavigationSchema>,
+): Record<string, NavigationSchema> {
+  const navigation: Record<string, NavigationSchema> = {}
+  for (const name of Object.keys(row.properties)) {
+    if (!name.endsWith('_Key')) continue
+    const base = name.slice(0, -'_Key'.length)
+    if (Object.hasOwn(declared, base) && !Object.hasOwn(row.properties, base)) {
+      setOwn(navigation, base, declared[base] as NavigationSchema)
+    }
+  }
+  return navigation
+}
+
+function sameNavigation(a: Record<string, NavigationSchema>, b: Record<string, NavigationSchema>): boolean {
+  const names = Object.keys(a)
+  return (
+    names.length === Object.keys(b).length &&
+    names.every((n) => Object.hasOwn(b, n) && a[n]?.type === b[n]?.type && a[n]?.collection === b[n]?.collection)
+  )
+}
+
+/**
  * Build the enum catalog. Maps each EnumType to its underlyingType and
  * members (with numeric values).
  *
@@ -228,6 +298,7 @@ export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOpt
   }
   // Last, and only where there is one: the rest of `__metadata.json` stays byte-for-byte as it was.
   const functions = buildFunctions(model, schemas, entitySetToType)
+  addRowNavigation(model, schemas, entitySetToType, functions)
   if (Object.keys(functions).length > 0) index.functions = functions
   return index
 }
