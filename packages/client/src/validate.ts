@@ -192,11 +192,31 @@ function fieldIssue(
   // A null date goes as the empty date of 1С under `dateMode: 'date'` — the usual way to clear one.
   if (v === null && prop.type === 'Edm.DateTime' && opts.dateMode === 'date') return undefined
   if (v === undefined || v === null) return prop.nullable ? undefined : { kind: 'required', field: name }
-  if (typeof v === 'number' && !Number.isFinite(v)) return { kind: 'nonFinite', field: name, value: v }
+  const nonFinite = nonFiniteNumber(v)
+  if (nonFinite !== undefined) return { kind: 'nonFinite', field: name, value: nonFinite }
   if (typeof v === 'string' && prop.maxLength !== undefined && v.length > prop.maxLength) {
     return { kind: 'maxLength', field: name, value: v, max: prop.maxLength }
   }
   return undefined
+}
+
+/**
+ * `v` where it is a number that is not finite (`NaN`, `±Infinity`) — a
+ * primitive, or a `Number` object of any realm, which `JSON.stringify` unwraps
+ * and writes as `null` the same — else `undefined`.
+ *
+ * @internal
+ */
+export function nonFiniteNumber(v: unknown): number | undefined {
+  let n: unknown = v
+  if (typeof v === 'object' && v !== null) {
+    try {
+      n = Number.prototype.valueOf.call(v) // throws for anything but a Number object
+    } catch {
+      return undefined
+    }
+  }
+  return typeof n === 'number' && !Number.isFinite(n) ? n : undefined
 }
 
 /** Property names belonging to a ValueStorage triple — excluded from validation. */

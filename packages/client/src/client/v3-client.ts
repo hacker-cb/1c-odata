@@ -10,6 +10,7 @@ import { schemaOfSet } from '../schema-lookup.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
 import {
+  assertFiniteNumbers,
   bigintToStringReplacer,
   splitValueStorages,
   transformDatesToWire,
@@ -186,13 +187,21 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   /**
-   * Internal: validate a write payload against the codegen schema. No-op when
-   * `validateOnWrite` is off. Forward-compat: silently skips entity sets that
-   * are not in the loaded `entitySetToType` map (e.g. newer server schema).
+   * Internal: check a write payload before any request of the write — the
+   * `expectVersion` read included. With `validateOnWrite`, against the codegen
+   * schema (forward-compat: an entity set the loaded `entitySetToType` map
+   * does not list — a newer server schema — is not checked); then, always, for
+   * a number that is not finite anywhere in it (`assertFiniteNumbers`, #303).
    *
    * @internal
    */
   validateBeforeWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
+    this.validateAgainstSchema(entitySet, body, method)
+    assertFiniteNumbers(body)
+  }
+
+  /** `validateOnWrite`'s check of a write payload against its set's schema. @internal */
+  private validateAgainstSchema(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
     if (!this.v3Opts.validateOnWrite) return
     const schema = this.schemaForSet(entitySet)
     if (schema === undefined) return // no index / forward-compat unknown set — skip

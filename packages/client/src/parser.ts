@@ -142,10 +142,37 @@ function collectionRows(root: unknown, value: unknown): Record<string, unknown>[
  * of 1С has a field of that name.
  */
 function refuseErrorEnvelope(root: Record<string, unknown>, expected: string): void {
-  if (!Object.hasOwn(root, 'odata.error')) return
+  // A `null` one is no envelope — as the error mapping of a non-2xx reads it.
+  if (!Object.hasOwn(root, 'odata.error') || root['odata.error'] === null) return
   const { code, message } = jsonErrorBody(root['odata.error'])
   const coded = code !== '' ? ` (code ${JSON.stringify(clip(code, 20))})` : ''
-  throw new ParseError(`${expected}, got an odata.error envelope${coded}: ${message}`)
+  // The message is cut: a server's diagnostics can run to megabytes, and an error message is read whole.
+  throw new ParseError(`${expected}, got an odata.error envelope${coded}: ${clip(message, ERROR_MESSAGE_MAX)}`)
+}
+
+/** How much of an envelope's message a `ParseError` carries, in characters (code points). */
+const ERROR_MESSAGE_MAX = 1000
+
+/**
+ * Refuse the 2xx body of a write whose reply is not read — `Post()` /
+ * `Unpost()`, a write function, `delete()`, `writeStream()` — where it carries
+ * an `odata.error` envelope at its root: a `ParseError` as {@link parseV3Single}
+ * throws, never a success (#301). An empty body, or one that is no JSON
+ * object, passes as before: 1С answers these with no body to read.
+ *
+ * @internal
+ */
+export function refuseErrorBody(body: string, expected: string): void {
+  if (body.trim() === '') return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return
+  }
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+    refuseErrorEnvelope(parsed as Record<string, unknown>, expected)
+  }
 }
 
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */

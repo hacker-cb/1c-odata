@@ -46,13 +46,27 @@ describe('an odata.error envelope in a 2xx body (#301)', () => {
   it.each([
     [{ 'odata.error': 'плохо' }, ': плохо'],
     [{ 'odata.error': { code: -1, message: 'bare' } }, ' (code "-1"): bare'],
-    [{ 'odata.error': null }, ': Unknown OData error'],
     [{ 'odata.error': {} }, ': Unknown OData error'],
     [{ 'odata.error': [1] }, ': Unknown OData error'],
   ])('tolerates a drifted envelope — %j', (body, tail) => {
     expect(thrown(() => parseV3Single(JSON.stringify(body), { serverTimezone: TZ })).message).toBe(
       `Expected an entity in the response, got an odata.error envelope${tail}`,
     )
+  })
+
+  it('cuts a long message at 1000 characters', () => {
+    const body = JSON.stringify({ 'odata.error': { code: '-1', message: { value: 'Ж'.repeat(5000) } } })
+    const msg = thrown(() => parseV3Single(body, { serverTimezone: TZ })).message
+    expect(msg).toBe(
+      `Expected an entity in the response, got an odata.error envelope (code "-1"): ${'Ж'.repeat(1000)}…`,
+    )
+  })
+
+  it('a null odata.error is no envelope — as the error mapping of a non-2xx reads it', () => {
+    expect(parseV3Single(JSON.stringify({ 'odata.error': null, Ref_Key: 'a' }), { serverTimezone: TZ })).toEqual({
+      'odata.error': null,
+      Ref_Key: 'a',
+    })
   })
 
   it('an entity without the key reads as before', () => {
@@ -89,6 +103,35 @@ describe('entity handles over a 200 odata.error (#301)', () => {
   })
 })
 
+describe('writes whose reply is not read, over a 200 odata.error (#301)', () => {
+  const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+
+  it('post(), unpost(), delete(), writeStream() and a write function reject', async () => {
+    const reply = () => HttpResponse.json(ENVELOPE, { status: 200 })
+    server.use(http.post(/Document_X/, reply), http.delete(/Catalog_X/, reply), http.patch(/Catalog_X/, reply))
+    await expect(client.document('Document_X', key).post()).rejects.toThrow(
+      'Expected a successful Post(), got an odata.error envelope (code "6"): Обнаружены лишние сегменты в запросе!',
+    )
+    await expect(client.document('Document_X', key).unpost()).rejects.toThrow(/Expected a successful Unpost\(\)/)
+    await expect(client.entity('Catalog_X', key).delete()).rejects.toThrow(/Expected a successful delete/)
+    await expect(
+      client.entity('Catalog_X', key).writeStream('Файл', { contentType: 'text/plain', base64Data: 'eA==' }),
+    ).rejects.toThrow(/Expected a successful writeStream\(\)/)
+    const functions = client.functions as Record<string, Record<string, (a: unknown) => Promise<unknown>>>
+    await expect(functions.Document_X?.Post?.({ ref: key })).rejects.toThrow(ParseError)
+  })
+
+  it('an empty body, a non-JSON one and a JSON one without the envelope pass as before', async () => {
+    let body = ''
+    server.use(http.post(/Document_X/, () => new HttpResponse(body, { status: 200 })))
+    await expect(client.document('Document_X', key).post()).resolves.toBeUndefined()
+    body = 'OK'
+    await expect(client.document('Document_X', key).post()).resolves.toBeUndefined()
+    body = '{"value":[]}'
+    await expect(client.document('Document_X', key).post()).resolves.toBeUndefined()
+  })
+})
+
 const SCHEMA: EntitySchema = {
   properties: {
     Ref_Key: { type: 'Edm.Guid', nullable: false },
@@ -106,6 +149,13 @@ describe('validateEntity — a number that is not finite (#303)', () => {
         { kind: 'nonFinite', field: 'Сумма', value: bad },
         { kind: 'nonFinite', field: 'Курс', value: bad },
       ],
+    })
+  })
+
+  it('a Number object holding one is an issue too — JSON.stringify unwraps it', () => {
+    expect(validateEntity({ Сумма: Object(Number.NaN) }, SCHEMA, { missing: 'ignore' })).toEqual({
+      ok: false,
+      errors: [{ kind: 'nonFinite', field: 'Сумма', value: Number.NaN }],
     })
   })
 
@@ -143,17 +193,21 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
     expect(hit).toBe(false)
   })
 
-  it('without validateOnWrite or an index: an InvalidArgumentError naming the field, nested ones too', async () => {
+  it('without validateOnWrite or an index: an InvalidArgumentError naming the path, nested ones too', async () => {
     const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
     const err = await client
       .entity('Document_X')
-      .create({ Товары: [{ Количество: 1 / 0 }] })
+      .create({ Товары: [{ Количество: 1 }, { Количество: 1 / 0 }] })
       .catch((e: unknown) => e)
     expect(err).toBeInstanceOf(InvalidArgumentError)
     expect((err as InvalidArgumentError).message).toBe(
-      'Cannot write Infinity in field "Количество": JSON has no such number, and it would reach 1С as null',
+      'Cannot write Infinity in field "Товары[1].Количество": JSON has no such number, and it would reach 1С as null',
     )
-    expect((err as InvalidArgumentError).argument).toBe('Количество')
+    expect((err as InvalidArgumentError).argument).toBe('Товары[1].Количество')
+    await expect(client.entity('Document_X', key).patch({ Курсы: [1, Number.NaN] })).rejects.toThrow('field "Курсы[1]"')
+    await expect(client.entity('Document_X', key).patch({ Сумма: Object(Number.POSITIVE_INFINITY) })).rejects.toThrow(
+      InvalidArgumentError,
+    )
     await expect(client.entity('Document_X', key).put({ Курс: -1 / 0 })).rejects.toThrow(InvalidArgumentError)
     expect(hit).toBe(false)
   })
@@ -164,10 +218,45 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
     expect(hit).toBe(false)
   })
 
+  it('expectVersion: refused before the DataVersion read', async () => {
+    let reads = 0
+    server.use(
+      http.get(/Document_X/, () => {
+        reads++
+        return HttpResponse.json({ Ref_Key: key, DataVersion: 'v1' })
+      }),
+    )
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    await expect(
+      client.entity('Document_X', key).patch({ Сумма: Number.NaN }, { expectVersion: 'v1' }),
+    ).rejects.toThrow(InvalidArgumentError)
+    await expect(client.entity('Document_X', key).put({ Сумма: Number.NaN }, { expectVersion: 'v1' })).rejects.toThrow(
+      InvalidArgumentError,
+    )
+    expect(reads).toBe(0)
+    expect(hit).toBe(false)
+  })
+
+  it('a toJSON is not entered — what it returns is checked as it is serialized', async () => {
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    await expect(
+      client.entity('Document_X', key).patch({ Сумма: Number.NaN, toJSON: () => ({ Сумма: 0 }) }),
+    ).resolves.toBeDefined()
+    expect(hit).toBe(true)
+    hit = false
+    await expect(client.entity('Document_X', key).patch({ toJSON: () => ({ Сумма: Number.NaN }) })).rejects.toThrow(
+      'Cannot write NaN in field "Сумма"',
+    )
+    expect(hit).toBe(false)
+  })
+
   it('the replacer: a bare non-finite body, and finite numbers and bigints as before', () => {
     expect(() => JSON.stringify(Number.NaN, bigintToStringReplacer)).toThrow(
       'Cannot write NaN in the write body: JSON has no such number, and it would reach 1С as null',
     )
-    expect(JSON.stringify({ a: 1.5, b: 2n, c: [0] }, bigintToStringReplacer)).toBe('{"a":1.5,"b":"2","c":[0]}')
+    expect(() => JSON.stringify({ a: Object(Number.NaN) }, bigintToStringReplacer)).toThrow(InvalidArgumentError)
+    expect(JSON.stringify({ a: 1.5, b: 2n, c: [0], d: Object(3) }, bigintToStringReplacer)).toBe(
+      '{"a":1.5,"b":"2","c":[0],"d":3}',
+    )
   })
 })

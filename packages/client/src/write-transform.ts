@@ -5,7 +5,7 @@ import { schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import { isDate } from './url-builder.js'
-import type { EntitySchema, MetadataIndex } from './validate.js'
+import { type EntitySchema, type MetadataIndex, nonFiniteNumber } from './validate.js'
 
 /** Transform a single Edm.DateTime field value into wire form. */
 function transformDateTime(v: unknown, tz: string): unknown {
@@ -69,23 +69,58 @@ function isPlainObject(v: object): boolean {
  * NB: `Date` cannot be fixed the same way — `toJSON` runs BEFORE the
  * replacer sees the value, so date conversion lives in the transforms above.
  *
- * A number that is not finite (`NaN`, `±Infinity`) anywhere in the body is an
- * `InvalidArgumentError` naming its field (`argument`), with or without
- * `validateOnWrite`: no JSON number carries one, and `JSON.stringify` would
- * send it as `null` — a cleared value in 1С, where an arithmetic slip was
- * meant (#303).
+ * A number that is not finite (`NaN`, `±Infinity`, a `Number` object holding
+ * one) is an `InvalidArgumentError` naming its key: no JSON number carries
+ * one, and `JSON.stringify` would send it as `null` (#303). The write path
+ * refuses such a body before any request ({@link assertFiniteNumbers}); this
+ * catches what only a `toJSON` returns.
  *
  * @internal
  */
 export function bigintToStringReplacer(key: string, v: unknown): unknown {
-  if (typeof v === 'number' && !Number.isFinite(v)) {
-    const at = key === '' ? 'the write body' : `field ${JSON.stringify(key)}`
-    throw new InvalidArgumentError(
-      `Cannot write ${String(v)} in ${at}: JSON has no such number, and it would reach 1С as null`,
-      { argument: key, received: v },
-    )
-  }
+  const n = nonFiniteNumber(v)
+  if (n !== undefined) throw nonFiniteError(key, n)
   return typeof v === 'bigint' ? String(v) : v
+}
+
+/**
+ * Refuse a write body holding a number that is not finite anywhere — a field,
+ * a tabular part's row, an array — with an `InvalidArgumentError` naming its
+ * path (`Товары[1].Количество`, the `argument` too): `JSON.stringify` would
+ * send it as `null`, a cleared value in 1С where an arithmetic slip was meant
+ * (#303). Run before any request of the write, the `expectVersion` read
+ * among them. Walks what `JSON.stringify` sends — own enumerable fields; an
+ * object with a `toJSON` is not entered, what it returns being checked as it
+ * is serialized (`bigintToStringReplacer`).
+ *
+ * @internal
+ */
+export function assertFiniteNumbers(body: unknown): void {
+  walkFinite(body, '', new Set())
+}
+
+function walkFinite(v: unknown, path: string, entered: Set<object>): void {
+  const n = nonFiniteNumber(v)
+  if (n !== undefined) throw nonFiniteError(path, n)
+  if (typeof v !== 'object' || v === null || serializesItself(v)) return
+  // A cycle is `JSON.stringify`'s to refuse, with its own TypeError.
+  if (entered.has(v)) return
+  entered.add(v)
+  if (Array.isArray(v)) {
+    for (const [i, item] of v.entries()) walkFinite(item, `${path}[${i}]`, entered)
+  } else {
+    for (const k of Object.keys(v))
+      walkFinite((v as Record<string, unknown>)[k], path === '' ? k : `${path}.${k}`, entered)
+  }
+  entered.delete(v)
+}
+
+function nonFiniteError(at: string, n: number): InvalidArgumentError {
+  const where = at === '' ? 'the write body' : `field ${JSON.stringify(at)}`
+  return new InvalidArgumentError(
+    `Cannot write ${String(n)} in ${where}: JSON has no such number, and it would reach 1С as null`,
+    { argument: at, received: n },
+  )
 }
 
 /** Type guard for the grouped ValueStorage read form `{ contentType, base64Data }`. */

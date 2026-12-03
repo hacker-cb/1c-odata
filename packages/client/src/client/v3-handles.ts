@@ -2,7 +2,7 @@
 
 import { assertExpectedVersion } from '../concurrency.js'
 import { buildFunctionUrl } from '../functions.js'
-import { parseOptsFor, parseV3Single } from '../parser.js'
+import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { readFormat } from '../read-format.js'
 import { typeNameOfSet } from '../schema-lookup.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
@@ -144,7 +144,8 @@ export class V3EntityHandle<T> {
       await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
     }
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
   /** PATCH `DeletionMark: true`. NOT cascading (one-record flag flip). */
@@ -195,7 +196,8 @@ export class V3DocumentHandle {
       args,
       this.client.serverTimezone,
     )
-    await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    refuseErrorBody(raw.body, 'Expected a successful Post()')
   }
 
   /** Unpost (otmenit' provedenie) the document. URL: `<set>(<key>)/Unpost()`. */
@@ -208,7 +210,8 @@ export class V3DocumentHandle {
       {},
       this.client.serverTimezone,
     )
-    await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    refuseErrorBody(raw.body, 'Expected a successful Unpost()')
   }
 }
 

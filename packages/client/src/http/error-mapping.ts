@@ -193,7 +193,6 @@ function longestPathSegment(url: string): number {
   return longest
 }
 
-/** `String(v)` — `''` for an absent or `null` value, or where converting throws. */
 /**
  * The code and message of a JSON `odata.error` value, tolerating shape drift:
  * a code of another JSON type is its text, a bare-string `odata.error` is the
@@ -209,6 +208,7 @@ export function jsonErrorBody(err: unknown): ODataErrorBody {
   return { code: safeText(code), message: extractODataMessage(typeof err === 'string' ? err : message) }
 }
 
+/** `String(v)` — `''` for an absent or `null` value, or where converting throws. */
 function safeText(v: unknown): string {
   if (v === undefined || v === null) return ''
   try {

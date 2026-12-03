@@ -1,7 +1,7 @@
 // packages/client/src/client/v3-functions-proxy.ts
 
 import { buildFunctionUrl } from '../functions.js'
-import { parseOptsFor, parseV3Collection } from '../parser.js'
+import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
 import type { ODataV3Client } from './v3-client.js'
 
 /**
@@ -51,7 +51,8 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 )
                 // Heuristic: ref present → POST (write FI); absent → GET (read FI).
                 if (ref !== undefined) {
-                  await client.transportPost(url, undefined, {}, entitySet)
+                  const raw = await client.transportPost(url, undefined, {}, entitySet)
+                  refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
                   return undefined
                 }
                 const raw = await client.transportGet(url, {})

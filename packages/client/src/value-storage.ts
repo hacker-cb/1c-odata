@@ -1,5 +1,6 @@
 import type { TransportClient } from './client/contract.js'
 import type { RequestOptions } from './client/options.js'
+import { refuseErrorBody } from './parser.js'
 import { buildV3KeyUrl, type EntityKey, encodeName, encodeSegment, formatKey } from './url-builder.js'
 
 export interface ReadStreamResult {
@@ -81,5 +82,6 @@ export async function writeStream(
     [`${prop}_Type`]: input.contentType,
     [`${prop}_Base64Data`]: input.base64Data,
   }
-  await client.transportPatch(url, body, opts, entitySet)
+  const raw = await client.transportPatch(url, body, opts, entitySet)
+  refuseErrorBody(raw.body, 'Expected a successful writeStream()')
 }
