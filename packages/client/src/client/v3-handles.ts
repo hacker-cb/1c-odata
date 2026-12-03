@@ -4,7 +4,7 @@ import { assertExpectedVersion } from '../concurrency.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { readFormat } from '../read-format.js'
-import { typeNameOfSet } from '../schema-lookup.js'
+import { typeNameOfPath } from '../schema-lookup.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
@@ -222,5 +222,5 @@ export class V3DocumentHandle {
  */
 function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
   const index = client.metadataIndex
-  return readFormat(index, typeNameOfSet(index, entitySet))
+  return readFormat(index, typeNameOfPath(index, entitySet))
 }

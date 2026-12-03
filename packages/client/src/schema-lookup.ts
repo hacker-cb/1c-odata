@@ -45,24 +45,69 @@ export function schemaOfSet(index: MetadataIndex | undefined, entitySet: string)
  * The type of the rows a read path returns — an entity set (`Catalog_X`, as
  * {@link typeNameOfSet}), or a read function bound to one, a register's
  * virtual table: `<Set>/<Function>`, `<Set>/<Function>()` or
- * `<Set>/<Function>(<arguments>)`, the arguments' own `/` and `(` among them —
- * by `MetadataIndex.functions` (#300). `undefined` without an index, for a
- * path of another shape, a function the index does not record (an index built
- * before it recorded them among them), or a row type it holds no schema for:
- * the caller reads schema-less, as it did. Own keys only, as everywhere here.
+ * `<Set>/<Function>(<arguments>)` — the call ending the path, its quoted
+ * literals holding anything — by {@link typeNameOfFunction} (#300).
+ * `undefined` for a path of any other shape (a segment after the call among
+ * them), and wherever `typeNameOfFunction` answers it; a non-string path names
+ * nothing either. The caller then reads schema-less, as it did.
  */
 export function typeNameOfPath(index: MetadataIndex | undefined, path: string): string | undefined {
+  if (typeof path !== 'string') return undefined
   const slash = path.indexOf('/')
   if (slash < 0) return typeNameOfSet(index, path)
+  const fn = functionOfPath(path.slice(slash + 1))
+  return fn !== undefined ? typeNameOfFunction(index, path.slice(0, slash), fn) : undefined
+}
+
+/**
+ * The type of the rows the read function `fn` bound to `entitySet` returns —
+ * `MetadataIndex.functions` — where the index holds a schema for it.
+ * `undefined` without an index, for a function it does not record (an index
+ * built before it recorded them among them), or a row type it holds no schema
+ * for. Own keys only, as everywhere here.
+ */
+export function typeNameOfFunction(
+  index: MetadataIndex | undefined,
+  entitySet: string,
+  fn: string,
+): string | undefined {
   const functions = index?.functions
-  if (functions === undefined) return undefined
-  const set = path.slice(0, slash)
-  const fn = /^([^/(]+)(?:\(.*\))?$/s.exec(path.slice(slash + 1))?.[1]
-  if (fn === undefined || !Object.hasOwn(functions, set)) return undefined
-  const fns = functions[set] as Record<string, { type: string }>
-  if (!Object.hasOwn(fns, fn)) return undefined
-  const typeName = fns[fn]?.type
-  return schemaOfType(index, typeName) !== undefined ? typeName : undefined
+  if (functions === undefined || !Object.hasOwn(functions, entitySet)) return undefined
+  const fns: unknown = functions[entitySet]
+  if (typeof fns !== 'object' || fns === null || !Object.hasOwn(fns, fn)) return undefined
+  const typeName = (fns as Record<string, { type?: unknown } | undefined>)[fn]?.type
+  return typeof typeName === 'string' && schemaOfType(index, typeName) !== undefined ? typeName : undefined
+}
+
+/**
+ * The function a path segment calls — `F`, `F()` or `F(<arguments>)` with the
+ * call ending the segment — else `undefined`. A `'…'` literal in the
+ * arguments may hold `(`, `)` or `/` (`''` is a quote inside one).
+ */
+function functionOfPath(rest: string): string | undefined {
+  const open = rest.indexOf('(')
+  const name = open < 0 ? rest : rest.slice(0, open)
+  if (name === '' || name.includes('/')) return undefined
+  if (open < 0) return name
+  let depth = 0
+  let quoted = false
+  for (let i = open; i < rest.length; i++) {
+    const c = rest[i]
+    if (quoted) {
+      if (c === "'") {
+        if (rest[i + 1] === "'") i++
+        else quoted = false
+      }
+    } else if (c === "'") {
+      quoted = true
+    } else if (c === '(') {
+      depth++
+    } else if (c === ')') {
+      depth--
+      if (depth === 0) return i === rest.length - 1 ? name : undefined
+    }
+  }
+  return undefined
 }
 
 /**

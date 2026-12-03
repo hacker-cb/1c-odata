@@ -7,8 +7,8 @@ import { buildFunctionUrl } from './functions.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from './parser.js'
 import { assertNonNegativeInt } from './query/builder.js'
 import { readFormat, wireSelect } from './read-format.js'
-import { typeNameOfPath } from './schema-lookup.js'
-import { formatOrderBy, isDate, qp } from './url-builder.js'
+import { typeNameOfFunction } from './schema-lookup.js'
+import { formatOrderBy, isDate, NOMETADATA_JSON, qp } from './url-builder.js'
 
 /**
  * Args for `balance()` — single point in time. Both AccumulationRegister and
@@ -514,9 +514,11 @@ export class RegisterHelper<T> {
     // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
     const path = `${this.entitySet}/${funcName}`
     const index = this.client.metadataIndex
-    const typeName = typeNameOfPath(index, path)
+    const typeName = typeNameOfFunction(index, this.entitySet, funcName)
     const params = readFiQueryParams(opts, (fields) => wireSelect(index, typeName, fields) ?? fields)
     const format = readFormat(index, typeName, { select: params.select })
+    // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
+    if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
     const rows = async (call: RequestOptions): Promise<R[]> =>
       parseV3Collection<R>(
         (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,

@@ -176,7 +176,7 @@ if (row) {
 }
 ```
 
-In the filter DSL a string compared with a GUID field is written `guid'…'` — 1С matches no rows for a reference compared with a plain `'…'`. The field type comes from the `MetadataIndex` (`Edm.Guid`, tabular rows in `any()` / `all()` included); without one — or for a field it does not list: a navigation path (`'Ответственный/…'`), a virtual table under an index built before it recorded their row types (`MetadataIndex.functions`) — a 1С reference named `*_Key` counts. A virtual table (`Register_X/SliceLast()`, `client.register(set)`) is typed by its row type where the index records it. Such a string must be a GUID (`InvalidArgumentError` otherwise). For any other GUID field, wrap the value in `guid()`:
+In the filter DSL a string compared with a GUID field is written `guid'…'` — 1С matches no rows for a reference compared with a plain `'…'`. The field type comes from the `MetadataIndex` (`Edm.Guid`, tabular rows in `any()` / `all()` included); without one — or for a field it does not list: a navigation path (`'Ответственный/…'`), a virtual table under an index built before it recorded their row types (`MetadataIndex.functions`) — a 1С reference named `*_Key` counts. A virtual table queried as `query('Register_X/SliceLast()')` is typed by its row type where the index records it (`client.register(set)` takes its `filter` as a raw OData string). Such a string must be a GUID (`InvalidArgumentError` otherwise). For any other GUID field, wrap the value in `guid()`:
 
 ```ts
 import { guid } from '@1c-odata/client/filter'

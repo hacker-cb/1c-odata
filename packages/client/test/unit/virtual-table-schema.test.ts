@@ -24,6 +24,7 @@ const index: MetadataIndex = {
       properties: {
         Period: { type: 'Edm.DateTime', nullable: false },
         Валюта_Key: { type: 'Edm.Guid', nullable: false },
+        Источник: { type: 'Edm.Guid', nullable: true },
         Кратность: { type: 'Edm.Int64', nullable: true },
       },
       navigation: { Валюта: { type: 'Catalog_Валюты' } },
@@ -77,6 +78,7 @@ describe('typeNameOfPath', () => {
       'InformationRegister_Курсы',
     ],
     ['AccumulationRegister_Товары/Balance()', 'AccumulationRegister_Товары_Balance'],
+    ["AccumulationRegister_Товары/Balance(Condition='a'')/b(')", 'AccumulationRegister_Товары_Balance'],
   ])('%s → %s', (path, type) => {
     expect(typeNameOfPath(index, path)).toBe(type)
   })
@@ -89,6 +91,11 @@ describe('typeNameOfPath', () => {
     'constructor/SliceLast()',
     'Catalog_Валюты/SliceLast()',
     "Catalog_Валюты(guid'x')",
+    // A segment after the call — a navigation of a row, say — is no virtual table's rows.
+    "InformationRegister_Курсы/SliceLast(Period=datetime'2025-01-01T00:00:00')/Валюта(guid'x')",
+    'InformationRegister_Курсы/SliceLast()x',
+    'InformationRegister_Курсы/SliceLast(',
+    'InformationRegister_Курсы/',
   ])('%s → undefined', (path) => {
     expect(typeNameOfPath(index, path)).toBeUndefined()
   })
@@ -101,6 +108,16 @@ describe('typeNameOfPath', () => {
     expect(schemaOfPath(index, 'AccumulationRegister_Товары/Balance()')).toBe(
       index.schemas.AccumulationRegister_Товары_Balance,
     )
+  })
+
+  it('a non-string path, and a functions entry of another shape, name nothing — never a TypeError', () => {
+    expect(typeNameOfPath(index, 123 as unknown as string)).toBeUndefined()
+    const odd = {
+      ...index,
+      functions: { InformationRegister_Курсы: null, AccumulationRegister_Товары: { Balance: 5 } },
+    }
+    expect(typeNameOfPath(odd as unknown as MetadataIndex, 'InformationRegister_Курсы/SliceLast()')).toBeUndefined()
+    expect(typeNameOfPath(odd as unknown as MetadataIndex, 'AccumulationRegister_Товары/Balance()')).toBeUndefined()
   })
 
   it('parseOptsFor types a virtual table by it', () => {
@@ -153,16 +170,17 @@ describe('query over a virtual table (#300)', () => {
       }),
     )
     const r = await client()
-      .query<{ Period: Date; Валюта_Key: string; Кратность: number; Валюта?: unknown }>(
+      .query<{ Period: Date; Источник: string; Кратность: number; Валюта?: unknown }>(
         'InformationRegister_Курсы/SliceLast()',
       )
-      .filter((f) => f.Валюта_Key.eq(guid))
+      .filter((f) => f.Источник.eq(guid))
       .expand('Валюта')
       .get()
     expect(r.value[0]?.Кратность).toBe(1)
     expect(r.value[0]?.Period).toBeInstanceOf(Date)
     expect((r.value[0]?.Валюта as Record<string, unknown> | undefined)?.Code).toBe(840)
-    expect(url).toContain(`Валюта_Key eq guid'${guid}'`)
+    // `Источник` is no `*_Key`: only the row type makes it a GUID for the filter.
+    expect(url).toContain(`Источник eq guid'${guid}'`)
   })
 
   it('a row type with a storage: the select names its halves, the reply is read in minimalmetadata and grouped', async () => {
@@ -236,6 +254,25 @@ describe('client.register(...) and client.functions over a virtual table (#300)'
     expect(page.count).toBe(1)
     expect(accept).toBe(MINIMALMETADATA_JSON)
     for (const u of urls) expect(u).toContain('$select=Файл_Base64Data,Файл_Type')
+    expect(urls.find((u) => !u.includes('/$count'))).toContain(`$format=${MINIMALMETADATA_JSON}`)
+    expect(urls.find((u) => u.includes('/$count'))).not.toContain('$format')
+  })
+
+  it('client.functions over a row type with a storage asks minimalmetadata in the URL and in Accept', async () => {
+    let url = ''
+    let accept = ''
+    server.use(
+      http.get(/SliceLast/, ({ request }) => {
+        url = decodeURIComponent(request.url)
+        accept = request.headers.get('accept') ?? ''
+        return HttpResponse.json({ value: [{ Файл_Base64Data: 'eA==', Файл_Type: 'text/plain' }] })
+      }),
+    )
+    const functions = client().functions as Record<string, Record<string, () => Promise<Record<string, unknown>[]>>>
+    const rows = await functions.InformationRegister_Файлы?.SliceLast?.()
+    expect(rows?.[0]?.Файл).toEqual({ contentType: 'text/plain', base64Data: 'eA==' })
+    expect(url).toContain(`$format=${MINIMALMETADATA_JSON}`)
+    expect(accept).toBe(MINIMALMETADATA_JSON)
   })
 
   it('client.functions.<Set>.<Function>() reads rows with the row type', async () => {

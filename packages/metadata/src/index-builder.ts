@@ -102,8 +102,9 @@ function buildEntitySetToType(model: EdmxModel, schemas: Record<string, EntitySc
  * bound to a set `entitySetToType` lists (`entitySetPath`, read off its
  * `bindingParameter` in 1С, whose set and type names coincide) whose
  * `ReturnType` is `Collection(<ns>.<T>)` with `T` a type `schemas` holds
- * (#300). A write function (`Post`, `Unpost` — no `ReturnType`) and one
- * returning a primitive are not rows of a type and are left out. 1С declares
+ * (#300). A write function (`Post`, `Unpost` — no `ReturnType`, a POST), one
+ * returning a primitive and a POST one are not rows a read gets, and are left
+ * out. 1С declares
  * each `SliceLast` / `SliceFirst` returning its set's own type and the others
  * `<type>_Balance`, `_Turnover`, … — read from the EDMX, never derived from
  * the name. A function named twice for a set keeps its last declaration.
@@ -117,7 +118,8 @@ function buildFunctions(
   const out: Record<string, Record<string, FunctionSchema>> = {}
   for (const fi of model.entityContainer.functionImports) {
     const set = fi.entitySetPath
-    if (set === undefined || !Object.hasOwn(entitySetToType, set)) continue
+    // A read is a GET: a POST function returning a collection is no table a read reaches.
+    if (fi.httpMethod !== 'GET' || set === undefined || !Object.hasOwn(entitySetToType, set)) continue
     const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
     if (rows === undefined || !rows.startsWith(prefix)) continue
     const type = rows.slice(prefix.length)

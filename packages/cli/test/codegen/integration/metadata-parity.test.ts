@@ -60,7 +60,7 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
         let declared = 0
         for (const fi of model.entityContainer.functionImports) {
           const rows = /^Collection\((.+)\)$/.exec(fi.returnType ?? '')?.[1]
-          if (fi.entitySetPath === undefined || rows === undefined) continue
+          if (fi.httpMethod !== 'GET' || fi.entitySetPath === undefined || rows === undefined) continue
           declared++
           expect(built.functions?.[fi.entitySetPath]?.[fi.name]).toEqual({ type: rows.slice(prefix.length) })
           if (fi.name === 'SliceLast' || fi.name === 'SliceFirst') {

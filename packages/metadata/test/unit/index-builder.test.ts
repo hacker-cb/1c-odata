@@ -231,8 +231,8 @@ describe('buildMetadataIndex — a ComplexType records its storages too (#290)',
 
 // Virtual tables (#300), shaped as 1С declares them — a periodic register's SliceLast / SliceFirst returning its
 // own type, an accumulation register's Balance returning `<type>_Balance` (a ComplexType) — beside what is no
-// virtual table: a write function without ReturnType, one returning a primitive, an unbound one, one returning
-// a type the EDMX lacks, and one bound to a type no set has.
+// virtual table: a write function without ReturnType, a POST one returning a collection, one returning a
+// primitive, an unbound one, one returning a type the EDMX lacks, and one bound to a type no set has.
 const VIRTUAL_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 <edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
   <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
@@ -271,6 +271,9 @@ const VIRTUAL_EDMX = `<?xml version="1.0" encoding="utf-8"?>
           <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
         </FunctionImport>
         <FunctionImport Name="Post" IsBindable="true" IsSideEffecting="true">
+          <Parameter Name="bindingParameter" Type="StandardODATA.Document_X"/>
+        </FunctionImport>
+        <FunctionImport Name="Write" IsBindable="true" IsSideEffecting="true" ReturnType="Collection(StandardODATA.Document_X)">
           <Parameter Name="bindingParameter" Type="StandardODATA.Document_X"/>
         </FunctionImport>
         <FunctionImport Name="Count" IsBindable="true" IsSideEffecting="false" ReturnType="Edm.Int32">
