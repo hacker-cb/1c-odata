@@ -266,9 +266,9 @@ describe('runFetch', () => {
 
   it('preserves typed-error identity when prepending the target name (STABILITY.md contract)', async () => {
     // Real 1С error shape: status 4xx/5xx + JSON `odata.error` body — that's
-    // what triggers `mapResponseToError` to produce a typed `HTTPError` rather
-    // than a `ParseError` fallback. Use 400 here so the `code: '0'` doesn't
-    // collide with the 500+code='-1' BusinessError dispatch.
+    // what makes `mapResponseToError` read the envelope's code and message
+    // rather than fall back to a no-envelope HTTPError. Use 400 here so the
+    // `code: '0'` doesn't collide with the 500+code='-1' BusinessError dispatch.
     server.use(
       http.get('http://example.test/odata/$metadata', () =>
         HttpResponse.json(

@@ -258,6 +258,24 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s.calls()).toBe(2)
   })
 
+  it.each([
+    ['application/json', '{"message":"Service Unavailable"}'],
+    ['application/problem+json', '{"title":"Service Unavailable","status":503}'],
+  ])('retries a 503 with %s and no odata.error by default (#307)', async (ct, body) => {
+    const s = stub(() => new HttpResponse(body, { status: 503, headers: { 'content-type': ct } }), ok)
+    await expect(fetchMetadataXml(base)).resolves.toBe(EDMX)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('a balancer’s JSON 503 that persists ends as an HTTPError with the status (#307)', async () => {
+    const s = stub(() => HttpResponse.json({ message: 'Service Unavailable' }, { status: 503 }))
+    const err = await fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: 1 } }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(HTTPError)
+    expect((err as HTTPError).status).toBe(503)
+    expect((err as HTTPError).errorFormat).toBe('none')
+    expect(s.calls()).toBe(2)
+  })
+
   it('retries a network failure by default', async () => {
     const s = stub(() => HttpResponse.error(), ok)
     await expect(fetchMetadataXml(base)).resolves.toBe(EDMX)

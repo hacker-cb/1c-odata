@@ -96,8 +96,7 @@ export interface ResponseEvent {
  * - `onError` with a `NetworkError` — what is left of the timeout, and abort.
  *   Past the deadline, that `NetworkError` — retried as one where a retry
  *   policy allows, the outrun hook still running. The abort: its reason.
- * - `onError` with an `HTTPError` (or a subclass), or a `ParseError` from
- *   mapping an error response — abort only: the exchange is over and the
+ * - `onError` with an `HTTPError` (or a subclass) — abort only: the exchange is over and the
  *   timeout stopped with the body read. The abort: its reason. An abort that
  *   came before the hook started (during a buffered `afterResponse`, which
  *   does not hear it) leaves the error standing: the hook is called but not
