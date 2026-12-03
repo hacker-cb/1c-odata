@@ -2,6 +2,7 @@ import {
   type Connection,
   clientOptionsFromConnection,
   connectionAuth,
+  type DataShape,
   InvalidArgumentError,
   type MetadataIndex,
   ODataV3Client,
@@ -57,6 +58,24 @@ export interface ReadPool {
   refresh(name: string): void
 }
 
+/**
+ * The data shape every connection of the server reads with, under its own
+ * stored `shape`: `Edm.Int64` as the wire's decimal string. The client's
+ * default (`'number'`) rounds a value past 2^53 — two keys
+ * `9007199254740992` and `…993` would read as one — and `bigint` has no JSON
+ * form, while a tool's answer is JSON: a string is the one exact form an
+ * agent receives (#316).
+ */
+const MCP_DEFAULT_SHAPE: Readonly<DataShape> = Object.freeze({ int64Mode: 'string' })
+
+/**
+ * Every key of {@link DataShape}, read by name in {@link connectionOf}: a key
+ * the client adds to `DataShape` fails to compile here until it is listed.
+ */
+const SHAPE_KEYS = Object.keys({ int64Mode: true, dateMode: true } satisfies Record<keyof DataShape, true>) as Array<
+  keyof DataShape
+>
+
 export interface ConnectionPoolOptions {
   /** `$metadata` download timeout (ms). 1С EDMX is 10+ MB on real bases. */
   fetchTimeout?: number
@@ -67,13 +86,26 @@ export interface ConnectionPoolOptions {
  * place deciding what of a descriptor reaches the client, so the cache key
  * below follows it. `label` is cosmetic and `addedBy` only decides which
  * password is read: neither is in it.
+ *
+ * Its `shape` is {@link MCP_DEFAULT_SHAPE} under the stored one, key by key:
+ * a stored `int64Mode` wins, a stored shape without one still reads
+ * `Edm.Int64` as `'string'`.
  */
 function connectionOf(stored: StoredConnection, password: string): Connection {
+  // `shape` is JSON from config.json: a hand-written `null` (or any non-object) is no shape, and a key
+  // set to `null` is no key — it would override the default here, then read as the client's 'number'.
+  // Each key is read by name, so a source's shape built with getters or on a prototype counts too.
+  const own: DataShape = typeof stored.shape === 'object' && stored.shape !== null ? stored.shape : {}
+  const shape: DataShape = { ...MCP_DEFAULT_SHAPE }
+  for (const key of SHAPE_KEYS) {
+    const value = own[key]
+    if (value !== null && value !== undefined) Object.assign(shape, { [key]: value })
+  }
   return {
     baseUrl: stored.baseUrl,
     auth: { username: stored.login, password },
     serverTimezone: stored.serverTimezone,
-    ...(stored.shape !== undefined ? { shape: stored.shape } : {}),
+    shape,
   }
 }
 
@@ -83,12 +115,8 @@ function connectionOf(stored: StoredConnection, password: string): Connection {
  * reordered but equal shape reads as unchanged.
  */
 function descriptorKey(stored: StoredConnection): string {
-  const { baseUrl, auth, serverTimezone, shape } = connectionOf(stored, '')
-  // `shape` is JSON from config.json: a hand-written `null` is no shape, as the client takes it.
-  const sortedShape =
-    shape === undefined || shape === null
-      ? null
-      : Object.fromEntries(Object.entries(shape).sort(([a], [b]) => a.localeCompare(b)))
+  const { baseUrl, auth, serverTimezone, shape = {} } = connectionOf(stored, '')
+  const sortedShape = Object.fromEntries(Object.entries(shape).sort(([a], [b]) => a.localeCompare(b)))
   return JSON.stringify([baseUrl, auth.username, serverTimezone, sortedShape])
 }
 
