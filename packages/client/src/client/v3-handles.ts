@@ -1,6 +1,6 @@
 // packages/client/src/client/v3-handles.ts
 
-import { assertExpectedVersion } from '../concurrency.js'
+import { guardWrite } from '../concurrency.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { readFormat } from '../read-format.js'
@@ -58,7 +58,8 @@ export class V3EntitySetHandle<T> {
  *
  * Pass `{ expectVersion: v }` in `MutationOptions` to enable per-mutation
  * optimistic-concurrency: the library issues a GET, compares `DataVersion`,
- * and throws `ConcurrencyError` before the mutation if they differ.
+ * and throws `ConcurrencyError` before the mutation if they differ. A mutation
+ * so guarded is sent once — never retried (`MutationOptions.expectVersion`).
  */
 export class V3EntityHandle<T> {
   private extraHeaders: Record<string, string> = {}
@@ -115,12 +116,11 @@ export class V3EntityHandle<T> {
   async patch(body: Partial<T>, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const expected = opts.expectVersion
+    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPatch(url, payload, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -128,23 +128,21 @@ export class V3EntityHandle<T> {
   async put(body: T, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const expected = opts.expectVersion
+    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPut(url, payload, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
   /** Physical DELETE. Returns void on 204. */
   async delete(opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
+    const expected = opts.expectVersion
+    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    const raw = await this.client.transportDelete(url, opts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, this.extraHeaders)
     refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
@@ -167,10 +165,9 @@ export class V3EntityHandle<T> {
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
-    if (opts.expectVersion !== undefined) {
-      await assertExpectedVersion(this.client, this.entitySet, key, opts.expectVersion, opts)
-    }
-    return writeStream(this.client, this.entitySet, key, prop, input, opts)
+    const expected = opts.expectVersion
+    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts)
   }
 }
 

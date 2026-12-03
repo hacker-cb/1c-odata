@@ -1,4 +1,11 @@
-import { BasicAuth, ConcurrencyError, ODataV3Client } from '@1c-odata/client'
+import {
+  BasicAuth,
+  ConcurrencyError,
+  DEFAULT_RETRY_POLICY,
+  HTTPError,
+  ODataV3Client,
+  type RetryPolicy,
+} from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -155,5 +162,176 @@ describe('V3EntityHandle expectVersion option', () => {
         ),
     ).rejects.toBeInstanceOf(ConcurrencyError)
     expect(patchHit).toBe(false)
+  })
+})
+
+// #319: a write guarded by `expectVersion` makes ONE attempt — a retry would re-send it after a pause in which
+// another client may have changed the record, unchecked. The version read before it retries like any GET.
+describe('expectVersion — the guarded write is never retried', () => {
+  const key = '00000000-0000-0000-0000-00000000000a'
+  const entityUrl = /Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)$/
+  const versionReply = () =>
+    HttpResponse.json({
+      'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
+      Ref_Key: key,
+      DataVersion: 'v1',
+    })
+  const unavailable = () => new HttpResponse('Service Unavailable', { status: 503 })
+  /** The default policy with no pause, so a retry that does happen costs the test nothing. */
+  const noPause: RetryPolicy = { ...DEFAULT_RETRY_POLICY, initialDelayMs: 0, maxDelayMs: 0 }
+
+  /** Requests seen, by method. */
+  const counted = () => ({ GET: 0, PATCH: 0, PUT: 0, DELETE: 0 })
+
+  it('PATCH answered 503 under DEFAULT_RETRY_POLICY: one PATCH, the HTTPError 503 reaches the caller', async () => {
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        return versionReply()
+      }),
+      http.patch(entityUrl, () => {
+        hits.PATCH++
+        return unavailable()
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: DEFAULT_RETRY_POLICY })
+    const err = await c
+      .entity('Catalog_X', key)
+      .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect(err).toBeInstanceOf(HTTPError)
+    expect(err).not.toBeInstanceOf(ConcurrencyError)
+    expect((err as HTTPError).status).toBe(503)
+    expect(hits).toMatchObject({ GET: 1, PATCH: 1 })
+  })
+
+  it('without expectVersion the same PATCH is retried as before', async () => {
+    const hits = counted()
+    server.use(
+      http.patch(entityUrl, () => {
+        hits.PATCH++
+        return hits.PATCH === 1
+          ? unavailable()
+          : HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    await c.entity('Catalog_X', key).patch({ Code: 'NEW' })
+    expect(hits.PATCH).toBe(2)
+  })
+
+  it('a retry policy passed with the call does not bring the retry back: one PUT', async () => {
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        return versionReply()
+      }),
+      http.put(entityUrl, () => {
+        hits.PUT++
+        return unavailable()
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await expect(
+      c.entity('Catalog_X', key).put({ Code: 'NEW' }, { expectVersion: 'v1', retry: noPause }),
+    ).rejects.toMatchObject({ status: 503 })
+    expect(hits).toMatchObject({ GET: 1, PUT: 1 })
+  })
+
+  it('DELETE and writeStream make one attempt too', async () => {
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        return versionReply()
+      }),
+      http.delete(entityUrl, () => {
+        hits.DELETE++
+        return unavailable()
+      }),
+      http.patch(entityUrl, () => {
+        hits.PATCH++
+        return unavailable()
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    const handle = c.entity('Catalog_X', key)
+    await expect(handle.delete({ expectVersion: 'v1' })).rejects.toMatchObject({ status: 503 })
+    await expect(
+      handle.writeStream(
+        'ФайлХранилище',
+        { contentType: 'image/png', base64Data: 'aGVsbG8=' },
+        { expectVersion: 'v1' },
+      ),
+    ).rejects.toMatchObject({ status: 503 })
+    await expect(handle.markForDeletion({ expectVersion: 'v1' })).rejects.toMatchObject({ status: 503 })
+    expect(hits).toMatchObject({ GET: 3, DELETE: 1, PATCH: 2 })
+  })
+
+  it("the write keeps the call's signal, an accessor on the options' prototype included", async () => {
+    const controller = new AbortController()
+    class Opts {
+      expectVersion = 'v1'
+      get signal() {
+        return controller.signal
+      }
+    }
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        return versionReply()
+      }),
+      // Aborted once the write is under way: a write that lost the signal would wait the pause out and succeed.
+      http.patch(entityUrl, async () => {
+        hits.PATCH++
+        controller.abort()
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return HttpResponse.json({ Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await expect(c.entity('Catalog_X', key).patch({ Code: 'NEW' }, new Opts())).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(hits).toMatchObject({ GET: 1, PATCH: 1 })
+  })
+
+  it('a write without expectVersion reads its headers in the tick it was called, as before', async () => {
+    const seen: (string | null)[] = []
+    server.use(
+      http.patch(entityUrl, ({ request }) => {
+        seen.push(request.headers.get('x-mode'))
+        return HttpResponse.json({ Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const handle = c.entity('Catalog_X', key).withHeader('X-Mode', 'first')
+    const first = handle.patch({ Code: 'A' })
+    handle.withHeader('X-Mode', 'second')
+    await first
+    expect(seen).toEqual(['first'])
+  })
+
+  it('the version read retries like any GET, then the write goes once', async () => {
+    const hits = counted()
+    server.use(
+      http.get(entityUrl, () => {
+        hits.GET++
+        return hits.GET === 1 ? unavailable() : versionReply()
+      }),
+      http.patch(entityUrl, () => {
+        hits.PATCH++
+        return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    await c.entity('Catalog_X', key).patch({ Code: 'NEW' }, { expectVersion: 'v1' })
+    expect(hits).toMatchObject({ GET: 2, PATCH: 1 })
   })
 })
