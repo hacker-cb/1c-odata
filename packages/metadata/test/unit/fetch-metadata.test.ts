@@ -151,6 +151,45 @@ describe('fetchMetadataXml', () => {
   })
 })
 
+describe('fetchMetadataXml — EDMX root check', () => {
+  it('rejects a run of comments with no EDMX root at once, without backtracking (ReDoS)', async () => {
+    // A lazy comment body that may cross `-->` splits N comments 2^(N-1) ways:
+    // 26 took ~250 ms, 40 would block the event loop for hours.
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.text(`${'<!--a-->'.repeat(1000)}<x/>`, {
+          status: 200,
+          headers: { 'Content-Type': 'application/xml' },
+        }),
+      ),
+    )
+    const started = performance.now()
+    await expect(
+      fetchMetadataXml({
+        baseUrl: 'http://example.test/odata',
+        auth: BasicAuth({ username: 'u', password: 'p' }),
+        timeout: 30_000,
+      }),
+    ).rejects.toThrow(MetadataError)
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  it('still accepts EDMX after several comments and whitespace', async () => {
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.text('<!-- a --> <!-- b -->\n<!---->\n<edmx:Edmx Version="1.0"/>', { status: 200 }),
+      ),
+    )
+    await expect(
+      fetchMetadataXml({
+        baseUrl: 'http://example.test/odata',
+        auth: BasicAuth({ username: 'u', password: 'p' }),
+        timeout: 30_000,
+      }),
+    ).resolves.toContain('<edmx:Edmx')
+  })
+})
+
 describe('fetchMetadataIndex', () => {
   const conn = {
     baseUrl: 'http://example.test/odata',

@@ -82,8 +82,13 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
 /**
  * `<edmx:Edmx>` as the document root: optional XML declaration, optional leading
  * comments, then the root open tag (followed by whitespace, `/`, or `>`).
+ *
+ * A comment's body never crosses `-->` (nor the declaration's `?>`): with a
+ * lazy `[\s\S]*?` there, a run of comments could be split into groups in
+ * exponentially many ways, and a non-EDMX body of a few dozen comments would
+ * block the event loop on a failed match.
  */
-const EDMX_ROOT_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<edmx:Edmx[\s/>]/
+const EDMX_ROOT_RE = /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<edmx:Edmx[\s/>]/
 
 /**
  * Guard against a non-EDMX 2xx response — the most common dynamic-path failure
