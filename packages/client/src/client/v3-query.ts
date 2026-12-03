@@ -37,7 +37,14 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const { select, format } = queryWire(this.client, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Collection<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    // The `$expand` goes with the rows: where a row leaves a composite reference's `_Type` out, the type its
+    // expanded entity has is the one the `$expand` names (#302).
+    const expand = this.state.expand
+    const parse = parseOptsFor(this.client, this.entitySet)
+    return parseV3Collection<T>(
+      raw.body,
+      expand !== undefined && expand.length > 0 ? { ...parse, expand, expandAt: '' } : parse,
+    )
   }
 
   /** Escape hatch — return native `Response` without parsing. */

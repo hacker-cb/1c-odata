@@ -1,0 +1,5 @@
+---
+'@1c-odata/client': minor
+---
+
+A path through a reference of composite type is followed to its type's schema (#302). 1С declares such a reference as two `Edm.String` properties, `<P>` and `<P>_Type`, with no navigation, and expands it through its type — `query(…).expand('Договор/Document_ДоговорНайма/Заявление')` — sending the entity under `Договор_Expanded` (a key kept as 1С sends it). That entity is now read with the schema of the type the row names in `Договор_Type`, or, where the `$select` leaves `Договор_Type` out, of the one type the `$expand` names for `Договор` — `Edm.Int64` and `Edm.DateTime` converted, a ValueStorage grouped, its own navigations and tabular parts read with theirs; before, it was read schema-less. A `$select` through it names a storage by its halves (`Договор/Document_X/Файл` → `…/Файл_Base64Data`, `…/Файл_Type`), and the read asks `minimalmetadata` where the expanded entity brings a storage, so its `_Type` comes back. With no type to go by — none named, or two `$expand` types for one reference with `_Type` not selected — it reads schema-less, as before.

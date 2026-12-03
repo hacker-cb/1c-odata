@@ -1,6 +1,12 @@
 // packages/client/src/read-format.ts
 
-import { schemaOfRef, schemaOfSegment, schemaOfType, typeNameOfNavigation } from './schema-lookup.js'
+import {
+  schemaOfCompositeType,
+  schemaOfPathSegments,
+  schemaOfRef,
+  schemaOfType,
+  typeNameOfNavigation,
+} from './schema-lookup.js'
 import { MINIMALMETADATA_JSON, NOMETADATA_JSON, nonBlank } from './url-builder.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
 
@@ -27,7 +33,9 @@ export interface ReadShape {
  * - the row, where its type has a storage and the `$select` is empty, holds
  *   `*` / `**`, or names a storage's base or either half;
  * - an entity an `$expand` path reaches through `EntitySchema.navigation` (`*`
- *   ending a path reaches every navigation of its level), where its type has a storage and
+ *   ending a path reaches every navigation of its level) or through a
+ *   reference of composite type and its type segment (`Договор/Document_X`,
+ *   #302), where its type has a storage and
  *   the `$select` keeps it whole — is empty, holds a root `*` / `**`, or names
  *   the path, one of its ancestors, or `<that>/*` / `<that>/**` — or names a
  *   storage of it (`<path>/<base or half>`);
@@ -66,6 +74,16 @@ function expandCarriesStorage(
 ): boolean {
   const [segment, ...rest] = segments
   if (segment === undefined || segment === '') return false
+  // A reference of composite type is expanded through its type (`Договор/Document_X/…`, #302): the entity it
+  // brings is of that type, and 1С expands nothing of it without one (`Договор/*` it refuses).
+  const composite = schemaOfCompositeType(index, schema, segment, rest[0])
+  if (composite !== undefined) {
+    const path = `${prefix === '' ? '' : `${prefix}/`}${segment}/${rest[0]}`
+    return (
+      carriesStorage(index, composite, select, path) ||
+      expandCarriesStorage(index, composite, rest.slice(1), path, select)
+    )
+  }
   // `*` names every navigation of its level, and only ends a path (1С allows it nowhere else): one inside a
   // path names nothing here, rather than walk every navigation at every level after it.
   if (segment === '*' && rest.length > 0) return false
@@ -165,7 +183,8 @@ function names(list: readonly string[] | undefined): readonly string[] {
  * (#286): each name as 1С reads it — an entry holding several (`'Ref_Key,Файл'`)
  * is several, each trimmed, a path's segments too — and a ValueStorage's base,
  * of the row (`Файл`), of an entity an `$expand` path reaches through
- * `EntitySchema.navigation` (`Владелец/Файл`) or of a tabular part's rows
+ * `EntitySchema.navigation` (`Владелец/Файл`) or through a reference of
+ * composite type (`Договор/Document_X/Файл`, #302), or of a tabular part's rows
  * (`Товары/Файл`, #290), as its two halves
  * (`Файл_Base64Data`, `Файл_Type`), since 1С returns a storage only as those;
  * a name not repeated. Codegen declares the base alone, so a typed `select`
@@ -189,8 +208,7 @@ export function wireSelect(
   for (const name of names(select)) {
     const segments = name.split('/').map((s) => s.trim())
     const last = segments.pop() as string
-    let schema: EntitySchema | undefined = root
-    for (const segment of segments) schema = schemaOfSegment(index, schema, segment)
+    const schema = schemaOfPathSegments(index, root, segments)
     const at = segments.length === 0 ? '' : `${segments.join('/')}/`
     if (schema?.valueStorages?.includes(last) === true) {
       add(`${at}${last}_Base64Data`)
