@@ -14,10 +14,16 @@ describe('parseConnectionUrl', () => {
     expect(r.baseUrl).toBe('http://host.example:8080/path')
   })
 
-  it('preserves query string', () => {
-    const r = parseConnectionUrl('http://u:p@host/odata?$format=json')
-    expect(r.baseUrl).toBe('http://host/odata?$format=json')
-  })
+  // #309: request paths are appended to the root, so a query would come before them.
+  it.each(['http://u:p@host/odata?$format=json', 'http://u:p@host/odata/?x=1', 'http://u:p@host/odata?'])(
+    'refuses a query string — %s',
+    (url) => {
+      const e = expectThrow(() => parseConnectionUrl(url))
+      expect(e.argument).toBe('url')
+      expect(e.received).toBeUndefined()
+      expect(e.message).toMatch(/query string/)
+    },
+  )
 
   it('strips trailing slash from pathname', () => {
     const r = parseConnectionUrl('http://u:p@host/odata/')
@@ -29,8 +35,26 @@ describe('parseConnectionUrl', () => {
     expect(r.baseUrl).toBe('http://host/odata')
   })
 
-  it('drops hash fragment', () => {
-    const r = parseConnectionUrl('http://u:p@host/odata#frag')
+  it.each(['http://u:p@host/odata#frag', 'http://u:p@host/odata#'])('refuses a fragment — %s', (url) => {
+    const e = expectThrow(() => parseConnectionUrl(url))
+    expect(e.argument).toBe('url')
+    expect(e.message).toMatch(/fragment/)
+  })
+
+  it('the query/fragment error leaks no part of the URL and has no cause', () => {
+    const e = expectThrow(() =>
+      parseConnectionUrl('http://leaked-user:leaked-pass@leaked-host/odata?token=leaked-token'),
+    )
+    for (const part of ['leaked-user', 'leaked-pass', 'leaked-host', 'leaked-token']) {
+      expect(e.message).not.toContain(part)
+    }
+    expect(e.cause).toBeUndefined()
+    expect(e.received).toBeUndefined()
+  })
+
+  it('a ? or # percent-encoded in the credentials is no query or fragment', () => {
+    const r = parseConnectionUrl('http://u:p%3Fa%23b@host/odata')
+    expect(r.auth.password).toBe('p?a#b')
     expect(r.baseUrl).toBe('http://host/odata')
   })
 
@@ -86,3 +110,13 @@ describe('parseConnectionUrl', () => {
     expect(r.baseUrl).toBe('https://host/x')
   })
 })
+
+function expectThrow(fn: () => void): InvalidArgumentError {
+  try {
+    fn()
+  } catch (e) {
+    if (e instanceof InvalidArgumentError) return e
+    throw e
+  }
+  throw new Error('expected InvalidArgumentError')
+}

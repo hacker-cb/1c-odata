@@ -1,6 +1,6 @@
 // packages/client/src/client/v3-client.ts
 
-import type { DataShape } from '../connection.js'
+import { assertBareBaseUrl, type DataShape } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import { requestWithRetry } from '../http/retry.js'
@@ -124,6 +124,9 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     if (!opts.baseUrl) {
       throw new InvalidArgumentError('ClientOptions.baseUrl is required', { argument: 'opts.baseUrl' })
     }
+    // A query or fragment would land before every request path (#309);
+    // `validateConnection` checks the same for the Connection path.
+    assertBareBaseUrl(opts.baseUrl, 'opts.baseUrl')
     if (!opts.auth) {
       throw new InvalidArgumentError('ClientOptions.auth is required', { argument: 'opts.auth' })
     }

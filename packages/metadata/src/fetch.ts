@@ -8,7 +8,7 @@ import {
   normalizeBaseUrl,
   type RetryPolicy,
 } from '@1c-odata/client'
-import { requestWithRetry } from '@1c-odata/client/internal'
+import { assertBareBaseUrl, requestWithRetry } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -55,6 +55,7 @@ export const DEFAULT_METADATA_RETRY_POLICY: Readonly<RetryPolicy> = Object.freez
  * @public
  */
 export interface FetchMetadataXmlOptions {
+  /** Service root — no query string or fragment (`InvalidArgumentError`). */
   baseUrl: string
   /** Materialised auth (use `connectionAuth(conn)` for Connection-driven flows). */
   auth: AuthOptions
@@ -86,6 +87,8 @@ export interface FetchMetadataXmlOptions {
  * @public
  */
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
+  // `$metadata` is appended to the root: a query or fragment there would come before it (#309).
+  assertBareBaseUrl(opts.baseUrl, 'baseUrl')
   const trimmedBase = normalizeBaseUrl(opts.baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry

@@ -37,6 +37,16 @@ describe('fetchMetadataXml', () => {
     expect(receivedAuth).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
   })
 
+  it.each(['http://example.test/odata?x=1', 'http://example.test/odata/?x=1', 'http://example.test/odata#f'])(
+    'refuses a baseUrl with a query string or fragment before any request (#309) — %s',
+    async (baseUrl) => {
+      // No handler: an attempted request would fail the test (onUnhandledRequest: 'error').
+      await expect(
+        fetchMetadataXml({ baseUrl, auth: BasicAuth({ username: 'u', password: 'p' }) }),
+      ).rejects.toMatchObject({ name: 'InvalidArgumentError', argument: 'baseUrl' })
+    },
+  )
+
   it('throws on non-2xx with helpful message', async () => {
     server.use(
       http.get('http://example.test/odata/$metadata', () => HttpResponse.text('Unauthorized', { status: 401 })),

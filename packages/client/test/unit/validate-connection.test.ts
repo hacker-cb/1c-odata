@@ -38,6 +38,21 @@ describe('validateConnection', () => {
     expect(e.message).not.toContain('leaked-pass')
   })
 
+  // #309: request paths are appended to the root, so a query would come before them.
+  it.each([
+    'https://example.com/odata/standard.odata?x=1',
+    'https://example.com/odata/standard.odata/?token=leaked-token',
+    'https://example.com/odata/standard.odata?',
+    'https://example.com/odata/standard.odata#frag',
+    'https://example.com/odata/standard.odata#',
+  ])('throws when baseUrl carries a query string or fragment — %s', (baseUrl) => {
+    const e = expectThrow(() => validateConnection({ ...VALID, baseUrl }))
+    expect(e.argument).toBe('baseUrl')
+    expect(e.message).toMatch(/must not contain a query string \(\?…\) or a fragment \(#…\)/)
+    expect(e.message).not.toContain('leaked-token')
+    expect(e.received).toBeUndefined()
+  })
+
   it('throws on missing auth', () => {
     const { auth, ...rest } = VALID
     expect(() => validateConnection(rest)).toThrow(/auth is required/)

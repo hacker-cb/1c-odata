@@ -7,7 +7,11 @@ import type { RequestHooks } from '../hooks/types.js'
  * @public
  */
 export interface ClientOptions {
-  /** Service root, e.g. `http://1c.example.com/odata/standard.odata`. */
+  /**
+   * Service root, e.g. `http://1c.example.com/odata/standard.odata` — no query
+   * string or fragment (`InvalidArgumentError`): every request path is
+   * appended to it.
+   */
   baseUrl: string
   /** IANA timezone of the 1С server (e.g. 'Europe/Moscow'). REQUIRED. */
   serverTimezone: string
