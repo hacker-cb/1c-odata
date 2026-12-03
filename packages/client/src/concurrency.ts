@@ -46,8 +46,9 @@ export async function assertExpectedVersion(
 /**
  * The `expectVersion` check of one write, and the options the write then goes
  * out with (#319): one attempt, `retry: false` over whatever policy the client
- * or the call carries — why is `MutationOptions.expectVersion`'s. The check's
- * own GET goes with `opts` as they are and retries like any read. The write
+ * or the call carries, as `MutationOptions.expectVersion` requires (its JSDoc
+ * says why). The check's own GET goes with `opts` as they are and retries like
+ * any read. The write
  * goes with what it took before: the call's own fields, and its `signal` read
  * by name as the transport reads it (an accessor on a prototype included).
  *
