@@ -127,6 +127,10 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     [{ retry: true }, 'client.retry'],
     [{ retry: { ...DEFAULT_RETRY_POLICY, maxRetries: Number.NaN } }, 'client.retry.maxRetries'],
     [{ retry: null }, 'client.retry'],
+    // #352: a timeout that is not a finite non-negative number.
+    [{ timeout: '30s' }, 'client.timeout'],
+    [{ timeout: null }, 'client.timeout'],
+    [{ timeout: -1 }, 'client.timeout'],
   ])('client %j → %s', async (client, argument) => {
     const err = await createDynamicClient(conn, { client: client as never }).catch((e: unknown) => e)
     expect(err).toMatchObject({ name: 'InvalidArgumentError', argument })

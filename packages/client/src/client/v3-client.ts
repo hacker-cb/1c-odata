@@ -126,7 +126,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
 
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
-    const { baseUrl, auth, serverTimezone, shape } = opts
+    const { baseUrl, auth, serverTimezone, shape, timeout } = opts
     // The rules `validateConnection` applies to a Connection, from the same
     // helpers, so a client built directly passes no less: a non-empty http(s)
     // URL with no whitespace at its ends, query, fragment — each would send
@@ -145,7 +145,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // Checked at each request too (`prepareRequest`): a `'30s'`, `null`, `NaN`
     // or negative timeout was taken for "no timeout" and a call to a base that
     // stopped answering hung for good (#352).
-    assertTimeout(opts.timeout, 'opts.timeout')
+    assertTimeout(timeout, 'opts.timeout')
     if (opts.validateOnWrite && opts.metadataIndex === undefined) {
       throw new InvalidArgumentError(
         'validateOnWrite requires metadataIndex (loadMetadataIndex from generated __metadata.json, or fetchMetadataIndex from @1c-odata/metadata)',
@@ -154,7 +154,16 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
-    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl), auth: { ...auth, header }, serverTimezone }
+    const kept: ClientOptions = {
+      ...opts,
+      baseUrl: normalizeBaseUrl(baseUrl),
+      auth: { ...auth, header },
+      serverTimezone,
+    }
+    // The timeout checked is the timeout kept, whether the spread read it again or not.
+    if (timeout === undefined) delete kept.timeout
+    else kept.timeout = timeout
+    this.opts = kept
     this.v3Opts = opts
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }
@@ -521,7 +530,9 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * and the call would run with no timeout and no retries (#352).
    */
   private callTransportOpts(callOpts: RequestOptions) {
-    const { signal: _callSignal, timeout, retry, ...overrides } = callOpts
+    // Own fields only, as the spread always took them: the rest pick from that copy.
+    const { signal: _callSignal, ...own } = callOpts
+    const { timeout, retry, ...overrides } = own
     return {
       ...this.transportOpts(),
       ...overrides,

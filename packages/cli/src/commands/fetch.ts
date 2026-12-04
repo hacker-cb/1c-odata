@@ -45,11 +45,12 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
       // `undefined` at both levels leaves fetchMetadataXml its default policy;
       // `=== undefined`, not `??`, so a target's `null` is checked, not skipped.
       const own = target.fetchRetry
+      const ownTimeout = target.fetchTimeout
       const retry = own === undefined ? opts.config.fetchRetry : own
       const xml = await fetchMetadataXml({
         baseUrl: target.connection.baseUrl,
         auth: connectionAuth(target.connection),
-        timeout: target.fetchTimeout === undefined ? defaultTimeout : target.fetchTimeout,
+        timeout: ownTimeout === undefined ? defaultTimeout : ownTimeout,
         ...(retry !== undefined ? { retry } : {}),
       })
       await writeOneFile(join(metadataDir, `${name}.xml`), xml)

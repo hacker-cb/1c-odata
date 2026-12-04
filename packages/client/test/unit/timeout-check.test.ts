@@ -131,6 +131,29 @@ describe('ODataV3Client and timeout (#352)', () => {
     expect((err as TimeoutError).timeoutMs).toBe(20)
   })
 
+  it('the constructor keeps the timeout it checked — a getter is read once', async () => {
+    server.use(
+      http.get(`${base}/Catalog_X`, async () => {
+        await new Promise((r) => setTimeout(r, 200))
+        return HttpResponse.json({ value: [] })
+      }),
+    )
+    const reads = [20, Number.NaN]
+    const given = {
+      ...opts,
+      get timeout() {
+        return reads.shift()
+      },
+    }
+    const client = new ODataV3Client(given as unknown as typeof opts)
+    const err = await client
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(TimeoutError)
+    expect((err as TimeoutError).timeoutMs).toBe(20)
+  })
+
   it('a per-call timeout of 0 still turns the client’s off', async () => {
     server.use(
       http.get(`${base}/Catalog_X`, async () => {

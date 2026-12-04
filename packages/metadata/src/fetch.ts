@@ -223,14 +223,13 @@ export async function fetchMetadataIndex(
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
   const { baseUrl, shape } = pinned
-  // Before the download, as `fetchMetadataXml` checks it — a `null` here would
-  // otherwise be taken for the default by `??` and never reach that check (#352).
+  // `fetchMetadataXml` checks the timeout and supplies its default — a `null`
+  // reaches that check rather than meaning the default (#352).
   const timeout = opts.timeout
-  assertTimeout(timeout, 'timeout')
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(pinned),
-    timeout: timeout === undefined ? DEFAULT_FETCH_TIMEOUT : timeout,
+    ...(timeout !== undefined ? { timeout } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })

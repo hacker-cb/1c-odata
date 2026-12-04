@@ -480,9 +480,15 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s.calls()).toBe(0)
   })
 
-  it('timeout: 0 downloads with no timeout', async () => {
+  it('timeout: 0 downloads with no timeout — no timer of 120 000 ms or any other', async () => {
     const s = stub(ok)
-    await expect(fetchMetadataXml({ ...base, timeout: 0 })).resolves.toContain('Edmx')
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      await expect(fetchMetadataXml({ ...base, timeout: 0 })).resolves.toContain('Edmx')
+      expect(spy.mock.calls.filter(([, ms]) => ms === 120_000 || ms === 30_000)).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
     expect(s.calls()).toBe(1)
   })
 

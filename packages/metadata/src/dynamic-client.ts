@@ -5,7 +5,7 @@ import {
   ODataV3Client,
   type ODataV3FunctionsBase,
 } from '@1c-odata/client'
-import { assertConnection, assertRetryPolicy, pinConnection } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy, assertTimeout, pinConnection } from '@1c-odata/client/internal'
 import { type FetchMetadataIndexOptions, fetchMetadataIndex } from './fetch.js'
 
 /**
@@ -91,6 +91,9 @@ export async function createDynamicClient<TFunctions = ODataV3FunctionsBase>(
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: true })
   assertRetryPolicy(retry, 'client.retry')
+  // The client's timeout too, named as given: the constructor would refuse it
+  // only after the download, as `opts.timeout` (#352).
+  assertTimeout(timeout, 'client.timeout')
   const metadataIndex = await fetchMetadataIndex(pinned, fetchOpts)
   // One-signal ergonomics: the top-level signal cancelled the download and
   // also becomes the client umbrella unless client.signal overrides it.
