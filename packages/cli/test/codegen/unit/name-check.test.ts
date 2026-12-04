@@ -24,6 +24,12 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
     ['a TS reserved word as a type name', 'Name="Catalog_Склады"', 'Name="class"'],
     ['strict-mode eval as a type name', 'Name="Catalog_Склады"', 'Name="eval"'],
+    ['a type shadowing the Promise a function returns', 'Name="Catalog_Склады"', 'Name="Promise"'],
+    [
+      'a reserved word in a property type',
+      'Name="Code" Type="Edm.String"',
+      'Name="Code" Type="Collection(StandardODATA.class)"',
+    ],
     [
       'a type shadowing the Date a DateTime maps to',
       'ComplexType Name="AccumulationRegister_Товары_Balance"',
@@ -65,6 +71,15 @@ describe('generate — $metadata names must be 1С identifiers', () => {
       expect(() => generate({ metadata: xml })).toThrow(/folder's index — refusing to generate/)
     },
   )
+
+  it('takes a set named like a generated type as the EntitySetPath — a set name is never declared', () => {
+    const xml = fixture.replace(
+      '<Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>',
+      '<Parameter Name="bindingParameter" Type="StandardODATA.Functions"/>',
+    )
+    expect(xml).not.toBe(fixture)
+    expect(() => generate({ metadata: xml, metadataOnly: true })).not.toThrow()
+  })
 
   it('names each offender and where it stands', () => {
     const xml = fixture.replace('NavigationProperty Name="Склад"', 'NavigationProperty Name="Склад}"')

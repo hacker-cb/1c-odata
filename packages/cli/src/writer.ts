@@ -26,9 +26,10 @@ export async function writeOneFile(absolutePath: string, content: string): Promi
  * the second line.
  *
  * A root `__metadata.json` — the cache marker `1c-odata generate` reads to skip
- * an up-to-date target — is removed first and written last, once every other
- * file has landed, through a temporary file renamed over it: a write that
- * failed leaves no marker over an incomplete set, and none half written.
+ * an up-to-date target — is removed first where other files are written, and
+ * written last, once every other file has landed, through a temporary file
+ * renamed over it: a write that failed leaves no marker over an incomplete set,
+ * and none half written; written alone, it replaces the old one whole.
  */
 const WRITE_CONCURRENCY = 64
 const CACHE_MARKER = '__metadata.json'
@@ -63,17 +64,20 @@ export async function writeFiles(rootDir: string, files: Map<string, string>): P
   })
   const marker = resolve(root, CACHE_MARKER)
   const markerContent = files.get(CACHE_MARKER)
-  // The previous marker goes first: a write failing below leaves none, never one over files half replaced.
-  if (markerContent !== undefined) await rm(marker, { force: true })
-  await mapWithConcurrency(
-    entries.filter(([target]) => target !== marker),
-    WRITE_CONCURRENCY,
-    ([target, content]) => writeOneFile(target, content),
-  )
+  const others = entries.filter(([target]) => target !== marker)
+  // Where other files are written, the previous marker goes first: a write failing below leaves none, never one over
+  // files half replaced. A marker written alone (`--metadata-only`) replaces the old one only once it is whole.
+  if (markerContent !== undefined && others.length > 0) await rm(marker, { force: true })
+  await mapWithConcurrency(others, WRITE_CONCURRENCY, ([target, content]) => writeOneFile(target, content))
   if (markerContent !== undefined) {
     // Whole or not at all: a reader (`loadMetadataIndex`) never meets a truncated one.
     const partial = `${marker}.${process.pid}.tmp`
-    await writeOneFile(partial, markerContent)
-    await rename(partial, marker)
+    try {
+      await writeOneFile(partial, markerContent)
+      await rename(partial, marker)
+    } catch (e) {
+      await rm(partial, { force: true })
+      throw e
+    }
   }
 }

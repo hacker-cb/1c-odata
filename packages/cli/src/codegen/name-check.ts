@@ -16,7 +16,7 @@ function isIdentifier(name: string): boolean {
  * imported under it (#344): what TypeScript refuses there — reserved and strict-mode reserved words, `eval` and
  * `arguments` (an ES module is strict), the built-in type names — and the names generated files use for something
  * else, which such a type would shadow or clash with: `Date` (an `Edm.DateTime` in `dateMode: 'date'`), `Guid`,
- * `Entity`, `ValueStorage` (imported from `@1c-odata/client`), `Functions` (`function-imports.ts`). Checked on entity,
+ * `Entity`, `ValueStorage` (imported from `@1c-odata/client`), `Functions` and `Promise` (`function-imports.ts`). Checked on entity,
  * complex and enum type names and on every reference that goes into an import as one name.
  */
 const RESERVED = new Set(
@@ -25,7 +25,7 @@ const RESERVED = new Set(
     'function if import in instanceof new null return super switch this throw true try typeof var void while with ' +
     'implements interface let package private protected public static yield await eval arguments ' +
     'any bigint boolean never number object string symbol unknown undefined ' +
-    'Date Guid Entity ValueStorage Functions'
+    'Date Guid Entity ValueStorage Functions Promise'
   ).split(' '),
 )
 
@@ -56,21 +56,36 @@ export function assertIdentifierNames(model: EdmxModel): void {
   const name = (where: string, value: string): void => {
     if (!isIdentifier(value)) bad.push(`${where} ${q(value)}`)
   }
-  const typeRef = (where: string, value: string | undefined): void => {
-    if (value !== undefined && !isTypeRef(value)) bad.push(`${where} ${q(value)}`)
-  }
-  // A single type or set — a navigation's target, an association end — goes into an import as one name, the schema's
-  // own namespace stripped: an identifier, or one in that namespace.
   const ns = `${model.schemaNamespace}.`
+  const cannotTake = (where: string, value: string): void => {
+    bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
+  }
+  // A property's, a parameter's, a return type: a model type it names goes into an import under its local name.
+  const typeRef = (where: string, value: string | undefined): void => {
+    if (value === undefined) return
+    if (!isTypeRef(value)) {
+      bad.push(`${where} ${q(value)}`)
+      return
+    }
+    const inner = value.startsWith('Collection(') ? value.slice('Collection('.length, -1) : value
+    if (inner.startsWith(ns) && RESERVED.has(inner.slice(ns.length))) cannotTake(where, value)
+  }
+  // A single type — a navigation's target, an association end, a set's type — goes into an import as one name, the
+  // schema's own namespace stripped: an identifier, or one in that namespace.
   const singleType = (where: string, value: string | undefined): void => {
     if (value === undefined) return
     const local = value.startsWith(ns) ? value.slice(ns.length) : value
-    if (RESERVED.has(local)) bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
+    if (RESERVED.has(local)) cannotTake(where, value)
     else if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
+  }
+  // A set's name — `EntitySetPath` — is a key of the index, never declared: an identifier, or one in that namespace.
+  const setRef = (where: string, value: string | undefined): void => {
+    if (value === undefined) return
+    if (!isIdentifier(value.startsWith(ns) ? value.slice(ns.length) : value)) bad.push(`${where} ${q(value)}`)
   }
   if (!isDotted(model.schemaNamespace)) bad.push(`Schema Namespace ${q(model.schemaNamespace)}`)
   const declaration = (where: string, value: string): void => {
-    if (RESERVED.has(value)) bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
+    if (RESERVED.has(value)) cannotTake(where, value)
     else name(where, value)
   }
   for (const e of model.entityTypes) {
@@ -107,10 +122,13 @@ export function assertIdentifierNames(model: EdmxModel): void {
   for (const fi of model.entityContainer.functionImports) {
     name('FunctionImport', fi.name)
     typeRef(`FunctionImport ${q(fi.name)}: ReturnType`, fi.returnType)
-    singleType(`FunctionImport ${q(fi.name)}: EntitySetPath`, fi.entitySetPath)
+    setRef(`FunctionImport ${q(fi.name)}: EntitySetPath`, fi.entitySetPath)
     for (const p of fi.parameters) {
       name(`FunctionImport ${q(fi.name)}: Parameter`, p.name)
-      typeRef(`FunctionImport ${q(fi.name)} Parameter ${q(p.name)}: Type`, p.type)
+      const where = `FunctionImport ${q(fi.name)} Parameter ${q(p.name)}: Type`
+      // 1С types a bound function's `bindingParameter` with the set it binds to — a set's name, never declared.
+      if (p.name === 'bindingParameter') setRef(where, p.type.replace(/^Collection\((.*)\)$/, '$1'))
+      else typeRef(where, p.type)
     }
   }
   if (bad.length === 0) return
