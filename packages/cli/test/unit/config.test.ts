@@ -299,6 +299,20 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     expect(Object.keys(result.config.targets).sort()).toEqual(['base', 'main'])
   })
 
+  it('an absolute configFile whose extends names a directory loads the file of the same name in it, once', async () => {
+    mkdirSync(join(tmp, 'base'))
+    writeFileSync(
+      join(tmp, 'base', 'custom.config.ts'),
+      `export default { targets: { base: { connection: ${VALID_CONN} } } }`,
+    )
+    writeFileSync(
+      join(tmp, 'custom.config.ts'),
+      `export default { extends: './base', targets: { main: { connection: ${VALID_CONN} } } }`,
+    )
+    const result = await loadConfig({ cwd: tmp, configFile: join(tmp, 'custom.config.ts') })
+    expect(Object.keys(result.config.targets).sort()).toEqual(['base', 'main'])
+  })
+
   it('refuses an explicit directory, which c12 would not load', async () => {
     mkdirSync(join(tmp, 'sub'))
     writeFileSync(
@@ -326,6 +340,7 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     writeFileSync(join(tmp, '1c-odata.config.ts'), `export default { targets: { r: { connection: ${VALID_CONN} } } }`)
     const result = await loadConfig({ cwd: relative(process.cwd(), tmp) })
     expect(Object.keys(result.config.targets)).toEqual(['r'])
+    expect(result.cwd).toBe(tmp)
   })
 
   it('with neither a config file nor targets says no config file was found', async () => {

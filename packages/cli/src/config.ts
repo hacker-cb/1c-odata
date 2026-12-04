@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { extname, resolve } from 'node:path'
+import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
 import { assertRetryPolicy } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
@@ -266,10 +266,10 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
     cwd,
     name: '1c-odata',
     merger: mergeConfigLayers,
-    // As given, not the path found: c12 also looks for a file of this name
-    // inside each directory an `extends` names, and an absolute one there
-    // would be the main file again.
-    ...(opts.configFile !== undefined ? { configFile: opts.configFile } : {}),
+    // Relative to `cwd`, never absolute: c12 also looks for a file of this
+    // name inside each directory an `extends` names, and an absolute one
+    // there would be the main file again, loaded over and over.
+    ...(configFile !== undefined ? { configFile: forC12(cwd, configFile) } : {}),
   })
   // c12 fills `configFile` with the path it looked for even when nothing is
   // there, and `_configFile` only with one it loaded.
@@ -297,8 +297,19 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
     config,
     // The file the targets came from: the config file, else the rc file.
     configFile: source ?? rcFile,
-    cwd: opts.cwd,
+    cwd,
   }
+}
+
+/**
+ * `file` as c12 takes the main config's name: relative to `cwd` (`./` in
+ * front, so a name such as `x.ts` is no package). Across Windows drives no
+ * relative path exists, and the absolute one is all there is.
+ */
+function forC12(cwd: string, file: string): string {
+  const rel = relative(cwd, file)
+  if (isAbsolute(rel)) return rel
+  return rel.startsWith('..') ? rel : `./${rel}`
 }
 
 /**
