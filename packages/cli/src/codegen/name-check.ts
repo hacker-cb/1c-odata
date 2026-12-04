@@ -41,9 +41,13 @@ export function assertIdentifierNames(model: EdmxModel): void {
   const typeRef = (where: string, value: string | undefined): void => {
     if (value !== undefined && !isTypeRef(value)) bad.push(`${where} ${q(value)}`)
   }
-  // A single type — a navigation's target, an association end — goes into an import as one name.
+  // A single type or set — a navigation's target, an association end — goes into an import as one name, the schema's
+  // own namespace stripped: an identifier, or one in that namespace.
+  const ns = `${model.schemaNamespace}.`
   const singleType = (where: string, value: string | undefined): void => {
-    if (value !== undefined && !isDotted(value)) bad.push(`${where} ${q(value)}`)
+    if (value === undefined) return
+    const local = value.startsWith(ns) ? value.slice(ns.length) : value
+    if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
   }
   if (!isDotted(model.schemaNamespace)) bad.push(`Schema Namespace ${q(model.schemaNamespace)}`)
   for (const e of model.entityTypes) {

@@ -25,6 +25,11 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a letter-like digit TS does not take', 'Name="Catalog_Склады"', 'Name="Catalog_Склады²"'],
     ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
     [
+      'a navigation target in another namespace',
+      'Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"',
+      'Type="Other.Catalog_Склады" Multiplicity="0..1"',
+    ],
+    [
       'a collection where one type goes',
       'Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"',
       'Type="Collection(StandardODATA.Catalog_Склады)" Multiplicity="0..1"',
@@ -41,6 +46,15 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     expect(error).toBeInstanceOf(MetadataError)
     expect((error as Error).message).toMatch(/not 1С identifiers .* refusing to generate/)
   })
+
+  it.each([['Catalog_index'], ['Catalog_Index']])(
+    'refuses an entity whose file would be its folder index — %s',
+    (entity) => {
+      const xml = fixture.replaceAll('Catalog_Склады', entity)
+      expect(() => generate({ metadata: xml })).toThrow(MetadataError)
+      expect(() => generate({ metadata: xml })).toThrow(/folder's index — refusing to generate/)
+    },
+  )
 
   it('names each offender and where it stands', () => {
     const xml = fixture.replace('NavigationProperty Name="Склад"', 'NavigationProperty Name="Склад}"')

@@ -9,6 +9,7 @@ import {
   KIND_TO_FOLDER,
   type Kind,
   linkTabularParts,
+  MetadataError,
   parseEdmx,
   tailName,
 } from '@1c-odata/metadata'
@@ -126,6 +127,13 @@ export function generate(input: GenerateInput): GenerateResult {
     if (input.metadataOnly === true) continue
     const folder = KIND_TO_FOLDER[kind]
     const fileName = tailName(e.name)
+    // `<kind>/index.ts` is the folder's re-export file: an entity of that name (in any case — one file on macOS and
+    // Windows) would be overwritten by it, silently. 1С names none so; refuse rather than lose it.
+    if (fileName.toLowerCase() === 'index') {
+      throw new MetadataError(
+        `${e.name}: its file would be ${folder}/${fileName}.ts, the folder's index — refusing to generate`,
+      )
+    }
     let body: string
     if (kind === 'constant') {
       body = emitConstantFile({
@@ -147,11 +155,8 @@ export function generate(input: GenerateInput): GenerateResult {
     }
     files.set(`${folder}/${fileName}.ts`, body)
     populatedKinds.add(kind)
-    // A header named `index` shares its path with the folder's re-export file, which overwrites it.
-    if (fileName.toLowerCase() !== 'index') {
-      emittedEntities.add(e.name)
-      for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
-    }
+    emittedEntities.add(e.name)
+    for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
   }
 
   // Steps 4–7 are TypeScript emission — skipped entirely in metadata-only mode.

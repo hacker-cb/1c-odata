@@ -73,7 +73,17 @@ describe('writeFiles — every path stays under the root', () => {
           ['b\u0000.ts', 'b'],
         ]),
       ),
-    ).rejects.toThrow(/nothing written/)
+    ).rejects.toThrow(/a NUL byte in the path — nothing written/)
+    // `Й` and `И` + U+0306: one name to a normalization-insensitive file system.
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['catalogs/Й.ts', 'a'],
+          ['catalogs/И\u0306.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/case-insensitive file system — nothing written/)
     await expect(
       writeFiles(
         root,
