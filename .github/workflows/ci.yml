@@ -311,9 +311,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      # Write tests only. `test:integration:write` turbo-depends on
-      # `test:integration:live`, so a local `pnpm turbo test:integration:write`
-      # writes only once the live suite passed; here that suite already passed
+      # Write tests only. `test:integration:write` turbo-depends on its own
+      # package's `test:integration:live`, so a local `pnpm turbo
+      # test:integration:write` writes only once the client's live suite
+      # passed; here the whole live suite already passed
       # in `test-live` (this job needs it), and running it again downloaded
       # every `$metadata` (~15 MB each) a second time on the shared stand, and
       # timed out there. `--only` runs the named task without its dependencies
