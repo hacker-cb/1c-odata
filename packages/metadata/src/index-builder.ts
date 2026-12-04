@@ -139,6 +139,92 @@ function buildFunctions(
 }
 
 /**
+ * The navigations an `$expand` of a register's virtual table row can follow,
+ * by row type (#318) — `<Reg>_Balance`, `_Turnover`, `_BalanceAndTurnover`, ….
+ * 1С declares none on such a row — a ComplexType carries no
+ * `NavigationProperty`, a dimension there being only `<X>_Key` — yet answers
+ * `<Reg>/Balance()?$expand=<X>` with the entity under `<X>`, beside `<X>_Key`,
+ * as on the register's records.
+ *
+ * Read from the declarations, as an unfiltered index holds them (`schemas`,
+ * `entitySetToType`, `functions` built without a filter): the row type is the
+ * `ReturnType` of a read function bound to the register's set (`functions`,
+ * from its `bindingParameter`); the navigations are those of the register's
+ * record type `<type>_RecordType` — the EntityType 1С declares them on, linked
+ * to the register by name as the closure links it — as `addNavigation`
+ * recorded them. A row gets the navigation `<X>` of the record type where it
+ * has a property `<X>_Key` and none named `<X>`; nothing is derived from a
+ * name beyond that. So an accounting register's `Account_Key` / `Валюта_Key`
+ * get none: its record type declares `AccountDr` / `AccountCr`, never
+ * `Account`, and such an expanded entity reads schema-less. A row type two
+ * registers return, whose registers would give it different navigations, gets
+ * none (1С declares no such type).
+ */
+function rowNavigations(
+  schemas: Record<string, EntitySchema>,
+  entitySetToType: Record<string, string>,
+  functions: Record<string, Record<string, FunctionSchema>>,
+  complexNames: Set<string>,
+): Map<string, Record<string, NavigationSchema> | null> {
+  const found = new Map<string, Record<string, NavigationSchema> | null>()
+  for (const [set, fns] of Object.entries(functions)) {
+    const recordType = `${entitySetToType[set]}_RecordType`
+    const declared = (Object.hasOwn(schemas, recordType) ? schemas[recordType]?.navigation : undefined) ?? {}
+    for (const { type } of Object.values(fns)) {
+      if (!complexNames.has(type) || !Object.hasOwn(schemas, type)) continue
+      const navigation = rowNavigation(schemas[type] as EntitySchema, declared)
+      const before = found.get(type)
+      if (before === undefined) found.set(type, navigation)
+      else if (before !== null && JSON.stringify(before) !== JSON.stringify(navigation)) found.set(type, null)
+    }
+  }
+  return found
+}
+
+/**
+ * Write each row type's navigations (`rowNavigations`) into its schema — those
+ * whose target `schemas` holds, each its own object. `full` is the unfiltered
+ * build: a filtered index gives a row what the unfiltered one gives it, never
+ * more, so a filter keeping one of two registers that share a row type cannot
+ * hide their conflict.
+ */
+function addRowNavigation(
+  model: EdmxModel,
+  schemas: Record<string, EntitySchema>,
+  full: {
+    schemas: Record<string, EntitySchema>
+    entitySetToType: Record<string, string>
+    functions: Record<string, Record<string, FunctionSchema>>
+  },
+): void {
+  const complexNames = new Set(model.complexTypes.map((c) => c.name))
+  for (const [type, navigation] of rowNavigations(full.schemas, full.entitySetToType, full.functions, complexNames)) {
+    if (navigation === null || !Object.hasOwn(schemas, type)) continue
+    const kept: Record<string, NavigationSchema> = {}
+    for (const [name, nav] of Object.entries(navigation)) {
+      if (Object.hasOwn(schemas, nav.type)) setOwn(kept, name, { ...nav })
+    }
+    if (Object.keys(kept).length > 0) (schemas[type] as EntitySchema).navigation = kept
+  }
+}
+
+/** The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>`. */
+function rowNavigation(
+  row: EntitySchema,
+  declared: Record<string, NavigationSchema>,
+): Record<string, NavigationSchema> {
+  const navigation: Record<string, NavigationSchema> = {}
+  for (const name of Object.keys(row.properties)) {
+    if (!name.endsWith('_Key')) continue
+    const base = name.slice(0, -'_Key'.length)
+    if (Object.hasOwn(declared, base) && !Object.hasOwn(row.properties, base)) {
+      setOwn(navigation, base, declared[base] as NavigationSchema)
+    }
+  }
+  return navigation
+}
+
+/**
  * Build the enum catalog. Maps each EnumType to its underlyingType and
  * members (with numeric values).
  *
@@ -164,6 +250,13 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
     }
   }
   return out
+}
+
+/** `schemas`, `entitySetToType` and `functions` of the unfiltered index — what a filtered build's row navigations are read from. */
+function unfiltered(model: EdmxModel) {
+  const schemas = buildSchemas(model)
+  const entitySetToType = buildEntitySetToType(model, schemas)
+  return { schemas, entitySetToType, functions: buildFunctions(model, schemas, entitySetToType) }
 }
 
 /**
@@ -228,6 +321,7 @@ export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOpt
   }
   // Last, and only where there is one: the rest of `__metadata.json` stays byte-for-byte as it was.
   const functions = buildFunctions(model, schemas, entitySetToType)
+  addRowNavigation(model, schemas, keep === undefined ? { schemas, entitySetToType, functions } : unfiltered(model))
   if (Object.keys(functions).length > 0) index.functions = functions
   return index
 }

@@ -1,5 +1,7 @@
-import { parseMetadataIndex } from '@1c-odata/client'
-import { describe, expect, it } from 'vitest'
+import { BasicAuth, ODataV3Client, parseMetadataIndex } from '@1c-odata/client'
+import { HttpResponse, http } from 'msw'
+import { setupServer } from 'msw/node'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildMetadataIndex } from '../../src/index-builder.js'
 import { parseEdmx } from '../../src/parser/edmx-parser.js'
 
@@ -317,5 +319,246 @@ describe('buildMetadataIndex — the row types of virtual tables (#300)', () => 
     const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'InformationRegister_Курсы' })
     expect(Object.keys(narrowed.functions ?? {})).toEqual(['InformationRegister_Курсы'])
     expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).functions).toEqual(index.functions)
+  })
+})
+
+// #318 — the dimensions of a virtual table's row, shaped as 1С declares them: the row (`<Reg>_Balance`, a
+// ComplexType) carries only `<X>_Key`; the navigations are on the register's `<Reg>_RecordType`. Beside them what
+// gets none: a `_Key` whose record type declares no navigation (`Партия`), a row property already named as the
+// navigation, an accounting register's Dr/Cr-split `Account`, and a row type two registers return with different
+// navigations.
+const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="Catalog_Номенклатура">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+        <Property Name="Код" Type="Edm.Int64" Nullable="true"/>
+        <Property Name="Создан" Type="Edm.DateTime" Nullable="true"/>
+      </EntityType>
+      <EntityType Name="Catalog_Склады">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Catalog_Другая">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="ChartOfAccounts_Хоз">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="AccumulationRegister_Товары">
+        <Key><PropertyRef Name="Recorder"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="AccumulationRegister_Товары_RecordType">
+        <Key><PropertyRef Name="Recorder"/><PropertyRef Name="LineNumber"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+        <Property Name="LineNumber" Type="Edm.Int64" Nullable="false"/>
+        <Property Name="Номенклатура_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Партия_Key" Type="Edm.Guid" Nullable="true"/>
+        <NavigationProperty Name="Номенклатура" Relationship="StandardODATA.Товары_Номенклатура" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="Склад" Relationship="StandardODATA.Товары_Склад" FromRole="Begin" ToRole="End"/>
+      </EntityType>
+      <EntityType Name="AccumulationRegister_Другой">
+        <Key><PropertyRef Name="Recorder"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="AccumulationRegister_Другой_RecordType">
+        <Key><PropertyRef Name="Recorder"/><PropertyRef Name="LineNumber"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+        <Property Name="LineNumber" Type="Edm.Int64" Nullable="false"/>
+        <Property Name="Номенклатура_Key" Type="Edm.Guid" Nullable="true"/>
+        <NavigationProperty Name="Номенклатура" Relationship="StandardODATA.Другой_Номенклатура" FromRole="Begin" ToRole="End"/>
+      </EntityType>
+      <EntityType Name="AccountingRegister_Хоз">
+        <Key><PropertyRef Name="Recorder"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="AccountingRegister_Хоз_RecordType">
+        <Key><PropertyRef Name="Recorder"/><PropertyRef Name="LineNumber"/></Key>
+        <Property Name="Recorder" Type="Edm.String" Nullable="false"/>
+        <Property Name="LineNumber" Type="Edm.Int64" Nullable="false"/>
+        <Property Name="AccountDr_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="AccountCr_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+        <NavigationProperty Name="AccountDr" Relationship="StandardODATA.Хоз_AccountDr" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="AccountCr" Relationship="StandardODATA.Хоз_AccountCr" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="Склад" Relationship="StandardODATA.Хоз_Склад" FromRole="Begin" ToRole="End"/>
+      </EntityType>
+      <ComplexType Name="AccumulationRegister_Товары_Balance">
+        <Property Name="Номенклатура_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Партия_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="КоличествоBalance" Type="Edm.Double" Nullable="true"/>
+      </ComplexType>
+      <ComplexType Name="AccumulationRegister_Товары_Turnover">
+        <Property Name="Номенклатура_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Номенклатура" Type="Edm.String" Nullable="true"/>
+        <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+      </ComplexType>
+      <ComplexType Name="Общая_Balance">
+        <Property Name="Номенклатура_Key" Type="Edm.Guid" Nullable="true"/>
+      </ComplexType>
+      <ComplexType Name="AccountingRegister_Хоз_Balance">
+        <Property Name="Account_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+      </ComplexType>
+      <Association Name="Товары_Номенклатура">
+        <End Role="Begin" Type="StandardODATA.AccumulationRegister_Товары_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Номенклатура" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Товары_Склад">
+        <End Role="Begin" Type="StandardODATA.AccumulationRegister_Товары_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Другой_Номенклатура">
+        <End Role="Begin" Type="StandardODATA.AccumulationRegister_Другой_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Другая" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_AccountDr">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.ChartOfAccounts_Хоз" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_AccountCr">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.ChartOfAccounts_Хоз" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_Склад">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"/>
+      </Association>
+      <EntityContainer Name="StandardODATA" m:IsDefaultEntityContainer="true">
+        <EntitySet Name="Catalog_Номенклатура" EntityType="StandardODATA.Catalog_Номенклатура"/>
+        <EntitySet Name="Catalog_Склады" EntityType="StandardODATA.Catalog_Склады"/>
+        <EntitySet Name="Catalog_Другая" EntityType="StandardODATA.Catalog_Другая"/>
+        <EntitySet Name="ChartOfAccounts_Хоз" EntityType="StandardODATA.ChartOfAccounts_Хоз"/>
+        <EntitySet Name="AccumulationRegister_Товары" EntityType="StandardODATA.AccumulationRegister_Товары"/>
+        <EntitySet Name="AccumulationRegister_Товары_RecordType" EntityType="StandardODATA.AccumulationRegister_Товары_RecordType"/>
+        <EntitySet Name="AccumulationRegister_Другой" EntityType="StandardODATA.AccumulationRegister_Другой"/>
+        <EntitySet Name="AccumulationRegister_Другой_RecordType" EntityType="StandardODATA.AccumulationRegister_Другой_RecordType"/>
+        <EntitySet Name="AccountingRegister_Хоз" EntityType="StandardODATA.AccountingRegister_Хоз"/>
+        <EntitySet Name="AccountingRegister_Хоз_RecordType" EntityType="StandardODATA.AccountingRegister_Хоз_RecordType"/>
+        <FunctionImport Name="Balance" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.AccumulationRegister_Товары_Balance)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
+        </FunctionImport>
+        <FunctionImport Name="Turnovers" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.AccumulationRegister_Товары_Turnover)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
+        </FunctionImport>
+        <FunctionImport Name="Общие" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.Общая_Balance)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Товары"/>
+        </FunctionImport>
+        <FunctionImport Name="Общие" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.Общая_Balance)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccumulationRegister_Другой"/>
+        </FunctionImport>
+        <FunctionImport Name="Balance" IsBindable="true" IsSideEffecting="false" ReturnType="Collection(StandardODATA.AccountingRegister_Хоз_Balance)">
+          <Parameter Name="bindingParameter" Type="StandardODATA.AccountingRegister_Хоз"/>
+        </FunctionImport>
+      </EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+
+describe('buildMetadataIndex — the navigations of a virtual table row (#318)', () => {
+  const model = parseEdmx(ROW_NAV_EDMX)
+  const index = buildMetadataIndex(model)
+
+  it("gives the row the record type's navigation `<X>` for each `<X>_Key` it has", () => {
+    expect(index.schemas.AccumulationRegister_Товары_Balance?.navigation).toEqual({
+      Номенклатура: { type: 'Catalog_Номенклатура' },
+      Склад: { type: 'Catalog_Склады' },
+    })
+    // The key goes last, after `properties`, as on an EntityType.
+    expect(Object.keys(index.schemas.AccumulationRegister_Товары_Balance ?? {})).toEqual(['properties', 'navigation'])
+  })
+
+  it('derives nothing the record type does not declare, and never shadows a property of the row', () => {
+    // `Партия_Key`: the record type declares no `Партия` — no entry.
+    expect(index.schemas.AccumulationRegister_Товары_Balance?.navigation).not.toHaveProperty('Партия')
+    // The row has a property `Номенклатура`: it stays the property, only `Склад` is a navigation.
+    expect(index.schemas.AccumulationRegister_Товары_Turnover?.navigation).toEqual({
+      Склад: { type: 'Catalog_Склады' },
+    })
+    // An accounting register declares `AccountDr` / `AccountCr`, never `Account`: `Account_Key` gets none.
+    expect(index.schemas.AccountingRegister_Хоз_Balance?.navigation).toEqual({ Склад: { type: 'Catalog_Склады' } })
+  })
+
+  it('gives none to a row type two registers return with different navigations', () => {
+    expect(index.schemas.Общая_Balance).not.toHaveProperty('navigation')
+  })
+
+  it('narrows with the filter — the closure keeps the record type and its targets — and loads back', () => {
+    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'AccumulationRegister_Товары' })
+    expect(narrowed.schemas.AccumulationRegister_Товары_Balance?.navigation).toEqual(
+      index.schemas.AccumulationRegister_Товары_Balance?.navigation,
+    )
+    expect(parseMetadataIndex(JSON.parse(JSON.stringify(narrowed))).schemas).toEqual(narrowed.schemas)
+    expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).schemas).toEqual(index.schemas)
+  })
+
+  it('judges a row type two registers return on the whole EDMX — a filter keeping one of them changes nothing', () => {
+    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'AccumulationRegister_Товары' })
+    expect(narrowed.functions?.AccumulationRegister_Товары).toHaveProperty('Общие')
+    expect(narrowed.schemas.Общая_Balance).not.toHaveProperty('navigation')
+  })
+
+  it('gives each schema its own navigation object — one changed leaves the others as they were', () => {
+    const built = buildMetadataIndex(model)
+    const balance = built.schemas.AccumulationRegister_Товары_Balance?.navigation
+    if (balance?.Склад === undefined) throw new Error('fixture: Balance lacks Склад')
+    balance.Склад.type = 'Catalog_Другая'
+    expect(built.schemas.AccumulationRegister_Товары_Turnover?.navigation?.Склад?.type).toBe('Catalog_Склады')
+    expect(built.schemas.AccumulationRegister_Товары_RecordType?.navigation?.Склад?.type).toBe('Catalog_Склады')
+  })
+
+  describe('read through the client', () => {
+    // Checked live (GET only): УТ 11.5 `AccumulationRegister_ТоварыНаСкладах/Balance()?$expand=Номенклатура,Склад`
+    // sends the entity under `Номенклатура`, beside `Номенклатура_Key`.
+    const server = setupServer(
+      // The path goes percent-encoded (the Cyrillic, and the `/` inside the one segment `query()` takes).
+      http.get(/Balance/, ({ request }) =>
+        HttpResponse.json({
+          value: [
+            {
+              Номенклатура_Key: '00000000-0000-0000-0000-000000000001',
+              Склад_Key: '00000000-0000-0000-0000-000000000002',
+              Партия_Key: '00000000-0000-0000-0000-000000000003',
+              КоличествоBalance: 3,
+              // Only where the request asked for it, as 1С sends it.
+              ...(new URL(request.url).searchParams.get('$expand') === 'Номенклатура'
+                ? {
+                    Номенклатура: {
+                      Ref_Key: '00000000-0000-0000-0000-000000000001',
+                      Код: '5',
+                      Создан: '2026-01-02T03:04:05',
+                    },
+                  }
+                : {}),
+            },
+          ],
+        }),
+      ),
+    )
+    beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+    afterAll(() => server.close())
+
+    it('an expanded dimension of a Balance row is read with its own schema', async () => {
+      const client = new ODataV3Client({
+        baseUrl: 'http://example.test/odata',
+        auth: BasicAuth({ username: 'u', password: 'p' }),
+        serverTimezone: 'Europe/Moscow',
+        metadataIndex: index,
+      })
+      const { value } = await client
+        .query<Record<string, unknown>>('AccumulationRegister_Товары/Balance()')
+        .expand('Номенклатура')
+        .get()
+      const item = value[0]?.Номенклатура as Record<string, unknown>
+      expect(item.Код).toBe(5) // Edm.Int64 per `int64Mode: 'number'` — schema-less it stayed the string "5"
+      expect(item.Создан).toBeInstanceOf(Date)
+    })
   })
 })
