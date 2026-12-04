@@ -130,6 +130,14 @@ describe('runFetch / runGenerate with a config from code', () => {
     })
   })
 
+  it('runGenerate takes the two shape modes alone — no other key of shape reaches codegen', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    const shape = { int64Mode: 'bigint', metadata: false, include: ['Nothing_*'] }
+    const target = { connection: { ...connection, shape } } as unknown as CodegenTarget
+    await runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets: { x: target } } })
+    expect(existsSync(join(tmp, 'generated/x/catalogs/Валюты.ts'))).toBe(true)
+  })
+
   it('runGenerate takes a bare glob as a list of one, without changing the config', async () => {
     await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
     const target = { connection, include: 'Catalog_*' } as unknown as CodegenTarget
