@@ -1,6 +1,12 @@
 // packages/client/src/client/v3-client.ts
 
-import { assertServiceRoot, type DataShape } from '../connection.js'
+import {
+  assertNoCredentials,
+  assertServerTimezone,
+  assertServiceRoot,
+  assertShape,
+  type DataShape,
+} from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import { requestWithRetry } from '../http/retry.js'
@@ -123,33 +129,19 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
     const baseUrl = opts.baseUrl
-    // A non-empty http(s) URL with no whitespace at its ends, query or fragment —
-    // each would send every request elsewhere (#309, #320); `validateConnection`
-    // checks the same for the Connection path.
+    // The rules `validateConnection` applies to a Connection, from the same
+    // helpers, so a client built directly passes no less: a non-empty http(s)
+    // URL with no whitespace at its ends, query or fragment — each would send
+    // every request elsewhere (#309, #320) —, no credentials in it (#345),
+    // an IANA zone and not a fixed offset (#345), a valid `shape` (#345).
+    // `auth` arrives as a built header: `BasicAuth` refuses a `:` in the name.
     assertServiceRoot(baseUrl, 'opts.baseUrl')
+    assertNoCredentials(baseUrl, 'opts.baseUrl', 'ClientOptions.baseUrl')
     if (!opts.auth) {
       throw new InvalidArgumentError('ClientOptions.auth is required', { argument: 'opts.auth' })
     }
-    if (!opts.serverTimezone) {
-      throw new InvalidArgumentError('ClientOptions.serverTimezone is required (IANA timezone, e.g. "Europe/Moscow")', {
-        argument: 'opts.serverTimezone',
-      })
-    }
-    // Validate IANA timezone validity, not just presence: a bogus zone silently
-    // shifts every DateTime parse/format. `validateConnection` already does this
-    // for the Connection path, but a client built directly via `new
-    // ODataV3Client({...})` would otherwise slip through with a bad zone.
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: opts.serverTimezone })
-    } catch {
-      throw new InvalidArgumentError(
-        'ClientOptions.serverTimezone is not a valid IANA timezone (e.g. "Europe/Moscow")',
-        {
-          argument: 'opts.serverTimezone',
-          received: opts.serverTimezone,
-        },
-      )
-    }
+    assertServerTimezone(opts.serverTimezone, 'opts.serverTimezone', 'ClientOptions.serverTimezone')
+    assertShape(opts.shape, 'opts.shape', 'ODataV3ClientOptions.shape')
     // Checked here as well as at each request (`requestWithRetry`), so a bad
     // policy fails at construction: a `maxRetries: NaN` would retry a
     // persistent 503 forever, `retry: true` fail with a TypeError (#308).

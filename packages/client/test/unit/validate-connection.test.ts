@@ -104,6 +104,58 @@ describe('validateConnection', () => {
   it('accepts optional shape field', () => {
     expect(() => validateConnection({ ...VALID, shape: { int64Mode: 'bigint', dateMode: 'date' } })).not.toThrow()
   })
+
+  // #345: an offset ignores daylight saving — a DST zone set by its offset reads summer DateTimes an hour off.
+  it.each(['+03:00', '+0300', '-05', '+00:00', '-05:00'])('refuses the fixed offset %j as serverTimezone', (tz) => {
+    const e = expectThrow(() => validateConnection({ ...VALID, serverTimezone: tz }))
+    expect(e.argument).toBe('serverTimezone')
+    expect(e.received).toBe(tz)
+    expect(e.message).toMatch(/is a fixed UTC offset, not an IANA timezone/)
+    expect(e.message).toContain('Etc/GMT-3')
+  })
+
+  it.each(['Etc/GMT-3', 'Etc/GMT+5', 'UTC', 'GMT', 'Etc/UTC', 'EST', 'Europe/Kiev'])(
+    'accepts the IANA name %j, fixed-offset Etc zones included',
+    (tz) => {
+      expect(() => validateConnection({ ...VALID, serverTimezone: tz })).not.toThrow()
+    },
+  )
+
+  // #345: Basic auth sends user:password; the server splits at the first ':' (RFC 7617).
+  it('refuses a ":" in auth.username without echoing the name', () => {
+    const e = expectThrow(() => validateConnection({ ...VALID, auth: { username: 'dom:leaked-user', password: 'p' } }))
+    expect(e.argument).toBe('auth.username')
+    expect(e.message).toMatch(/must not contain ":"/)
+    expect(e.message).not.toContain('leaked-user')
+    expect(e.received).toBeUndefined()
+  })
+
+  it('takes a ":" in auth.password', () => {
+    expect(() => validateConnection({ ...VALID, auth: { username: 'u', password: 'a:b' } })).not.toThrow()
+  })
+
+  // #345: a typo in shape left Int64 a string with no error, and the index built with it was refused on load.
+  it.each([
+    [{ int64Mode: 'BigInt' }, 'shape.int64Mode', 'BigInt'],
+    [{ int64Mode: null }, 'shape.int64Mode', null],
+    [{ dateMode: 'Date' }, 'shape.dateMode', 'Date'],
+    [{ dateMode: 1 }, 'shape.dateMode', 1],
+  ])('refuses shape %j', (shape, argument, received) => {
+    const e = expectThrow(() => validateConnection({ ...VALID, shape }))
+    expect(e.argument).toBe(argument)
+    expect(e.received).toBe(received)
+  })
+
+  it.each([null, 'bigint', ['bigint'], 42])('refuses a shape that is no object — %j', (shape) => {
+    const e = expectThrow(() => validateConnection({ ...VALID, shape }))
+    expect(e.argument).toBe('shape')
+    expect(e.message).toMatch(/Connection\.shape must be an object/)
+  })
+
+  it('accepts an empty shape and one with unknown keys, as parseMetadataIndex does', () => {
+    expect(() => validateConnection({ ...VALID, shape: {} })).not.toThrow()
+    expect(() => validateConnection({ ...VALID, shape: { int64Mode: 'string', other: 1 } })).not.toThrow()
+  })
 })
 
 describe('connectionAuth', () => {
@@ -161,6 +213,9 @@ describe('assertConnection', () => {
     [{ ...VALID, baseUrl: 'https://u:p@example.com/odata/' }, 'baseUrl'],
     [{ ...VALID, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...VALID, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
+    [{ ...VALID, serverTimezone: '+03:00' }, 'serverTimezone'],
+    [{ ...VALID, auth: { username: 'a:b', password: '' } }, 'auth.username'],
+    [{ ...VALID, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
   ])('allowEmptyPassword still refuses %j → %s', (bad, argument) => {
     const e = expectThrow(() => assertConnection(bad, { allowEmptyPassword: true, checkTimezone: true }))
     expect(e.argument).toBe(argument)
@@ -184,6 +239,17 @@ describe('assertConnection', () => {
         assertConnection({ ...VALID, serverTimezone }, { allowEmptyPassword: true, checkTimezone: false }),
       ).not.toThrow()
     }
+  })
+
+  // #345: fetchMetadataIndex bakes the shape into the index — checked whatever checkTimezone says.
+  it('without checkTimezone still checks shape', () => {
+    const e = expectThrow(() =>
+      assertConnection(
+        { ...VALID, serverTimezone: undefined, shape: { dateMode: 'Date' } },
+        { allowEmptyPassword: true, checkTimezone: false },
+      ),
+    )
+    expect(e.argument).toBe('shape.dateMode')
   })
 
   it('refuses a non-object', () => {

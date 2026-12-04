@@ -147,6 +147,10 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
     [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...conn, auth: undefined }, 'auth'],
+    // #345: a fixed offset, a ':' in the user name, a typo in shape.
+    [{ ...conn, serverTimezone: '+03:00' }, 'serverTimezone'],
+    [{ ...conn, auth: { username: 'dom:u', password: 'p' } }, 'auth.username'],
+    [{ ...conn, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
   ])('connection %j → %s (#333)', async (bad, argument) => {
     await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
   })

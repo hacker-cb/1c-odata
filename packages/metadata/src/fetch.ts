@@ -201,9 +201,10 @@ export async function fetchMetadataIndex(
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
   // What the download uses, before it — the rules of `validateConnection`
-  // for the object, the root and `auth`, an empty password allowed (a user of
-  // 1С may have one): a missing `auth` or a `null` connection from untyped
-  // code failed as a TypeError (#320, #333). `serverTimezone` is not used
+  // for the object, the root, `auth` and `shape`, an empty password allowed (a
+  // user of 1С may have one): a missing `auth` or a `null` connection from
+  // untyped code failed as a TypeError (#320, #333), a typo in `shape` was
+  // baked into the index (#345). `serverTimezone` is not used
   // here, so not checked: a call without it, to cache the index, still works.
   assertConnection(conn, { allowEmptyPassword: true, checkTimezone: false })
   const baseUrl = conn.baseUrl

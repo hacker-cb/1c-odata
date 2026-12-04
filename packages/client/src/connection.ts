@@ -1,4 +1,4 @@
-import { type AuthOptions, BasicAuth } from './auth/basic.js'
+import { type AuthOptions, assertBasicUsername, BasicAuth } from './auth/basic.js'
 import { InvalidArgumentError } from './errors.js'
 import { normalizeBaseUrl } from './url-builder.js'
 
@@ -17,6 +17,16 @@ export type Int64Mode = 'number' | 'bigint' | 'string'
  * @public
  */
 export type DateMode = 'date' | 'string'
+
+/** Whether `v` is an {@link Int64Mode} — the one rule for a connection's `shape` and a loaded index's. */
+export function isInt64Mode(v: unknown): v is Int64Mode {
+  return v === 'number' || v === 'bigint' || v === 'string'
+}
+
+/** Whether `v` is a {@link DateMode} — the one rule for a connection's `shape` and a loaded index's. */
+export function isDateMode(v: unknown): v is DateMode {
+  return v === 'date' || v === 'string'
+}
 
 /**
  * Data-shape contract — how `Edm.*` types and 1С composites map onto JS values.
@@ -85,7 +95,11 @@ export interface Connection {
    * split; direct `baseUrl` assignments are passed through as-is.
    */
   baseUrl: string
-  /** Basic auth credentials. Use `parseConnectionUrl` to split from a URL with userinfo. */
+  /**
+   * Basic auth credentials. Use `parseConnectionUrl` to split from a URL with
+   * userinfo. `username` cannot hold a `:` — Basic auth splits at the first
+   * one (RFC 7617).
+   */
   auth: {
     username: string
     password: string
@@ -94,7 +108,9 @@ export interface Connection {
    * IANA timezone of the 1С server (e.g., 'Europe/Moscow',
    * 'Asia/Yekaterinburg'). REQUIRED — no default applied. Wrong timezone
    * produces silent DateTime parse drift, so the library forces an explicit
-   * choice rather than guessing.
+   * choice rather than guessing. A fixed UTC offset (`'+03:00'`) is refused:
+   * it ignores daylight saving; a zone that never changes its offset may be
+   * written as its `Etc/GMT…` name (`'Etc/GMT-3'` for UTC+3 — the sign inverted).
    */
   serverTimezone: string
   /**
@@ -102,7 +118,8 @@ export interface Connection {
    * map onto JS values. The single home for `shape` across all paths: codegen
    * bakes it into `__metadata.json`, `fetchMetadataIndex` bakes it into the
    * runtime index, and `clientOptionsFromConnection` forwards it as the
-   * client-level (schema-less) override.
+   * client-level (schema-less) override. `int64Mode` and `dateMode` are
+   * checked against their values — a typo (`'BigInt'`) is refused.
    */
   shape?: DataShape
 }
@@ -234,7 +251,8 @@ const ENCODE_CREDENTIALS_HINT =
  *
  * Throws `InvalidArgumentError` on malformed URL, a scheme other than
  * `http:` / `https:`, missing userinfo, credentials that are not valid
- * percent-encoding, or a query string or fragment (`?…`, `#…` — see
+ * percent-encoding, a user name holding a `:` (written `%3A` — Basic auth
+ * cannot carry it), or a query string or fragment (`?…`, `#…` — see
  * `Connection.baseUrl`; a reserved character in the credentials is
  * percent-encoded: `%3F` for `?`, `%23` for `#`), `argument: 'url'`.
  * Whitespace at the ends of `url` is dropped, as the URL parser drops it: the
@@ -282,6 +300,8 @@ export function parseConnectionUrl(url: string): {
       { argument: 'url' },
     )
   }
+  // A `%3A` in the user name decodes to a `:` Basic auth cannot carry.
+  assertBasicUsername(username, 'url')
   const pathname = normalizeBaseUrl(parsed.pathname)
   const baseUrl = `${parsed.protocol}//${parsed.host}${pathname}`
   return { baseUrl, auth: { username, password } }
@@ -291,6 +311,14 @@ export function parseConnectionUrl(url: string): {
  * Validate a Connection: throws InvalidArgumentError on the first failed
  * check. Use in tests and programmatic flows when constructing Connection
  * manually. CLI `loadConfig` calls this internally.
+ *
+ * Checks, in order: an object; `baseUrl` — a non-empty `http:` / `https:`
+ * service root without userinfo, whitespace at its ends, query or fragment;
+ * `auth.username` — a non-empty string with no `:`; `auth.password` — a
+ * non-empty string; `shape`, when set — a plain object whose `int64Mode` /
+ * `dateMode`, when set, are among their values; `serverTimezone` — an IANA
+ * zone name (`'Europe/Moscow'`, `'UTC'`, `'Etc/GMT-3'`), a fixed offset
+ * (`'+03:00'`) refused.
  *
  * @public
  */
@@ -320,13 +348,7 @@ export function assertConnection(
 
   // A non-empty http(s) URL with no whitespace at its ends, query or fragment (#309, #320).
   assertServiceRoot(conn.baseUrl, 'baseUrl')
-  const parsedUrl = new URL(conn.baseUrl)
-  if (parsedUrl.username || parsedUrl.password) {
-    throw new InvalidArgumentError(
-      'Connection.baseUrl must NOT contain credentials — use parseConnectionUrl() or set auth explicitly',
-      { argument: 'baseUrl' },
-    )
-  }
+  assertNoCredentials(conn.baseUrl, 'baseUrl', 'Connection.baseUrl')
 
   if (!conn.auth || typeof conn.auth !== 'object') {
     throw new InvalidArgumentError('Connection.auth is required', { argument: 'auth' })
@@ -336,6 +358,7 @@ export function assertConnection(
       argument: 'auth.username',
     })
   }
+  assertBasicUsername(conn.auth.username, 'auth.username')
   if (typeof conn.auth.password !== 'string' || (!opts.allowEmptyPassword && conn.auth.password === '')) {
     throw new InvalidArgumentError(
       opts.allowEmptyPassword
@@ -345,19 +368,99 @@ export function assertConnection(
     )
   }
 
+  // Checked with or without `checkTimezone`: `fetchMetadataIndex` bakes the
+  // shape into the index it builds.
+  assertShape(conn.shape, 'shape', 'Connection.shape')
+
   if (!opts.checkTimezone) return
-  if (!conn.serverTimezone || typeof conn.serverTimezone !== 'string') {
-    throw new InvalidArgumentError('Connection.serverTimezone is required (IANA timezone, e.g. "Europe/Moscow")', {
-      argument: 'serverTimezone',
-      received: conn.serverTimezone,
+  assertServerTimezone(conn.serverTimezone, 'serverTimezone', 'Connection.serverTimezone')
+}
+
+/**
+ * Refuse a service root carrying userinfo (`http://user:pass@host/…`): the
+ * credentials go in `auth`, never in the URL that is kept and logged. `url`
+ * is a root {@link assertServiceRoot} accepted. The message carries no part
+ * of the URL.
+ *
+ * Not public API: the rule `validateConnection` and the `ODataV3Client`
+ * constructor share.
+ */
+export function assertNoCredentials(url: string, argument: string, label: string): void {
+  const parsed = new URL(url)
+  if (parsed.username || parsed.password) {
+    throw new InvalidArgumentError(
+      `${label} must NOT contain credentials — use parseConnectionUrl() or set auth explicitly`,
+      { argument },
+    )
+  }
+}
+
+/**
+ * Refuse what is not an IANA timezone name: a missing or non-string value, a
+ * name `Intl` does not know, and a fixed UTC offset (`'+03:00'`, `'+0300'`,
+ * `'-05'`) — Node's `Intl` takes those as zones, but an offset ignores
+ * daylight saving, so a base in a zone with DST would read its summer
+ * `Edm.DateTime` values an hour off, without an error. A zone that never
+ * changes its offset has an IANA name for it (`'Etc/GMT-3'`), accepted.
+ *
+ * Not public API: the rule `validateConnection` and the `ODataV3Client`
+ * constructor share.
+ */
+export function assertServerTimezone(tz: unknown, argument: string, label: string): asserts tz is string {
+  if (!tz || typeof tz !== 'string') {
+    throw new InvalidArgumentError(`${label} is required (IANA timezone, e.g. "Europe/Moscow")`, {
+      argument,
+      received: tz,
     })
   }
+  let resolved: string
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: conn.serverTimezone })
+    resolved = new Intl.DateTimeFormat('en-US', { timeZone: tz }).resolvedOptions().timeZone
   } catch {
-    throw new InvalidArgumentError('Connection.serverTimezone is not a valid IANA timezone', {
-      argument: 'serverTimezone',
-      received: conn.serverTimezone,
+    throw new InvalidArgumentError(`${label} is not a valid IANA timezone (e.g. "Europe/Moscow")`, {
+      argument,
+      received: tz,
+    })
+  }
+  // `Intl` resolves an offset to its `±HH:MM` form, and every zone name to a name.
+  if (resolved.startsWith('+') || resolved.startsWith('-')) {
+    throw new InvalidArgumentError(
+      `${label} is a fixed UTC offset, not an IANA timezone — an offset ignores daylight saving. Name the zone of the 1С server (e.g. "Europe/Moscow"); for a zone that never changes its offset, its Etc name ("Etc/GMT-3" is UTC+3 — the sign inverted)`,
+      { argument, received: tz },
+    )
+  }
+}
+
+/**
+ * Refuse a `shape` that is not a {@link DataShape}: set, it must be a plain
+ * object, its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
+ * `dateMode` one of `'date' | 'string'` where set — the rule
+ * `parseMetadataIndex` applies to an index's `shape`. A typo (`'BigInt'`)
+ * would otherwise leave Int64 a string with no error, and the index built
+ * with it be refused on its next load.
+ *
+ * Not public API: the rule `validateConnection` and the `ODataV3Client`
+ * constructor share.
+ */
+export function assertShape(shape: unknown, argument: string, label: string): void {
+  if (shape === undefined) return
+  if (shape === null || typeof shape !== 'object' || Array.isArray(shape)) {
+    throw new InvalidArgumentError(`${label} must be an object ({ int64Mode?, dateMode? })`, {
+      argument,
+      received: shape,
+    })
+  }
+  const { int64Mode, dateMode } = shape as Record<string, unknown>
+  if (int64Mode !== undefined && !isInt64Mode(int64Mode)) {
+    throw new InvalidArgumentError(`${label}.int64Mode must be 'number', 'bigint' or 'string'`, {
+      argument: `${argument}.int64Mode`,
+      received: int64Mode,
+    })
+  }
+  if (dateMode !== undefined && !isDateMode(dateMode)) {
+    throw new InvalidArgumentError(`${label}.dateMode must be 'date' or 'string'`, {
+      argument: `${argument}.dateMode`,
+      received: dateMode,
     })
   }
 }

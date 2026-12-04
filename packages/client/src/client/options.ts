@@ -10,10 +10,15 @@ export interface ClientOptions {
   /**
    * Service root, e.g. `http://1c.example.com/odata/standard.odata` — no query
    * string or fragment (`InvalidArgumentError`): every request path is
-   * appended to it.
+   * appended to it. No credentials either (`http://user:pass@…` is refused):
+   * they go in `auth`.
    */
   baseUrl: string
-  /** IANA timezone of the 1С server (e.g. 'Europe/Moscow'). REQUIRED. */
+  /**
+   * IANA timezone of the 1С server (e.g. 'Europe/Moscow'). REQUIRED. A fixed
+   * UTC offset (`'+03:00'`) is refused — it ignores daylight saving; a zone
+   * that never changes its offset has an `Etc/GMT…` name (`'Etc/GMT-3'`).
+   */
   serverTimezone: string
 
   /** Authentication strategy. Use `BasicAuth({ username, password })`. */

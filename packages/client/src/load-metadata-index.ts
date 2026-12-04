@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { isDateMode, isInt64Mode } from './connection.js'
 import { MetadataError } from './errors.js'
 import type { MetadataIndex } from './validate.js'
 
@@ -132,12 +133,13 @@ function assertFunctions(v: unknown, filePath: string, path: string): void {
 
 function assertDataShape(v: unknown, filePath: string, path: string): void {
   assertPlainObject(v, filePath, path)
+  // The values `validateConnection` takes in a connection's `shape` (`isInt64Mode` / `isDateMode`).
   const i64 = v.int64Mode
-  if (i64 !== undefined && i64 !== 'number' && i64 !== 'bigint' && i64 !== 'string') {
+  if (i64 !== undefined && !isInt64Mode(i64)) {
     fail(filePath, `${path}.int64Mode`, "'number' | 'bigint' | 'string'", i64)
   }
   const dm = v.dateMode
-  if (dm !== undefined && dm !== 'date' && dm !== 'string') {
+  if (dm !== undefined && !isDateMode(dm)) {
     fail(filePath, `${path}.dateMode`, "'date' | 'string'", dm)
   }
 }
