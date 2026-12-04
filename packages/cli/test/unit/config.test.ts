@@ -1,6 +1,6 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { InvalidArgumentError } from '@1c-odata/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadConfig } from '../../src/config.js'
@@ -252,13 +252,59 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     writeFileSync(join(tmp, 'custom.config.ts'), `export default { targets: { z: { connection: ${VALID_CONN} } } }`)
     const result = await loadConfig({ cwd: tmp, configFile: './custom.config' })
     expect(Object.keys(result.config.targets)).toEqual(['z'])
-    expect(result.configFile).toBe(join(tmp, 'custom.config.ts'))
+    expectSameFile(result.configFile, join(tmp, 'custom.config.ts'))
+  })
+
+  it('never takes a file of the same name under .config/ for an explicit configFile', async () => {
+    mkdirSync(join(tmp, '.config'))
+    writeFileSync(
+      join(tmp, '.config', 'trade.ts'),
+      `export default { targets: { old: { connection: ${VALID_CONN} } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp, configFile: './trade.ts' }))
+    expect(err.message).toBe(`Config file not found: ${join(tmp, 'trade.ts')}`)
+  })
+
+  it('refuses a missing explicit configFile before loading what an rc file extends', async () => {
+    writeFileSync(join(tmp, 'side-effect.config.ts'), `throw new Error('extended layer was loaded')`)
+    writeFileSync(join(tmp, '.1c-odatarc'), `${RC}extends=./side-effect.config.ts\n`)
+    const err = await rejection(loadConfig({ cwd: tmp, configFile: './typo.ts' }))
+    expect(err.message).toBe(`Config file not found: ${join(tmp, 'typo.ts')}`)
+  })
+
+  it('names an explicit configFile that exists but has no extension c12 could load', async () => {
+    writeFileSync(join(tmp, 'prod'), RC)
+    const err = await rejection(loadConfig({ cwd: tmp, configFile: './prod' }))
+    expect(err.message).toMatch(/^Config file .*prod has no extension — c12 loads \.js, /)
+  })
+
+  it('refuses an explicit directory, which c12 would not load', async () => {
+    mkdirSync(join(tmp, 'sub'))
+    writeFileSync(
+      join(tmp, 'sub', '1c-odata.config.ts'),
+      `export default { targets: { sub: { connection: ${VALID_CONN} } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp, configFile: './sub' }))
+    expect(err.message).toBe(`Config file ${join(tmp, 'sub')} is a directory — name the config file in it`)
   })
 
   it('without an explicit configFile still takes the targets of an rc file alone', async () => {
     writeFileSync(join(tmp, '.1c-odatarc'), RC)
     const result = await loadConfig({ cwd: tmp })
     expect(result.config.targets.rc?.connection.baseUrl).toBe('http://example.test/odata')
+    expect(result.configFile).toBe(join(tmp, '.1c-odatarc'))
+  })
+
+  it('names the rc file when it alone is there and declares no target', async () => {
+    writeFileSync(join(tmp, '.1c-odatarc'), 'target.rc.connection.baseUrl=http://example.test/odata\n')
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err.message).toBe(`Config at ${join(tmp, '.1c-odatarc')} must declare at least one target`)
+  })
+
+  it('reads the directory once, as given relative to the process cwd', async () => {
+    writeFileSync(join(tmp, '1c-odata.config.ts'), `export default { targets: { r: { connection: ${VALID_CONN} } } }`)
+    const result = await loadConfig({ cwd: relative(process.cwd(), tmp) })
+    expect(Object.keys(result.config.targets)).toEqual(['r'])
   })
 
   it('with neither a config file nor targets says no config file was found', async () => {
@@ -269,14 +315,15 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
   it('names the loaded file when it declares no target', async () => {
     writeFileSync(join(tmp, '1c-odata.config.ts'), `export default { targets: {} }`)
     const err = await rejection(loadConfig({ cwd: tmp }))
-    expect(err.message).toBe(`Config at ${join(tmp, '1c-odata.config.ts')} must declare at least one target`)
+    const named = /^Config at (.+) must declare at least one target$/.exec(err.message)?.[1]
+    expectSameFile(named, join(tmp, '1c-odata.config.ts'))
   })
 
   describe('NODE_ENV from .env files', () => {
     const LAYERED = `export default {
   targets: { x: { connection: ${VALID_CONN}, include: ['Catalog_A'] } },
   $production: { targets: { x: { include: ['Catalog_P'] } } },
-  $env: { staging: { targets: { x: { include: ['Catalog_S'] } } } },
+  $env: { staging: { targets: { x: { include: ['Catalog_S'] } } }, qa: { targets: { x: { include: ['Catalog_Q'] } } } },
 }`
     let saved: string | undefined
     beforeEach(() => {
@@ -285,9 +332,6 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
       writeFileSync(join(tmp, '1c-odata.config.ts'), LAYERED)
     })
     afterEach(() => {
-      // c12 records the keys its dotenv loader set, and lets a later load
-      // overwrite them — forget NODE_ENV so the next test starts as a fresh process would.
-      globalThis.__c12_dotenv_vars__?.get(process.env)?.delete('NODE_ENV')
       if (saved === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = saved
     })
@@ -300,9 +344,9 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
 
     it('.env.local over .env selects the $env.<name> layer', async () => {
       writeFileSync(join(tmp, '.env'), 'NODE_ENV=production\n')
-      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=staging\n')
+      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=qa\n')
       const { config } = await loadConfig({ cwd: tmp })
-      expect(config.targets.x?.include).toEqual(['Catalog_S'])
+      expect(config.targets.x?.include).toEqual(['Catalog_Q'])
     })
 
     it('a NODE_ENV already set in the process environment wins over .env.local', async () => {
@@ -311,6 +355,28 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
       const { config } = await loadConfig({ cwd: tmp })
       expect(config.targets.x?.include).toEqual(['Catalog_S'])
       expect(process.env.NODE_ENV).toBe('staging')
+    })
+
+    it('a NODE_ENV the caller sets between two calls wins over the one the first call loaded', async () => {
+      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=production\n')
+      expect((await loadConfig({ cwd: tmp })).config.targets.x?.include).toEqual(['Catalog_P'])
+      process.env.NODE_ENV = 'staging'
+      expect((await loadConfig({ cwd: tmp })).config.targets.x?.include).toEqual(['Catalog_S'])
+      expect(process.env.NODE_ENV).toBe('staging')
+    })
+
+    it('a second call for another project drops what the first loaded from its files', async () => {
+      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=production\nONEC_FIRST_ONLY=1\n')
+      expect((await loadConfig({ cwd: tmp })).config.targets.x?.include).toEqual(['Catalog_P'])
+      const other = realpathSync(mkdtempSync(join(tmpdir(), '1c-odata-cli-')))
+      try {
+        writeFileSync(join(other, '1c-odata.config.ts'), LAYERED)
+        expect((await loadConfig({ cwd: other })).config.targets.x?.include).toEqual(['Catalog_A'])
+        expect(process.env.NODE_ENV).toBeUndefined()
+        expect(process.env.ONEC_FIRST_ONLY).toBeUndefined()
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
     })
   })
 
@@ -332,6 +398,7 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
   it.each([
     ['an empty string', `['Catalog_*', '']`, 1],
     ['a number', `[42]`, 0],
+    ['whitespace at an end', `['Catalog_A', 'Catalog_* ']`, 1],
   ])('refuses an include holding %s, naming the entry', async (_label, include, index) => {
     writeFileSync(
       join(tmp, '1c-odata.config.ts'),
@@ -341,8 +408,14 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     expect(err).toBeInstanceOf(InvalidArgumentError)
     expect((err as InvalidArgumentError).argument).toBe('include')
     expect(err.message).toBe(
-      `Target "trade": include[${index}] must be a non-empty string — an entity-type name or a glob`,
+      `Target "trade": include[${index}] must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
     )
+  })
+
+  it('takes include[]= from an rc file as a list', async () => {
+    writeFileSync(join(tmp, '.1c-odatarc'), `${RC}targets.rc.include[]=Catalog_*\ntargets.rc.include[]=Document_*\n`)
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.rc?.include).toEqual(['Catalog_*', 'Document_*'])
   })
 
   it('refuses include: true from an rc file', async () => {
@@ -465,3 +538,9 @@ describe('loadConfig — config layers replace arrays (#321)', () => {
     expect(c.targets.x?.connection.baseUrl).toBe('http://example.test/odata')
   })
 })
+
+/** Two paths of one file — compared by their real paths, which differ in form across platforms (`/private/var`, `RUNNER~1`). */
+function expectSameFile(actual: string | undefined, expected: string): void {
+  expect(actual).toBeDefined()
+  expect(realpathSync.native(actual as string)).toBe(realpathSync.native(expected))
+}
