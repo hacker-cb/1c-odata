@@ -463,6 +463,35 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s.calls()).toBe(0)
   })
 
+  it('a timeout that is not a finite non-negative number is an InvalidArgumentError before any request (#352)', async () => {
+    const s = stub(ok)
+    const conn = { baseUrl: base.baseUrl, auth: { username: 'u', password: 'p' }, serverTimezone: 'UTC' }
+    // `null` included: refused, not taken for the default 120 s.
+    for (const timeout of [Number.NaN, -1, Number.POSITIVE_INFINITY, '30s', '120000', null]) {
+      for (const call of [
+        () => fetchMetadataXml({ ...base, timeout: timeout as number }),
+        () => fetchMetadataIndex(conn, { timeout: timeout as number }),
+      ]) {
+        const err = await call().catch((e: unknown) => e)
+        expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'timeout' })
+        expect(Object.is((err as { received: unknown }).received, timeout)).toBe(true)
+      }
+    }
+    expect(s.calls()).toBe(0)
+  })
+
+  it('timeout: 0 downloads with no timeout — no timer of 120 000 ms or any other', async () => {
+    const s = stub(ok)
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      await expect(fetchMetadataXml({ ...base, timeout: 0 })).resolves.toContain('Edmx')
+      expect(spy.mock.calls.filter(([, ms]) => ms === 120_000 || ms === 30_000)).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
+    expect(s.calls()).toBe(1)
+  })
+
   it('gives up after maxRetries and throws the last attempt’s error', async () => {
     const s = stub(status(502), status(502), status(503))
     const err = await fetchMetadataXml({ ...base, retry: { ...fast, maxRetries: 2 } }).catch((e: unknown) => e)

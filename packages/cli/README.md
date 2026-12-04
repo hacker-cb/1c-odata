@@ -68,7 +68,7 @@ Both commands default to **all** targets; pass `-t` to pick one. A `--config` pa
 |---|---|---|
 | `metadataDir` | `./metadata` | where `<target>.xml` snapshots are written / read |
 | `generatedDir` | `./generated` | where generated TS lands (`<target>/<kind>/<Name>.ts`) |
-| `fetchTimeout` | `120_000` | `1c-odata fetch` timeout in ms, per attempt (per-target override available) |
+| `fetchTimeout` | `120_000` | `1c-odata fetch` timeout in ms, per attempt (per-target override available); `0` = none, anything but a finite non-negative number is refused |
 | `fetchRetry` | `DEFAULT_METADATA_RETRY_POLICY` | retry policy of the `$metadata` download (per-target override available); `false` — a single attempt |
 
 By default `1c-odata fetch` retries a network failure or a `502` / `503` up to 3 times (`DEFAULT_METADATA_RETRY_POLICY` from `@1c-odata/metadata`). `fetchTimeout` bounds each attempt, so a stand answering `503` slowly can hold a target for up to 4 × `fetchTimeout`, plus the pauses between attempts (up to 1.4 s in all). To bound a CI run, set `fetchRetry: false`, or a policy of your own — `{ ...DEFAULT_METADATA_RETRY_POLICY, maxRetries: 1 }` (importing it from the config file takes `@1c-odata/metadata` as a direct dependency of your project). A policy with an invalid field fails `loadConfig` with an `InvalidArgumentError` naming it.

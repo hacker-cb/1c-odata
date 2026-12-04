@@ -380,6 +380,54 @@ describe('runFetch', () => {
     spy.mockRestore()
   })
 
+  // `runFetch` takes a config from code too: `null` is refused at either level, not
+  // replaced by the next default (#352) — before any download.
+  it('refuses a null or non-numeric fetchTimeout at either level before any download (#352)', async () => {
+    const spy = vi.spyOn(metadata, 'fetchMetadataXml').mockResolvedValue('<edmx:Edmx/>')
+    const connection = {
+      baseUrl: 'http://example.test/odata',
+      auth: { username: 'u', password: 'p' },
+      serverTimezone: 'Europe/Moscow',
+    }
+    for (const bad of [null, '30s', Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+      const atConfig = await rejection(
+        runFetch({ cwd: tmp, config: { fetchTimeout: bad as number, targets: { x: { connection } } } }),
+      )
+      expect(atConfig).toMatchObject({ name: 'InvalidArgumentError', argument: 'fetchTimeout' })
+      const atTarget = await rejection(
+        runFetch({
+          cwd: tmp,
+          config: { fetchTimeout: 10_000, targets: { x: { connection, fetchTimeout: bad as number } } },
+        }),
+      )
+      expect(atTarget).toMatchObject({ name: 'InvalidArgumentError', argument: 'fetchTimeout' })
+      expect((atTarget as Error).message).toMatch(/^Target "x": /)
+    }
+    expect(spy).not.toHaveBeenCalled()
+    spy.mockRestore()
+  })
+
+  it('passes fetchTimeout 0 through as no timeout', async () => {
+    const spy = vi.spyOn(metadata, 'fetchMetadataXml').mockResolvedValueOnce('<edmx:Edmx/>')
+    await runFetch({
+      cwd: tmp,
+      config: {
+        fetchTimeout: 0,
+        targets: {
+          x: {
+            connection: {
+              baseUrl: 'http://example.test/odata',
+              auth: { username: 'u', password: 'p' },
+              serverTimezone: 'Europe/Moscow',
+            },
+          },
+        },
+      },
+    })
+    expect(spy.mock.calls[0]?.[0]?.timeout).toBe(0)
+    spy.mockRestore()
+  })
+
   it('falls back to config-level fetchTimeout when no per-target override is set', async () => {
     const spy = vi.spyOn(metadata, 'fetchMetadataXml').mockResolvedValueOnce('<edmx:Edmx/>')
     await runFetch({

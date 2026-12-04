@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path'
 import { connectionAuth } from '@1c-odata/client'
-import { assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertRetryPolicy, assertTimeout } from '@1c-odata/client/internal'
 import { fetchMetadataXml } from '@1c-odata/metadata'
 import { mapWithConcurrency } from '../concurrency.js'
 import type { CodegenConfig } from '../config.js'
@@ -22,10 +22,13 @@ export interface RunFetchOptions {
 
 /** Run `1c-odata fetch` — download `$metadata` for one or all targets, writing each to `<metadataDir>/<target>.xml`. */
 export async function runFetch(opts: RunFetchOptions): Promise<void> {
-  // The config-level policy too, before any download, as `loadConfig` checks it.
+  // The config-level policy and timeout too, before any download, as `loadConfig`
+  // checks them. `=== undefined`, not `??`: a `null` is refused, not taken for the default (#352).
   assertRetryPolicy(opts.config.fetchRetry, 'fetchRetry')
+  const configTimeout = opts.config.fetchTimeout
+  assertTimeout(configTimeout, 'fetchTimeout')
   const metadataDir = resolve(opts.cwd, opts.config.metadataDir ?? './metadata')
-  const defaultTimeout = opts.config.fetchTimeout ?? 120_000
+  const defaultTimeout = configTimeout === undefined ? 120_000 : configTimeout
   const targets = pickTargets(opts.config.targets, opts.target)
 
   // Download targets concurrently (bounded). A base's `$metadata` is 10+ MB /
@@ -42,11 +45,12 @@ export async function runFetch(opts: RunFetchOptions): Promise<void> {
       // `undefined` at both levels leaves fetchMetadataXml its default policy;
       // `=== undefined`, not `??`, so a target's `null` is checked, not skipped.
       const own = target.fetchRetry
+      const ownTimeout = target.fetchTimeout
       const retry = own === undefined ? opts.config.fetchRetry : own
       const xml = await fetchMetadataXml({
         baseUrl: target.connection.baseUrl,
         auth: connectionAuth(target.connection),
-        timeout: target.fetchTimeout ?? defaultTimeout,
+        timeout: ownTimeout === undefined ? defaultTimeout : ownTimeout,
         ...(retry !== undefined ? { retry } : {}),
       })
       await writeOneFile(join(metadataDir, `${name}.xml`), xml)

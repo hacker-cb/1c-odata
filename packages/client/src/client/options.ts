@@ -38,10 +38,12 @@ export interface ClientOptions {
    * **Omitting this option entirely disables the timeout** — requests wait
    * indefinitely. Set `0` to explicitly disable. There is NO hidden default
    * cap; production code should set a reasonable value (e.g. `30_000`).
-   * A value above `2³¹ − 1` ms (about 24.8 days) — `Infinity` included — is
-   * capped at it, the longest delay a Node timer keeps; `TimeoutError.timeoutMs`
-   * then reports the capped value. A value that is not a positive number
-   * (negative, `NaN`) disables the timeout, as `0` does.
+   * A finite value above `2³¹ − 1` ms (about 24.8 days) is capped at it, the
+   * longest delay a Node timer keeps; `TimeoutError.timeoutMs` then reports
+   * the capped value. Anything but a finite non-negative number — `null`, a
+   * string, `NaN`, a negative number, `Infinity` — is an `InvalidArgumentError`
+   * (`argument: 'opts.timeout'`) when the client is created: none of them
+   * means "no timeout", only `0` or leaving it out does.
    *
    * It bounds the exchange with 1С, `beforeRequest` included. It does not
    * bound `afterResponse` on a buffered call — the response is read by then
@@ -76,13 +78,18 @@ export interface RequestOptions {
    * `AbortSignal.any`: either one aborts the call, a retry's pause included.
    */
   signal?: AbortSignal
-  /** Override timeout. `0` = disable. What it bounds: `ClientOptions.timeout`. */
+  /**
+   * Override timeout. `0` = disable; `undefined` = the client's. What it
+   * bounds and what it takes: `ClientOptions.timeout` — any other value fails
+   * the call with an `InvalidArgumentError` (`argument: 'timeout'`) before any
+   * request.
+   */
   timeout?: number
   /**
-   * Override retry policy. `false` = disable retries for this call. On a call
-   * that retries, an invalid policy fails it with an `InvalidArgumentError`
-   * before any request; `.raw()` and `readStream` make a single attempt and
-   * ignore it.
+   * Override retry policy. `false` = disable retries for this call;
+   * `undefined` = the client's. On a call that retries, an invalid policy
+   * fails it with an `InvalidArgumentError` before any request; `.raw()` and
+   * `readStream` make a single attempt and ignore it.
    */
   retry?: RetryPolicy | false
 }
@@ -202,6 +209,31 @@ export function assertRetryPolicy(value: unknown, argument: string): asserts val
     fail('retryableMethods', `an array of ${METHOD_NAMES.join(' / ')}`)
   }
   if (p.jitter !== 'full' && p.jitter !== 'none') fail('jitter', `'full' or 'none'`)
+}
+
+/**
+ * Check a request timeout — `ClientOptions.timeout`, `RequestOptions.timeout`,
+ * the `$metadata` download's `timeout`, the CLI's `fetchTimeout` — before any
+ * request is made under it: `undefined` (the caller's default) or a finite
+ * non-negative number of milliseconds, `0` meaning no timeout. Throws
+ * `InvalidArgumentError` naming `argument` otherwise — `null`, a string
+ * (`'30s'`, `'30000'`), `NaN`, a negative number and `Infinity` included.
+ * Without it the transport, which starts its timer only for a positive
+ * number, took every such value for "no timeout", and a call to a base that
+ * stopped answering hung for good (#352).
+ *
+ * Not public API: reached through the `/internal` subpath of this package. It
+ * carries no internal-marker JSDoc tag on purpose — `stripInternal` would drop
+ * it from the `.d.ts` that subpath re-exports.
+ */
+export function assertTimeout(value: unknown, argument: string): asserts value is number | undefined {
+  if (value === undefined) return
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new InvalidArgumentError(
+      `${argument} must be a finite non-negative number of milliseconds (0 = no timeout), or left out`,
+      { argument, received: value },
+    )
+  }
 }
 
 /**

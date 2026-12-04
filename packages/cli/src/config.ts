@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
-import { assertConnection, assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy, assertTimeout } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
 import { normalizeInclude } from './codegen/name-filter.js'
 
@@ -22,7 +22,7 @@ export interface CodegenTarget {
   connection: Connection
   /** Whitelist of entity-type names. Globs supported (`Catalog_*`). Closure auto-expands. */
   include?: string[]
-  /** Per-target override of `fetchTimeout` (ms) for `1c-odata fetch`. */
+  /** Per-target override of `fetchTimeout` (ms) for `1c-odata fetch`; what it takes: `CodegenConfig.fetchTimeout`. */
   fetchTimeout?: number
   /**
    * Per-target override of `fetchRetry` for `1c-odata fetch` — `false` here
@@ -46,7 +46,11 @@ export interface CodegenConfig {
   /** Directory for generated TS files. Default: `./generated`. */
   generatedDir?: string
   /**
-   * Default timeout for `1c-odata fetch` (ms), per attempt. Default: `120_000`.
+   * Default timeout for `1c-odata fetch` (ms), per attempt. Default: `120_000`;
+   * `0` = no timeout. A finite non-negative number — anything else (`null`,
+   * `'30s'` from a `.1c-odatarc`, `NaN`, a negative number, `Infinity`) is an
+   * `InvalidArgumentError` (`argument: 'fetchTimeout'`), at either level.
+   * Checked by `loadConfig`.
    */
   fetchTimeout?: number
   /**
@@ -103,7 +107,7 @@ export interface LoadResult {
 }
 
 /**
- * Validate one codegen target — its connection and its `fetchRetry` —
+ * Validate one codegen target — its connection, `fetchTimeout` and `fetchRetry` —
  * re-throwing as a prefixed `InvalidArgumentError` so CLI output names the bad
  * record and callers keep the typed class identity (C-4 contract).
  */
@@ -118,7 +122,7 @@ function validateTarget(name: string, target: CodegenTarget): void {
 /**
  * Check one codegen target by the rules `loadConfig` applies — a
  * `connection` that passes `validateConnection`, an
- * `include` that passes `normalizeInclude`, a `fetchRetry` policy — the error
+ * `include` that passes `normalizeInclude`, a `fetchTimeout`, a `fetchRetry` policy — the error
  * naming the target. Returns the target with `include` normalized (a bare
  * glob as a list of one), the target given where nothing changes; the target
  * itself is not changed. `runFetch` and `runGenerate` check a config from code
@@ -139,6 +143,7 @@ export function checkTarget(name: string, target: CodegenTarget, opts: { allowEm
     if (opts.allowEmptyPassword) assertConnection(connection, { allowEmptyPassword: true, checkTimezone: true })
     else validateConnection(connection)
     const include = normalizeInclude(target.include)
+    assertTimeout(fetchTimeout, 'fetchTimeout')
     assertRetryPolicy(fetchRetry, 'fetchRetry')
     if (include === target.include || include === undefined) return target
     // The fields by name: a spread drops a getter on a class's prototype.
@@ -313,6 +318,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *     userinfo, non-empty auth, valid IANA serverTimezone)
  *   - each `target.include` is a list of non-empty strings with no
  *     whitespace at their ends (a single such string is taken as a list of one)
+ *   - `fetchTimeout`, config-level and per target, is a finite non-negative
+ *     number
  *   - `fetchRetry`, config-level and per target, is `false` or a whole
  *     `RetryPolicy`
  *
@@ -371,6 +378,7 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
         : `No 1c-odata.config.{ts,js,mjs} found in ${cwd}`,
     )
   }
+  assertTimeout(config.fetchTimeout, 'fetchTimeout')
   assertRetryPolicy(config.fetchRetry, 'fetchRetry')
   // Validate each target's connection — per-target so CLI output names the
   // bad record (see validateTarget).
