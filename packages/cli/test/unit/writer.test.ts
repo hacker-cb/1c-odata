@@ -63,6 +63,29 @@ describe('writeFiles — every path stays under the root', () => {
     },
   )
 
+  it('refuses a path with a NUL byte, and two paths that differ by case alone — nothing written', async () => {
+    const root = join(tmp, 'out')
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['a.ts', 'a'],
+          ['b\u0000.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/nothing written/)
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['catalogs/Index.ts', 'a'],
+          ['catalogs/index.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/case-insensitive file system — nothing written/)
+    expect(existsSync(root)).toBe(false)
+  })
+
   it('keeps a name that only starts with two dots', async () => {
     await writeFiles(tmp, new Map([['..x.ts', 'a']]))
     expect(readFileSync(join(tmp, '..x.ts'), 'utf8')).toBe('a')

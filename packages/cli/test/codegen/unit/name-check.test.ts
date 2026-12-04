@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseEdmx } from '@1c-odata/metadata'
+import { MetadataError, parseEdmx } from '@1c-odata/metadata'
 import { describe, expect, it } from 'vitest'
 import { generate } from '../../../src/codegen/index.js'
 import { assertIdentifierNames } from '../../../src/codegen/name-check.js'
@@ -22,16 +22,30 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a quote in a property name', 'Name="Code" Type="Edm.String"', `Name="Code'] }; evil(); //" Type="Edm.String"`],
     ['a brace in a navigation name', 'NavigationProperty Name="Склад"', 'NavigationProperty Name="Склад}"'],
     ['a bad type reference', 'Type="Edm.Double"', 'Type="Edm.Double;x"'],
+    ['a letter-like digit TS does not take', 'Name="Catalog_Склады"', 'Name="Catalog_Склады²"'],
+    ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
+    [
+      'a collection where one type goes',
+      'Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"',
+      'Type="Collection(StandardODATA.Catalog_Склады)" Multiplicity="0..1"',
+    ],
   ])('refuses %s, naming it', (_what, from, to) => {
     const xml = fixture.replace(from, to)
     expect(xml).not.toBe(fixture)
-    expect(() => generate({ metadata: xml })).toThrow(/not 1С identifiers .* nothing written/)
+    let error: unknown
+    try {
+      generate({ metadata: xml })
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeInstanceOf(MetadataError)
+    expect((error as Error).message).toMatch(/not 1С identifiers .* refusing to generate/)
   })
 
   it('names each offender and where it stands', () => {
     const xml = fixture.replace('NavigationProperty Name="Склад"', 'NavigationProperty Name="Склад}"')
     expect(() => generate({ metadata: xml })).toThrow(
-      'EntityType AccumulationRegister_Товары_RecordType: NavigationProperty "Склад}"',
+      'EntityType "AccumulationRegister_Товары_RecordType": NavigationProperty "Склад}"',
     )
   })
 

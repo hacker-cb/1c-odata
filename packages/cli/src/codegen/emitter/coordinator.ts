@@ -148,7 +148,7 @@ export function generate(input: GenerateInput): GenerateResult {
     files.set(`${folder}/${fileName}.ts`, body)
     populatedKinds.add(kind)
     // A header named `index` shares its path with the folder's re-export file, which overwrites it.
-    if (fileName !== 'index') {
+    if (fileName.toLowerCase() !== 'index') {
       emittedEntities.add(e.name)
       for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
     }
