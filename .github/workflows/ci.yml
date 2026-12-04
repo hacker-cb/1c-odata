@@ -311,13 +311,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      # Write tests only — the live suite ran in `test-live` (this job needs it),
-      # and `test:integration:write` no longer turbo-depends on it: running it
-      # again here downloaded every `$metadata` (~15 MB each) a second time on
-      # the shared stand, and timed out there. No example types either — the
-      # write tests read none (the enum-roundtrip live test did).
+      # Write tests only. `test:integration:write` turbo-depends on
+      # `test:integration:live`, so a local `pnpm turbo test:integration:write`
+      # writes only once the live suite passed; here that suite already passed
+      # in `test-live` (this job needs it), and running it again downloaded
+      # every `$metadata` (~15 MB each) a second time on the shared stand, and
+      # timed out there. `--only` runs the named task without its dependencies
+      # — `^build` among them: the packages' `prepare` built `dist/` at
+      # `pnpm install`. No example types either: the write tests read none
+      # (the enum-roundtrip live test did).
       - name: Write integration tests (gate 9)
-        run: pnpm turbo test:integration:write --filter='./packages/*'
+        run: pnpm turbo test:integration:write --only --filter='./packages/*'
         env:
           ONEC_TESTS_ALLOW_WRITES: 'true'
           ONEC_TRADE_V11_5_URL: ${{ secrets.ONEC_TRADE_V11_5_URL }}
