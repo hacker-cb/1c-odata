@@ -287,9 +287,6 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
   })
 
   it.each([
-    [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
-    [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
-    [{ ...conn, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
     [{ ...conn, auth: undefined }, 'auth'],
     [{ ...conn, auth: { password: 'p' } }, 'auth.username'],
     [{ ...conn, auth: { username: 'u' } }, 'auth.password'],
@@ -307,6 +304,13 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
       expect(requests).toBe(0)
     },
   )
+
+  // Not used by the download — a call without it, to cache the index, works as before.
+  it.each([undefined, '', 'Mars/Phobos'])('does not check serverTimezone — %j', async (serverTimezone) => {
+    const index = await fetchMetadataIndex({ ...conn, serverTimezone } as never)
+    expect(index.entitySetToType['Catalog_X']).toBe('Catalog_X')
+    expect(requests).toBe(1)
+  })
 
   it('takes a user of 1С with an empty password', async () => {
     const index = await fetchMetadataIndex({ ...conn, auth: { username: 'Admin', password: '' } })

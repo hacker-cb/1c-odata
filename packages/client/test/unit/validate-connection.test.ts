@@ -147,8 +147,8 @@ describe('assertConnection', () => {
 
   it('allowEmptyPassword takes a user with an empty password; without it, refused as validateConnection refuses it', () => {
     const empty = { ...VALID, auth: { username: 'Admin', password: '' } }
-    expect(() => assertConnection(empty, { allowEmptyPassword: true })).not.toThrow()
-    const e = expectThrow(() => assertConnection(empty, { allowEmptyPassword: false }))
+    expect(() => assertConnection(empty, { allowEmptyPassword: true, checkTimezone: true })).not.toThrow()
+    const e = expectThrow(() => assertConnection(empty, { allowEmptyPassword: false, checkTimezone: true }))
     expect(e.argument).toBe('auth.password')
     expect(e.message).toBe('Connection.auth.password must be a non-empty string')
   })
@@ -162,28 +162,43 @@ describe('assertConnection', () => {
     [{ ...VALID, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...VALID, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
   ])('allowEmptyPassword still refuses %j → %s', (bad, argument) => {
-    const e = expectThrow(() => assertConnection(bad, { allowEmptyPassword: true }))
+    const e = expectThrow(() => assertConnection(bad, { allowEmptyPassword: true, checkTimezone: true }))
     expect(e.argument).toBe(argument)
   })
 
   it('names a non-string password under allowEmptyPassword', () => {
     const e = expectThrow(() =>
-      assertConnection({ ...VALID, auth: { username: 'u', password: null } }, { allowEmptyPassword: true }),
+      assertConnection(
+        { ...VALID, auth: { username: 'u', password: null } },
+        { allowEmptyPassword: true, checkTimezone: true },
+      ),
     )
     expect(e.message).toBe(
       'Connection.auth.password must be a string — an empty one for a user of 1С without a password',
     )
   })
 
+  it('without checkTimezone does not look at serverTimezone', () => {
+    for (const serverTimezone of [undefined, '', 'Mars/Phobos']) {
+      expect(() =>
+        assertConnection({ ...VALID, serverTimezone }, { allowEmptyPassword: true, checkTimezone: false }),
+      ).not.toThrow()
+    }
+  })
+
   it('refuses a non-object', () => {
     for (const bad of [null, undefined, 'x']) {
-      expect(() => assertConnection(bad, { allowEmptyPassword: true })).toThrow(/^Connection must be an object$/)
+      expect(() => assertConnection(bad, { allowEmptyPassword: true, checkTimezone: true })).toThrow(
+        /^Connection must be an object$/,
+      )
     }
   })
 
   it('checks in validateConnection’s order — the password before the timezone', () => {
     const bad = { ...VALID, auth: { username: 'u', password: '' }, serverTimezone: 'Mars/Phobos' }
     expect(expectThrow(() => validateConnection(bad)).argument).toBe('auth.password')
-    expect(expectThrow(() => assertConnection(bad, { allowEmptyPassword: true })).argument).toBe('serverTimezone')
+    expect(expectThrow(() => assertConnection(bad, { allowEmptyPassword: true, checkTimezone: true })).argument).toBe(
+      'serverTimezone',
+    )
   })
 })

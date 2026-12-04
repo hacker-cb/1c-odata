@@ -145,6 +145,7 @@ describe('createDynamicClient checks its input before the download (#320)', () =
   it.each([
     [{ ...conn, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
     [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
+    [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...conn, auth: undefined }, 'auth'],
   ])('connection %j → %s (#333)', async (bad, argument) => {
     await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
