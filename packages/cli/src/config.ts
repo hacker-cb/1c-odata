@@ -1,6 +1,7 @@
+import { resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
 import { assertRetryPolicy } from '@1c-odata/client/internal'
-import { loadConfig as c12Load } from 'c12'
+import { loadConfig as c12Load, setupDotenv } from 'c12'
 
 /**
  * A single codegen target — a {@link Connection} plus build-only options. The
@@ -107,6 +108,7 @@ function validateTarget(name: string, target: CodegenTarget): void {
   }
   try {
     validateConnection(target.connection)
+    assertInclude(target.include)
     assertRetryPolicy(target.fetchRetry, 'fetchRetry')
   } catch (e) {
     if (e instanceof InvalidArgumentError) {
@@ -116,6 +118,29 @@ function validateTarget(name: string, target: CodegenTarget): void {
       throw new InvalidArgumentError(`Target "${name}": ${e.message}`, opts)
     }
     throw e
+  }
+}
+
+/**
+ * `include` is absent or a list of non-empty strings — `[]` included: no
+ * whitelist, the whole base. Anything else from an rc file or untyped JS —
+ * `include: true`, a bare `'Catalog_*'` — would reach the name filter, which
+ * reads `.length` off it, and generate the whole base or fail later (#334).
+ */
+function assertInclude(include: unknown): void {
+  if (include === undefined) return
+  if (!Array.isArray(include)) {
+    throw new InvalidArgumentError('include must be a list of entity-type names or globs (e.g. ["Catalog_*"])', {
+      argument: 'include',
+      received: include,
+    })
+  }
+  const bad = include.findIndex((name) => typeof name !== 'string' || name === '')
+  if (bad !== -1) {
+    throw new InvalidArgumentError(`include[${bad}] must be a non-empty string — an entity-type name or a glob`, {
+      argument: 'include',
+      received: include[bad],
+    })
   }
 }
 
@@ -176,13 +201,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *
  * Auto-sources `.env` then `.env.local` (relative to `cwd`) before evaluating
  * the user's config file, so `process.env.ONEC_<NAME>_URL` is available when
- * the config file calls `parseConnectionUrl(process.env.ONEC_<NAME>_URL)`.
+ * the config file calls `parseConnectionUrl(process.env.ONEC_<NAME>_URL)` —
+ * and before c12 reads `NODE_ENV`, so a `NODE_ENV` set there selects the
+ * `$production` / `$env.<name>` layer. A variable already set in the process
+ * environment wins over both files; `.env.local` wins over `.env`.
  *
  * Validates that:
- *   - a config file is present
+ *   - an explicit `configFile` exists; without one, a config file or an rc
+ *     file supplies the targets
  *   - `targets` is a non-empty object
  *   - each `target.connection` passes `validateConnection` (baseUrl without
  *     userinfo, non-empty auth, valid IANA serverTimezone)
+ *   - each `target.include` is a list of non-empty strings
  *   - `fetchRetry`, config-level and per target, is `false` or a whole
  *     `RetryPolicy`
  *
@@ -195,20 +225,30 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
   // evaluating the user's config file, matching the convention of Vite,
   // Drizzle Kit, Prisma, etc. Vars become available via `process.env` for
   // the `1c-odata.config.ts` evaluation step. CLI code itself does not read
-  // any auth env var — this only sets up the user-config edge.
+  // any auth env var — this only sets up the user-config edge. Loaded here
+  // rather than through c12's `dotenv` option: c12 takes its `envName` from
+  // `NODE_ENV` before it loads the files (#334). The same c12 loader, so a
+  // variable the process environment already holds is kept.
+  await setupDotenv({ cwd: opts.cwd, fileName: ['.env', '.env.local'] })
   const result = await c12Load<CodegenConfig>({
     cwd: opts.cwd,
     name: '1c-odata',
-    dotenv: { fileName: ['.env', '.env.local'] },
     merger: mergeConfigLayers,
     ...(opts.configFile !== undefined ? { configFile: opts.configFile } : {}),
   })
-  if (!result.configFile) {
-    throw new Error(`No 1c-odata.config.{ts,js,mjs} found in ${opts.cwd}`)
+  // c12 fills `configFile` with the path it looked for even when nothing is
+  // there, and `_configFile` only with one it loaded. A mistyped `--config`
+  // would otherwise run on the targets of an rc file (#334).
+  if (opts.configFile !== undefined && !result._configFile) {
+    throw new Error(`Config file not found: ${resolve(opts.cwd, opts.configFile)}`)
   }
   const config = result.config
   if (!config?.targets || Object.keys(config.targets).length === 0) {
-    throw new Error(`Config at ${result.configFile} must declare at least one target`)
+    throw new Error(
+      result._configFile
+        ? `Config at ${result._configFile} must declare at least one target`
+        : `No 1c-odata.config.{ts,js,mjs} found in ${opts.cwd}`,
+    )
   }
   assertRetryPolicy(config.fetchRetry, 'fetchRetry')
   // Validate each target's connection — per-target so CLI output names the
@@ -218,7 +258,8 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
   }
   return {
     config,
-    configFile: result.configFile,
+    // The file loaded; with only an rc file, the path c12 looked for.
+    configFile: result._configFile ?? result.configFile ?? resolve(opts.cwd, '1c-odata.config'),
     cwd: opts.cwd,
   }
 }
