@@ -90,7 +90,10 @@ export class V3EntityHandle<T> {
 
   /**
    * Chainable: add a header to subsequent mutations on this handle. Headers
-   * persist across mutations on the same handle.
+   * persist across mutations on the same handle, and go with all of a
+   * mutation's requests — `writeStream()`'s PATCH, and the `DataVersion` read
+   * an `expectVersion` makes before the write (the headers as they stood when
+   * the mutation was called). `get()` and `readStream()` do not send them.
    *
    * Merge semantics match `V3EntitySetHandle.withHeader`: case-insensitive
    * override against `baseHeaders` (e.g. `.withHeader('authorization', ...)`
@@ -117,10 +120,13 @@ export class V3EntityHandle<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -129,10 +135,13 @@ export class V3EntityHandle<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -140,9 +149,12 @@ export class V3EntityHandle<T> {
   async delete(opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, headers)
     refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
@@ -166,8 +178,11 @@ export class V3EntityHandle<T> {
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
-    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
+    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts, headers)
   }
 }
 

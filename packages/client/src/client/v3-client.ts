@@ -306,14 +306,33 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /**
    * Raw GET via transport. Used by V3QueryBuilder/V3EntityHandle.
    *
+   * `extraHeaders` (a handle's `.withHeader(...)`, carried by the read an
+   * `expectVersion` write makes first — #331) merge as on a write: case-
+   * insensitively over `baseHeaders`, and under the `Accept` `readFormat` asked
+   * for where it is not the default. Without them the GET sends
+   * {@link readHeaders} exactly as before.
+   *
    * @internal
    */
-  async transportGet(url: string, callOpts: RequestOptions, accept = NOMETADATA_JSON) {
+  async transportGet(
+    url: string,
+    callOpts: RequestOptions,
+    accept = NOMETADATA_JSON,
+    extraHeaders: Record<string, string> = {},
+  ) {
+    const headers =
+      Object.keys(extraHeaders).length === 0
+        ? this.readHeaders(accept)
+        : mergeHeadersCaseInsensitive(
+            this.baseHeaders(),
+            extraHeaders,
+            accept !== NOMETADATA_JSON ? { Accept: accept } : {},
+          )
     return requestWithRetry(
       {
         method: 'GET',
         url,
-        headers: this.readHeaders(accept),
+        headers,
         ...(callOpts.signal !== undefined ? { signal: callOpts.signal } : {}),
       },
       this.callTransportOpts(callOpts),

@@ -84,6 +84,25 @@ describe('writeStream', () => {
       ФайлХранилище_Base64Data: 'AQID',
     })
   })
+
+  it("sends the handle's withHeader() headers, as every other write of it does (#331)", async () => {
+    let mode: string | null = null
+    server.use(
+      http.patch(
+        /Catalog_%D0%A4%D0%B0%D0%B9%D0%BB%D1%8B\(guid'00000000-0000-0000-0000-00000000000a'\)/,
+        ({ request }) => {
+          mode = request.headers.get('1c_odata-dataloadmode')
+          return new HttpResponse(null, { status: 204 })
+        },
+      ),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await c
+      .entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a')
+      .withHeader('1C_OData-DataLoadMode', 'true')
+      .writeStream('ФайлХранилище', { contentType: 'image/jpeg', base64Data: 'AQID' })
+    expect(mode).toBe('true')
+  })
 })
 
 describe('ValueStorage property as one 1С name', () => {

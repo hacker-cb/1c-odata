@@ -213,6 +213,14 @@ export interface MutationOptions extends RequestOptions {
    * mutation — every subsequent mutation must pass `expectVersion` again
    * if needed.
    *
+   * Only for an object with `DataVersion` (a catalog, a document, …). The
+   * GET reads `DataVersion` alone (`$select=DataVersion`), with the handle's
+   * `withHeader()` headers, as the write goes; on a type without `DataVersion`
+   * (a register record) 1С refuses that `$select`, and the call fails with
+   * its `HTTPError` 400 before the write. A `DataVersion` the server answers
+   * with that is not a string counts as none: `ConcurrencyError.actualVersion`
+   * stays `undefined`.
+   *
    * A mutation guarded this way is sent ONCE: it is never retried, whatever
    * retry policy the client or this call carries (`retry`); the version read
    * before it retries like any GET. A retry would re-send the write after a

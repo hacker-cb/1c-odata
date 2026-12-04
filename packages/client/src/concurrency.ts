@@ -4,7 +4,7 @@ import type { TransportClient } from './client/contract.js'
 import type { MutationOptions, RequestOptions } from './client/options.js'
 import { ConcurrencyError } from './errors.js'
 import { parseV3Single } from './parser.js'
-import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
+import { buildV3KeyUrl, type EntityKey, qp } from './url-builder.js'
 
 /**
  * Pre-mutation concurrency guard. Issues a GET against the entity, compares
@@ -18,6 +18,14 @@ import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
  * `errorFormat: 'none'` and no `odata` envelope (there was no server response);
  * `request` points at the guard's own GET.
  *
+ * The GET goes as the write does (#331): with the handle's `withHeader()`
+ * headers (`extraHeaders`) — another `Authorization`, say, under which the
+ * write is allowed and the client's own is not — and reads `DataVersion` alone
+ * (`$select`), never the entity's ValueStorage data. On a type without
+ * `DataVersion` (a register record) 1С answers that `$select` with 400, which
+ * reaches the caller as its `HTTPError`. A `DataVersion` that is not a string
+ * (`null`) counts as none: the error carries no `actualVersion`.
+ *
  * @internal
  */
 export async function assertExpectedVersion(
@@ -26,11 +34,13 @@ export async function assertExpectedVersion(
   key: EntityKey,
   expected: string,
   opts: RequestOptions,
+  extraHeaders: Record<string, string> = {},
 ): Promise<void> {
-  const url = buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone)
-  const raw = await client.transportGet(url, opts)
-  const fresh = parseV3Single<{ DataVersion?: string }>(raw.body, { serverTimezone: client.serverTimezone })
-  if (fresh.DataVersion !== expected) {
+  const url = `${buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone)}&${qp('$select', 'DataVersion')}`
+  const raw = await client.transportGet(url, opts, undefined, extraHeaders)
+  const fresh = parseV3Single<{ DataVersion?: unknown }>(raw.body, { serverTimezone: client.serverTimezone })
+  const actual = typeof fresh.DataVersion === 'string' ? fresh.DataVersion : undefined
+  if (actual !== expected) {
     const detail = `expectVersion mismatch: got DataVersion=${JSON.stringify(fresh.DataVersion)}, expected ${JSON.stringify(expected)}`
     throw new ConcurrencyError(`HTTP 412 Precondition Failed: ${detail}`, {
       status: 412,
@@ -38,7 +48,7 @@ export async function assertExpectedVersion(
       errorFormat: 'none',
       request: { method: 'GET', url },
       expectedVersion: expected,
-      ...(fresh.DataVersion !== undefined ? { actualVersion: fresh.DataVersion } : {}),
+      ...(actual !== undefined ? { actualVersion: actual } : {}),
     })
   }
 }
@@ -47,8 +57,8 @@ export async function assertExpectedVersion(
  * The `expectVersion` check of one write, and the options the write then goes
  * out with (#319): one attempt, `retry: false` over whatever policy the client
  * or the call carries, as `MutationOptions.expectVersion` requires (its JSDoc
- * says why). The check's own GET goes with `opts` as they are and retries like
- * any read. The write
+ * says why). The check's own GET goes with `opts` as they are and the write's
+ * `extraHeaders`, and retries like any read. The write
  * goes with what it took before: the call's own fields, and its `signal` read
  * by name as the transport reads it (an accessor on a prototype included).
  *
@@ -64,8 +74,9 @@ export async function guardWrite(
   key: EntityKey,
   expected: string,
   opts: MutationOptions,
+  extraHeaders: Record<string, string> = {},
 ): Promise<RequestOptions> {
-  await assertExpectedVersion(client, entitySet, key, expected, opts)
+  await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders)
   // What the write took before, less its retry: the call's own fields, and its signal read by name as the
   // transport reads it (an accessor on a prototype included).
   const { expectVersion: _expected, ...own } = opts

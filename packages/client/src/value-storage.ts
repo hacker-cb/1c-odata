@@ -67,6 +67,9 @@ export interface WriteStreamInput {
  * keys in the body — `JSON.stringify` produces UTF-8 unescaped, and the 1С
  * server accepts Cyrillic identifiers as-is.
  *
+ * `extraHeaders` are the handle's `.withHeader(...)` ones, sent as on any
+ * other write of that handle (#331) — `1C_OData-DataLoadMode` among them.
+ *
  * @internal
  */
 export async function writeStream(
@@ -76,12 +79,13 @@ export async function writeStream(
   prop: string,
   input: WriteStreamInput,
   opts: RequestOptions = {},
+  extraHeaders: Record<string, string> = {},
 ): Promise<void> {
   const url = buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone)
   const body: Record<string, string> = {
     [`${prop}_Type`]: input.contentType,
     [`${prop}_Base64Data`]: input.base64Data,
   }
-  const raw = await client.transportPatch(url, body, opts, entitySet)
+  const raw = await client.transportPatch(url, body, opts, entitySet, extraHeaders)
   refuseErrorBody(raw.body, 'Expected a successful writeStream()')
 }
