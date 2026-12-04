@@ -1,3 +1,4 @@
+import { MetadataError } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { parseEdmx } from '../../src/parser/edmx-parser.js'
 
@@ -297,5 +298,48 @@ describe('parseEdmx — FunctionImport bindingParameter fallback (1C V3)', () =>
     const model = parseEdmx(BINDING_PARAM_EDMX)
     const dr = model.entityContainer.functionImports.find((f) => f.name === 'DrCrTurnovers')
     expect(dr?.httpMethod).toBe('GET')
+  })
+})
+
+// #344: an element without a `Name` used to become the name "undefined" — a declaration the EDMX never named.
+describe('parseEdmx — every named element needs its Name', () => {
+  const doc = (schema: string, container = '') => `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      ${schema}
+      <EntityContainer Name="StandardODATA">${container}</EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+  const entity = (attrs: string, body = '') =>
+    `<EntityType ${attrs}><Key><PropertyRef Name="Ref_Key"/></Key><Property Name="Ref_Key" Type="Edm.Guid"/>${body}</EntityType>`
+
+  it.each([
+    ['EntityType', doc(entity(''))],
+    ['EntityType (empty)', doc(entity('Name=""'))],
+    [
+      'PropertyRef',
+      doc('<EntityType Name="X"><Key><PropertyRef/></Key><Property Name="Ref_Key" Type="Edm.Guid"/></EntityType>'),
+    ],
+    [
+      'NavigationProperty',
+      doc(entity('Name="X"', '<NavigationProperty Relationship="StandardODATA.A" FromRole="Begin" ToRole="End"/>')),
+    ],
+    ['ComplexType', doc('<ComplexType><Property Name="A" Type="Edm.String"/></ComplexType>')],
+    ['EnumType', doc('<EnumType><Member Name="A" Value="0"/></EnumType>')],
+    ['Member', doc('<EnumType Name="E"><Member Value="0"/></EnumType>')],
+    ['Association', doc('<Association><End Role="Begin" Type="StandardODATA.X" Multiplicity="*"/></Association>')],
+    ['EntitySet', doc(entity('Name="X"'), '<EntitySet EntityType="StandardODATA.X"/>')],
+    ['FunctionImport', doc('', '<FunctionImport ReturnType="Edm.String"/>')],
+  ])('refuses a %s without one, with MetadataError', (element, xml) => {
+    let error: unknown
+    try {
+      parseEdmx(xml)
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeInstanceOf(MetadataError)
+    expect((error as Error).message).toMatch(new RegExp(`${element.split(' ')[0]}.*missing or empty Name`))
   })
 })

@@ -14,6 +14,19 @@ import type {
   EdmxProperty,
 } from './ast.js'
 
+/**
+ * The `Name` of an element, or a `MetadataError` where it is missing or empty (#344). Read with `String()` instead, a
+ * missing one became the name `"undefined"` — a declaration nothing in the EDMX named, and one that passed every
+ * check on names after it.
+ */
+function requiredName(raw: Record<string, unknown>, element: string): string {
+  const name = raw['@_Name']
+  if (typeof name !== 'string' || name.length === 0) {
+    throw new MetadataError(`<${element}> missing or empty Name attribute`)
+  }
+  return name
+}
+
 function readProperty(raw: Record<string, unknown>): EdmxProperty {
   const nameRaw = raw['@_Name']
   if (typeof nameRaw !== 'string' || nameRaw.length === 0) {
@@ -36,7 +49,7 @@ function readProperty(raw: Record<string, unknown>): EdmxProperty {
 
 function readNavigationProperty(raw: Record<string, unknown>): EdmxNavigationProperty {
   return {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'NavigationProperty'),
     relationship: String(raw['@_Relationship']),
     fromRole: String(raw['@_FromRole']),
     toRole: String(raw['@_ToRole']),
@@ -60,10 +73,10 @@ export function navigationTargetEnd(
 }
 
 function readEntityType(raw: Record<string, unknown>): EdmxEntityType {
-  const name = String(raw['@_Name'])
+  const name = requiredName(raw, 'EntityType')
   const keyBlock = raw.Key as Record<string, unknown> | undefined
   const propRefs = (keyBlock?.PropertyRef as Record<string, unknown>[] | undefined) ?? []
-  const key = propRefs.map((p) => String(p['@_Name']))
+  const key = propRefs.map((p) => requiredName(p, `EntityType Name="${name}"> <Key> <PropertyRef`))
   const props = (raw.Property as Record<string, unknown>[] | undefined) ?? []
   const navs = (raw.NavigationProperty as Record<string, unknown>[] | undefined) ?? []
   return {
@@ -77,14 +90,14 @@ function readEntityType(raw: Record<string, unknown>): EdmxEntityType {
 function readComplexType(raw: Record<string, unknown>): EdmxComplexType {
   const props = (raw.Property as Record<string, unknown>[] | undefined) ?? []
   return {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'ComplexType'),
     properties: props.map(readProperty),
   }
 }
 
 function readEntitySet(raw: Record<string, unknown>): EdmxEntitySet {
   return {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'EntitySet'),
     entityType: String(raw['@_EntityType']),
   }
 }
@@ -124,7 +137,7 @@ function readFunctionImport(raw: Record<string, unknown>, schemaNs: string): Edm
   const params = (raw.Parameter as Record<string, unknown>[] | undefined) ?? []
   const parameters = params.map(readParameter)
   const out: EdmxFunctionImport = {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'FunctionImport'),
     httpMethod,
     parameters,
   }
@@ -154,7 +167,7 @@ function readFunctionImport(raw: Record<string, unknown>, schemaNs: string): Edm
 function readAssociation(raw: Record<string, unknown>): EdmxAssociation {
   const ends = (raw.End as Record<string, unknown>[] | undefined) ?? []
   return {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'Association'),
     ends: ends.map((e) => ({
       role: String(e['@_Role']),
       type: String(e['@_Type']),
@@ -177,11 +190,11 @@ function readEntityContainer(raw: Record<string, unknown> | undefined, schemaNs:
 function readEnumType(raw: Record<string, unknown>): EdmxEnumType {
   const members = (raw.Member as Record<string, unknown>[] | undefined) ?? []
   return {
-    name: String(raw['@_Name']),
+    name: requiredName(raw, 'EnumType'),
     underlyingType: String(raw['@_UnderlyingType'] ?? 'Edm.Int32'),
     members: members.map((m) => {
       const valRaw = m['@_Value']
-      const member: { name: string; value?: number } = { name: String(m['@_Name']) }
+      const member: { name: string; value?: number } = { name: requiredName(m, 'Member') }
       if (typeof valRaw === 'string' && /^-?\d+$/.test(valRaw)) {
         member.value = Number.parseInt(valRaw, 10)
       }
