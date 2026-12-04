@@ -120,6 +120,8 @@ describe('writeFiles — every path stays under the root', () => {
         ['catalogs/CONТрагенты.ts', 'a'],
         ['catalogs/Console.ts', 'b'],
         ['catalogs/CON report.ts', 'c'],
+        ['catalogs/COM0.ts', 'd'],
+        ['catalogs/LPT0.ts', 'e'],
       ]),
     )
     expect(readFileSync(join(tmp, 'catalogs/Console.ts'), 'utf8')).toBe('b')

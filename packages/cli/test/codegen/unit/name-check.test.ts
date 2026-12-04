@@ -24,6 +24,13 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
     ['a TS reserved word as a type name', 'Name="Catalog_Склады"', 'Name="class"'],
     ['strict-mode eval as a type name', 'Name="Catalog_Склады"', 'Name="eval"'],
+    ['the TS keyword type as a type name', 'Name="Catalog_Склады"', 'Name="type"'],
+    ['the TS keyword namespace as a type name', 'Name="Catalog_Склады"', 'Name="namespace"'],
+    [
+      'a dotted local name in a property type',
+      'Name="Code" Type="Edm.String"',
+      'Name="Code" Type="Collection(StandardODATA.Foo.Bar)"',
+    ],
     ['a type shadowing the Promise a function returns', 'Name="Catalog_Склады"', 'Name="Promise"'],
     [
       'a reserved word in a property type',

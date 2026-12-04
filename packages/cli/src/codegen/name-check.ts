@@ -24,6 +24,7 @@ const RESERVED = new Set(
     'break case catch class const continue debugger default delete do else enum export extends false finally for ' +
     'function if import in instanceof new null return super switch this throw true try typeof var void while with ' +
     'implements interface let package private protected public static yield await eval arguments ' +
+    'type namespace module declare abstract as asserts infer is keyof readonly require global satisfies ' +
     'any bigint boolean never number object string symbol unknown undefined ' +
     'Date Guid Entity ValueStorage Functions Promise'
   ).split(' '),
@@ -68,7 +69,11 @@ export function assertIdentifierNames(model: EdmxModel): void {
       return
     }
     const inner = value.startsWith('Collection(') ? value.slice('Collection('.length, -1) : value
-    if (inner.startsWith(ns) && RESERVED.has(inner.slice(ns.length))) cannotTake(where, value)
+    if (!inner.startsWith(ns)) return
+    // A model type goes into an import under its local name: one identifier (`StandardODATA.Foo.Bar` is not one).
+    const local = inner.slice(ns.length)
+    if (RESERVED.has(local)) cannotTake(where, value)
+    else if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
   }
   // A single type — a navigation's target, an association end, a set's type — goes into an import as one name, the
   // schema's own namespace stripped: an identifier, or one in that namespace.

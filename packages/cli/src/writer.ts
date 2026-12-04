@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { mapWithConcurrency } from './concurrency.js'
@@ -34,7 +35,7 @@ export async function writeOneFile(absolutePath: string, content: string): Promi
 const WRITE_CONCURRENCY = 64
 const CACHE_MARKER = '__metadata.json'
 /** A name Windows opens as a device whatever its extension: `CON`, `con.ts`, `COM1.d.ts`, `NUL .ts`, `CONIN$` — not `CON report.ts`. */
-const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])[ .]*(?:\..*)?$/i
+const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\..*)?$/i
 
 export async function writeFiles(rootDir: string, files: Map<string, string>): Promise<void> {
   const root = resolve(rootDir)
@@ -71,7 +72,8 @@ export async function writeFiles(rootDir: string, files: Map<string, string>): P
   await mapWithConcurrency(others, WRITE_CONCURRENCY, ([target, content]) => writeOneFile(target, content))
   if (markerContent !== undefined) {
     // Whole or not at all: a reader (`loadMetadataIndex`) never meets a truncated one.
-    const partial = `${marker}.${process.pid}.tmp`
+    // Its own name per call: two `writeFiles` on one target in one process never share it.
+    const partial = `${marker}.${randomUUID()}.tmp`
     try {
       await writeOneFile(partial, markerContent)
       await rename(partial, marker)
