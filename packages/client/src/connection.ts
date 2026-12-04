@@ -385,6 +385,39 @@ export function assertConnection(
 }
 
 /**
+ * A connection's values, each read once, in a new object the caller owns: a
+ * getter or a change made while a call awaits cannot make the values checked
+ * differ from the values used (#345). `auth` is copied as `{ username,
+ * password }`, `shape` as `{ int64Mode, dateMode }` (those set); a value of
+ * the wrong kind is kept as given, for {@link assertConnection} to name. A
+ * non-object is returned as is, for the same reason.
+ *
+ * Not public API: reached through the `/internal` subpath of this package —
+ * `fetchMetadataIndex` and `createDynamicClient` check and use the copy.
+ */
+export function pinConnection(c: unknown): unknown {
+  if (!c || typeof c !== 'object') return c
+  const { baseUrl, auth, serverTimezone, shape } = c as Record<string, unknown>
+  const pinned: Record<string, unknown> = { baseUrl, serverTimezone }
+  if (auth && typeof auth === 'object') {
+    const { username, password } = auth as Record<string, unknown>
+    pinned.auth = { username, password }
+  } else {
+    pinned.auth = auth
+  }
+  if (shape && typeof shape === 'object' && !Array.isArray(shape)) {
+    const { int64Mode, dateMode } = shape as Record<string, unknown>
+    pinned.shape = {
+      ...(int64Mode !== undefined ? { int64Mode } : {}),
+      ...(dateMode !== undefined ? { dateMode } : {}),
+    }
+  } else if (shape !== undefined) {
+    pinned.shape = shape
+  }
+  return pinned
+}
+
+/**
  * Refuse what is not an IANA timezone name: a missing or non-string value, a
  * name `Intl` does not know, and a fixed UTC offset (`'+03:00'`, `'+0300'`,
  * `'-05'`) — Node's `Intl` takes those as zones, but an offset ignores

@@ -11,7 +11,7 @@
 
 export { assertAuthHeader, assertBasicUsername } from './auth/basic.js'
 export { assertRetryPolicy } from './client/options.js'
-export { assertConnection, assertServerTimezone, assertServiceRoot, assertShape } from './connection.js'
+export { assertConnection, assertServerTimezone, assertServiceRoot, assertShape, pinConnection } from './connection.js'
 export { requestWithRetry } from './http/retry.js'
 export type { AttemptTrace, RawResponse, RequestConfig, StreamResponse, TransportOptions } from './http/transport.js'
 export { request, requestStream } from './http/transport.js'

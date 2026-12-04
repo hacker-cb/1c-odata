@@ -534,3 +534,40 @@ describe('fetchMetadataXml — retries (#304)', () => {
     expect(s2.calls()).toBe(2)
   })
 })
+
+// #345: the values checked are the values sent — each field of the connection read once.
+describe('fetchMetadataIndex — one reading of the connection', () => {
+  it('reads baseUrl, the credentials and shape once, and sends what it checked', async () => {
+    let authorization: string | null = null
+    server.use(
+      http.get('http://example.test/odata/$metadata', ({ request }) => {
+        authorization = request.headers.get('authorization')
+        return HttpResponse.text(
+          '<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0"><edmx:DataServices><Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm"><EntityContainer Name="StandardODATA"/></Schema></edmx:DataServices></edmx:Edmx>',
+          { headers: { 'Content-Type': 'application/xml' } },
+        )
+      }),
+    )
+    const reads = { baseUrl: 0, username: 0, password: 0, shape: 0 }
+    const conn = {
+      get baseUrl() {
+        return reads.baseUrl++ === 0 ? 'http://example.test/odata' : 'http://u:p@other.test/odata'
+      },
+      auth: {
+        get username() {
+          return reads.username++ === 0 ? 'u' : 'a:b'
+        },
+        get password() {
+          return reads.password++ === 0 ? 'p' : 'other'
+        },
+      },
+      get shape() {
+        return reads.shape++ === 0 ? { int64Mode: 'bigint' as const } : { int64Mode: 'BigInt' as never }
+      },
+    }
+    const index = await fetchMetadataIndex(conn as never)
+    expect(reads).toEqual({ baseUrl: 1, username: 1, password: 1, shape: 1 })
+    expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
+    expect(index.shape?.int64Mode).toBe('bigint')
+  })
+})

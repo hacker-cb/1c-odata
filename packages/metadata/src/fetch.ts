@@ -12,7 +12,7 @@ import {
   assertAuthHeader,
   assertConnection,
   assertServiceRoot,
-  assertShape,
+  pinConnection,
   requestWithRetry,
 } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
@@ -209,13 +209,14 @@ export async function fetchMetadataIndex(
   // untyped code failed as a TypeError (#320, #333), a typo in `shape` was
   // baked into the index (#345). `serverTimezone` is not used
   // here, so not checked: a call without it, to cache the index, still works.
-  assertConnection(conn, { allowEmptyPassword: true, checkTimezone: false })
-  const baseUrl = conn.baseUrl
-  // Read once, before the download: the shape checked is the shape baked in.
-  const shape = assertShape(conn.shape, 'shape', 'Connection.shape')
+  // Checked and used from one reading of `conn`: the values checked are the
+  // values sent and baked in, whatever changes `conn` meanwhile (#345).
+  const pinned = pinConnection(conn)
+  assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
+  const { baseUrl, shape } = pinned
   const xml = await fetchMetadataXml({
     baseUrl,
-    auth: connectionAuth(conn),
+    auth: connectionAuth(pinned),
     timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
