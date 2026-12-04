@@ -311,14 +311,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Generate example types (needed by enum-roundtrip live test)
-        # `test:integration:write` turbo-depends on `test:integration:live`, which
-        # includes the enum-roundtrip live test that loads
-        # `examples/basic/generated/default/__metadata.json`. `examples/basic/generated/`
-        # is gitignored and `test-write` runs in its own fresh checkout (no
-        # shared workspace with `test-live`), so the fixture must be regenerated
-        # here too. Offline; reads committed `metadata/default.xml`.
-        run: pnpm --filter basic-example run generate
+      # Write tests only — the live suite ran in `test-live` (this job needs it),
+      # and `test:integration:write` no longer turbo-depends on it: running it
+      # again here downloaded every `$metadata` (~15 MB each) a second time on
+      # the shared stand, and timed out there. No example types either — the
+      # write tests read none (the enum-roundtrip live test did).
       - name: Write integration tests (gate 9)
         run: pnpm turbo test:integration:write --filter='./packages/*'
         env:
