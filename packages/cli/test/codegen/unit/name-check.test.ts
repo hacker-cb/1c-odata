@@ -22,6 +22,12 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a bad type reference', 'Type="Edm.Double"', 'Type="Edm.Double;x"'],
     ['a letter-like digit TS does not take', 'Name="Catalog_Склады"', 'Name="Catalog_Склады²"'],
     ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
+    ['a TS reserved word as a type name', 'Name="Catalog_Склады"', 'Name="class"'],
+    [
+      'a missing Name, which the parser makes "undefined"',
+      'ComplexType Name="AccumulationRegister_Товары_Balance"',
+      'ComplexType',
+    ],
     [
       'a navigation target in another namespace',
       'Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"',

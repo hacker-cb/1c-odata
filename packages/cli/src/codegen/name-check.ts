@@ -11,6 +11,20 @@ function isIdentifier(name: string): boolean {
   return IDENTIFIER.test(name) && name !== '__proto__'
 }
 
+/**
+ * Words TypeScript refuses as the name of a declaration (`export interface <name>`, `export const <name>`) — reserved,
+ * strict-mode reserved, and the built-in type names — and `undefined`, which `parseEdmx` also makes of a missing
+ * `Name`. Checked on the names that become declarations: entity, complex and enum types.
+ */
+const RESERVED = new Set(
+  (
+    'break case catch class const continue debugger default delete do else enum export extends false finally for ' +
+    'function if import in instanceof new null return super switch this throw true try typeof var void while with ' +
+    'implements interface let package private protected public static yield await ' +
+    'any bigint boolean never number object string symbol unknown undefined'
+  ).split(' '),
+)
+
 /** A dotted name — `StandardODATA`, `Edm.Guid`, `StandardODATA.Catalog_Валюты` — each part an identifier. */
 function isDotted(name: string): boolean {
   return name.split('.').every(isIdentifier)
@@ -50,8 +64,12 @@ export function assertIdentifierNames(model: EdmxModel): void {
     if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
   }
   if (!isDotted(model.schemaNamespace)) bad.push(`Schema Namespace ${q(model.schemaNamespace)}`)
+  const declaration = (where: string, value: string): void => {
+    if (RESERVED.has(value)) bad.push(`${where} ${q(value)} (a word TypeScript reserves)`)
+    else name(where, value)
+  }
   for (const e of model.entityTypes) {
-    name('EntityType', e.name)
+    declaration('EntityType', e.name)
     for (const k of e.key) name(`EntityType ${q(e.name)}: Key PropertyRef`, k)
     for (const p of e.properties) {
       name(`EntityType ${q(e.name)}: Property`, p.name)
@@ -63,14 +81,14 @@ export function assertIdentifierNames(model: EdmxModel): void {
     }
   }
   for (const c of model.complexTypes) {
-    name('ComplexType', c.name)
+    declaration('ComplexType', c.name)
     for (const p of c.properties) {
       name(`ComplexType ${q(c.name)}: Property`, p.name)
       typeRef(`ComplexType ${q(c.name)} Property ${q(p.name)}: Type`, p.type)
     }
   }
   for (const en of model.enumTypes) {
-    name('EnumType', en.name)
+    declaration('EnumType', en.name)
     typeRef(`EnumType ${q(en.name)}: UnderlyingType`, en.underlyingType)
     for (const m of en.members) name(`EnumType ${q(en.name)}: Member`, m.name)
   }

@@ -20,10 +20,19 @@ export async function writeOneFile(absolutePath: string, content: string): Promi
  * `rootDir` — `..`, an absolute path — or holds a NUL byte refuses the whole map,
  * nothing written; so do two paths that differ by case or Unicode normalization
  * alone, one file on a case-insensitive file system (macOS, Windows) the parallel
- * writes would race for. Codegen never produces an escaping path (`generate` refuses a `$metadata`
- * name that is not a 1С identifier); this is the second line.
+ * writes would race for; and a segment Windows takes for a device (`CON`, `NUL`,
+ * `COM1`, … with any extension). Codegen never produces an escaping path
+ * (`generate` refuses a `$metadata` name that is not a 1С identifier); this is
+ * the second line.
+ *
+ * A root `__metadata.json` — the cache marker `1c-odata generate` reads to skip
+ * an up-to-date target — goes last, once every other file has landed: a write
+ * that failed leaves no fresh marker over an incomplete set.
  */
 const WRITE_CONCURRENCY = 64
+const CACHE_MARKER = '__metadata.json'
+/** A name Windows opens as a device whatever its extension: `CON`, `con.ts`, `COM1.d.ts`, `NUL .ts`. */
+const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:[. ].*)?$/i
 
 export async function writeFiles(rootDir: string, files: Map<string, string>): Promise<void> {
   const root = resolve(rootDir)
@@ -37,6 +46,9 @@ export async function writeFiles(rootDir: string, files: Map<string, string>): P
     if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
       throw new Error(`Refusing to write ${JSON.stringify(relPath)}: it resolves outside ${root} — nothing written`)
     }
+    if (inside.split(sep).some((segment) => WINDOWS_DEVICE.test(segment))) {
+      throw new Error(`Refusing to write ${JSON.stringify(relPath)}: a Windows device name — nothing written`)
+    }
     // As a case- and normalization-insensitive file system (APFS, NTFS) sees it: `Й` and `И` + U+0306 are one name.
     const folded = inside.normalize('NFC').toLowerCase()
     const other = byFolded.get(folded)
@@ -48,5 +60,11 @@ export async function writeFiles(rootDir: string, files: Map<string, string>): P
     byFolded.set(folded, relPath)
     return [target, content]
   })
-  await mapWithConcurrency(entries, WRITE_CONCURRENCY, ([target, content]) => writeOneFile(target, content))
+  const marker = resolve(root, CACHE_MARKER)
+  await mapWithConcurrency(
+    entries.filter(([target]) => target !== marker),
+    WRITE_CONCURRENCY,
+    ([target, content]) => writeOneFile(target, content),
+  )
+  for (const [target, content] of entries) if (target === marker) await writeOneFile(target, content)
 }
