@@ -12,7 +12,7 @@
     "prepare": "simple-git-hooks || node -e \"\"",
     "build": "turbo build",
     "typecheck": "turbo typecheck",
-    "test": "turbo test:unit && turbo test:integration:offline && turbo test:integration:live test:integration:write && turbo test:e2e",
+    "test": "turbo test:unit && turbo test:integration:offline && pnpm --filter basic-example run generate && turbo test:integration:live test:integration:write && turbo test:e2e",
     "test:unit": "turbo test:unit",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

@@ -276,10 +276,11 @@ jobs:
         # canonical enum member list, then asserts live wire values fall
         # inside it. `examples/basic/generated/` is gitignored, and `test-live`
         # runs in its own fresh checkout (no shared workspace with
-        # `test-example`), so without this step the test silently skips via
-        # `it.skipIf(!existsSync(METADATA_PATH))` and the regression goes
-        # unexercised. `generate` is fully offline (reads committed
-        # `metadata/default.xml`), so it's safe to do before `test:integration:live`.
+        # `test-example`), so without this step the test fails loudly — on
+        # purpose, so the dependency cannot go unexercised — naming this
+        # command. `generate` is fully offline (reads committed
+        # `metadata/default.xml`), so it's safe to do before `test:integration:live`;
+        # the root `pnpm test` runs it at the same point.
         run: pnpm --filter basic-example run generate
       - name: Live integration tests (gate 7)
         run: pnpm turbo test:integration:live --filter='./packages/*'

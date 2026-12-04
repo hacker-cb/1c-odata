@@ -34,8 +34,11 @@ export async function writeOneFile(absolutePath: string, content: string): Promi
  */
 const WRITE_CONCURRENCY = 64
 const CACHE_MARKER = '__metadata.json'
-/** A name Windows opens as a device whatever its extension: `CON`, `con.ts`, `COM1.d.ts`, `NUL .ts`, `CONIN$` — not `CON report.ts`. */
-const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\..*)?$/i
+/**
+ * A name Windows opens as a device whatever its extension: `CON`, `con.ts`, `COM1.d.ts`, `NUL .ts`, `CONIN$` — not `CON report.ts`.
+ * The one rule for it: `config.ts` refuses a target name it matches, as a target's files are written past it.
+ */
+export const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])[ .]*(?:\..*)?$/i
 
 export async function writeFiles(rootDir: string, files: Map<string, string>): Promise<void> {
   const root = resolve(rootDir)
