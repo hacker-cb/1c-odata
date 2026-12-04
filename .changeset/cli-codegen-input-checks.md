@@ -1,5 +1,5 @@
 ---
-'@1c-odata/cli': patch
+'@1c-odata/cli': minor
 ---
 
 The input of a codegen run is checked on every path, not only in `loadConfig` (#346):
