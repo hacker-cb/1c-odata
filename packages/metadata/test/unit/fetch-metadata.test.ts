@@ -62,6 +62,15 @@ describe('fetchMetadataXml', () => {
     expect((err as Error).message).toMatch(message)
   })
 
+  it('refuses credentials in baseUrl before any request, naming none of them (#333)', async () => {
+    const err = await fetchMetadataXml({
+      baseUrl: 'http://leaked-user:leaked-pass@example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'baseUrl' })
+    expect((err as Error).message).not.toMatch(/leaked/)
+  })
+
   it.each([
     { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' },
     { serverTimezone: 'Europe/Moscow' },

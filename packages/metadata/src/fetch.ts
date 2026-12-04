@@ -3,6 +3,7 @@ import {
   type Connection,
   connectionAuth,
   DEFAULT_RETRY_POLICY,
+  InvalidArgumentError,
   MetadataError,
   type MetadataIndex,
   normalizeBaseUrl,
@@ -92,6 +93,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   // Read once: the value checked is the value requested.
   const baseUrl = opts.baseUrl
   assertServiceRoot(baseUrl, 'baseUrl')
+  // Credentials in the root are refused, as the README promises: Node's fetch
+  // would refuse the URL itself, and the error would carry it whole (#333).
+  const parsed = new URL(baseUrl)
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new InvalidArgumentError('baseUrl must NOT contain credentials — pass them as auth', { argument: 'baseUrl' })
+  }
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry

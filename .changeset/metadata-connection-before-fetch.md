@@ -11,4 +11,6 @@ Now both throw an `InvalidArgumentError` before any request, with the rules of `
 - `auth` missing (`argument: 'auth'`), `auth.username` not a non-empty string (`'auth.username'`), `auth.password` not a string (`'auth.password'`);
 - `serverTimezone` missing or not an IANA time zone (`argument: 'serverTimezone'`).
 
-Migration: a connection typed as `Connection` already meets these. Untyped code that called `fetchMetadataIndex` without `serverTimezone`, with an empty `username` or with credentials inside `baseUrl` now gets the `InvalidArgumentError` — pass the time zone, and `auth` separately (`parseConnectionUrl` splits a URL with credentials).
+Also: `fetchMetadataXml` refuses credentials inside `baseUrl` (`argument: 'baseUrl'`), as the README says — Node's `fetch` refused such a URL itself, and the `NetworkError` carried it whole in `request.url`.
+
+Migration: a connection with credentials inside `baseUrl` never downloaded — `fetch` refuses such a URL; split them off with `parseConnectionUrl`. Code that passed an empty `username` (typed or not), or — untyped — no `serverTimezone`, now gets the `InvalidArgumentError` before the download: name the 1С user, and pass the time zone the client will need anyway.
