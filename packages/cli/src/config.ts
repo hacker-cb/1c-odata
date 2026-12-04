@@ -1,8 +1,9 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
-import { assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
+import { normalizeInclude } from './codegen/name-filter.js'
 
 /**
  * A single codegen target — a {@link Connection} plus build-only options. The
@@ -56,7 +57,14 @@ export interface CodegenConfig {
    * times it; `false` makes a single attempt. Checked by `loadConfig`.
    */
   fetchRetry?: RetryPolicy | false
-  /** Map of target name → codegen target. */
+  /**
+   * Map of target name → codegen target — a plain object, not an array. A
+   * name is a file name: `metadata/<name>.xml`, `generated/<name>/`. So it is
+   * letters, digits, `_`, `.` and `-` only, neither beginning nor ending with
+   * a `.` nor holding `..`, and not a name Windows reserves (`con`, `nul`,
+   * `com1`, …); two names may not differ only in case or Unicode form.
+   * Checked by `loadConfig`, `runFetch` and `runGenerate`.
+   */
   targets: Record<string, CodegenTarget>
 }
 
@@ -100,6 +108,25 @@ export interface LoadResult {
  * record and callers keep the typed class identity (C-4 contract).
  */
 function validateTarget(name: string, target: CodegenTarget): void {
+  const checked = checkTarget(name, target, { allowEmptyPassword: false })
+  // A single glob as a bare string is handed on as a list of one (#334). A list
+  // is left as it is; a frozen target keeps its string — `runFetch` /
+  // `runGenerate` normalize it again (`pickTargets`).
+  if (checked.include !== target.include) Reflect.set(target, 'include', checked.include)
+}
+
+/**
+ * Check one codegen target by the rules `loadConfig` applies — a
+ * `connection` that passes `validateConnection`, an
+ * `include` that passes `normalizeInclude`, a `fetchRetry` policy — the error
+ * naming the target. Returns the target with `include` normalized (a bare
+ * glob as a list of one), the target given where nothing changes; the target
+ * itself is not changed. `runFetch` and `runGenerate` check a config from code
+ * with it before any target is fetched or generated (#346) — taking, as
+ * `fetchMetadataIndex` does, a user of 1С with an empty password, which they
+ * always fetched with; `loadConfig` does not.
+ */
+export function checkTarget(name: string, target: CodegenTarget, opts: { allowEmptyPassword: boolean }): CodegenTarget {
   // Name the missing `connection` explicitly — the most likely migration
   // mistake is writing the old flat shape under a target instead of nesting it
   // under `connection:`. A bare validateConnection(undefined) would only say
@@ -107,10 +134,30 @@ function validateTarget(name: string, target: CodegenTarget): void {
   if (!target || typeof target !== 'object' || target.connection === undefined) {
     throw new InvalidArgumentError(`Target "${name}" must declare a "connection"`, { argument: 'connection' })
   }
+  return withTargetName(name, () => {
+    const { connection, fetchTimeout, fetchRetry } = target
+    if (opts.allowEmptyPassword) assertConnection(connection, { allowEmptyPassword: true, checkTimezone: true })
+    else validateConnection(connection)
+    const include = normalizeInclude(target.include)
+    assertRetryPolicy(fetchRetry, 'fetchRetry')
+    if (include === target.include || include === undefined) return target
+    // The fields by name: a spread drops a getter on a class's prototype.
+    return {
+      connection,
+      include,
+      ...(fetchTimeout !== undefined ? { fetchTimeout } : {}),
+      ...(fetchRetry !== undefined ? { fetchRetry } : {}),
+    }
+  })
+}
+
+/**
+ * Run `check`, re-throwing its `InvalidArgumentError` prefixed with the
+ * target's name — `argument` and `received` kept, the original as `cause`.
+ */
+function withTargetName<T>(name: string, check: () => T): T {
   try {
-    validateConnection(target.connection)
-    checkInclude(target)
-    assertRetryPolicy(target.fetchRetry, 'fetchRetry')
+    return check()
   } catch (e) {
     if (e instanceof InvalidArgumentError) {
       const opts: ConstructorParameters<typeof InvalidArgumentError>[1] = { cause: e }
@@ -123,38 +170,72 @@ function validateTarget(name: string, target: CodegenTarget): void {
 }
 
 /**
- * `include` is absent or a list of entity-type names or globs — `[]`
- * included: no whitelist, the whole base. Anything else from an rc file or
- * untyped JS would reach the name filter: `include: true` has no `.length`,
- * so the filter took it for no whitelist and generated the whole base (#334).
- * A single glob as a bare string — what `targets.<name>.include=Catalog_*`
- * in an rc file gives — the filter always took as that glob, so it is kept,
- * as a list of one. A name with whitespace at an end matches no entity
- * type, so it is refused.
+ * Names Windows reserves for devices, whatever follows the first dot —
+ * `con.trade` is the console too. The device list of `writer.ts`'s
+ * `WINDOWS_DEVICE`, which a target's own files are written past.
  */
-function checkInclude(target: CodegenTarget): void {
-  const include: unknown = target.include
-  if (include === undefined) return
-  if (typeof include === 'string') {
-    assertIncludeName(include, 'include')
-    target.include = [include]
-    return
-  }
-  if (!Array.isArray(include)) {
-    throw new InvalidArgumentError(
-      'include must be a list of entity-type names or globs (e.g. ["Catalog_*"]; in .1c-odatarc: targets.<name>.include[]=Catalog_*)',
-      { argument: 'include', received: include },
-    )
-  }
-  for (let i = 0; i < include.length; i++) assertIncludeName(include[i], `include[${i}]`)
-}
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i
 
-function assertIncludeName(name: unknown, label: string): void {
-  if (typeof name !== 'string' || name === '' || name.trim() !== name) {
+/**
+ * Refuse a `targets` that is not a map of usable names (#346). Each name
+ * becomes a file and a directory — `<metadataDir>/<name>.xml`,
+ * `<generatedDir>/<name>/` — so:
+ * - `targets` is a plain object: an array (a JSON config's `[{ connection }]`)
+ *   made targets `0`, `1`;
+ * - a name is letters, digits, `_`, `.` and `-` — no path separator, so
+ *   `archive/../trade` cannot write `metadata/trade.xml` over the target
+ *   `trade`; not `.`-led or `.`-ended (`.` is the directory itself, and
+ *   Windows drops a final dot) and no `..`; not a device name Windows
+ *   reserves, before its first dot or alone. Read in Unicode NFC, so a name
+ *   typed decomposed (NFD, as macOS file names come) is the same name;
+ * - no two names are one file on a case-insensitive file system (macOS,
+ *   Windows) — compared in NFC, case-folded (`ς` and `σ`, `ſ` and `s` are one).
+ *
+ * Throws an `InvalidArgumentError` (`argument: 'targets'`) naming the target.
+ */
+export function assertTargetNames(targets: unknown): asserts targets is Record<string, CodegenTarget> {
+  if (!isPlainObject(targets) || Array.isArray(targets)) {
     throw new InvalidArgumentError(
-      `${label} must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
-      { argument: 'include', received: name },
+      Array.isArray(targets)
+        ? 'targets must be an object mapping a target name to its target ({ trade: { connection } }), not an array'
+        : 'targets must be an object mapping a target name to its target ({ trade: { connection } })',
+      { argument: 'targets' },
     )
+  }
+  const seen = new Map<string, string>()
+  for (const name of Object.keys(targets)) {
+    const nfc = name.normalize('NFC')
+    // `<name>.xml` is one path component: 255 bytes on ext4, NTFS and APFS alike (in UTF-8 on the first).
+    // The paths are built from the name as written — measured as written, and in NFC, whichever is longer.
+    if (Math.max(Buffer.byteLength(name), Buffer.byteLength(nfc)) + '.xml'.length > 255) {
+      throw new InvalidArgumentError(
+        `Target name ${JSON.stringify(name)} is too long — metadata/<name>.xml must fit a file name of 255 bytes`,
+        { argument: 'targets', received: name },
+      )
+    }
+    if (
+      !/^[\p{L}\p{N}_.-]+$/u.test(nfc) ||
+      nfc.startsWith('.') ||
+      nfc.endsWith('.') ||
+      nfc.includes('..') ||
+      WINDOWS_RESERVED.test(nfc)
+    ) {
+      throw new InvalidArgumentError(
+        `Target name ${JSON.stringify(name)} is not a file name — it names metadata/<name>.xml and generated/<name>/: letters, digits, _ . - only, no . at either end, no .., not a Windows device name (con, nul, com1, …)`,
+        { argument: 'targets', received: name },
+      )
+    }
+    // Upper, then lower, twice: `toLowerCase` alone keeps `ς` / `σ` and `ſ` / `s`
+    // apart, one round `ẞ` / `ß` (ẞ → ß, ß → SS → ss).
+    const key = nfc.toUpperCase().toLowerCase().toUpperCase().toLowerCase()
+    const other = seen.get(key)
+    if (other !== undefined) {
+      throw new InvalidArgumentError(
+        `Target names ${JSON.stringify(other)} and ${JSON.stringify(name)} differ only in case or Unicode form — on macOS and Windows they are one file`,
+        { argument: 'targets', received: name },
+      )
+    }
+    seen.set(key, name)
   }
 }
 
@@ -226,7 +307,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *   - an explicit `configFile` exists — as written, or with an extension c12
  *     loads appended; without one, a config file or a `.1c-odatarc` supplies
  *     the targets
- *   - `targets` is a non-empty object
+ *   - `targets` is a non-empty object — not an array — and each target name
+ *     is a file name (see `CodegenConfig.targets`)
  *   - each `target.connection` passes `validateConnection` (baseUrl without
  *     userinfo, non-empty auth, valid IANA serverTimezone)
  *   - each `target.include` is a list of non-empty strings with no
@@ -280,6 +362,8 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
   const rcFile = resolve(cwd, '.1c-odatarc')
   const source = loaded ?? (existsSync(rcFile) ? rcFile : undefined)
   const config = result.config
+  // An array or another non-object first: `targets: []` is no empty map.
+  if (config?.targets !== undefined && config.targets !== null) assertTargetNames(config.targets)
   if (!config?.targets || Object.keys(config.targets).length === 0) {
     throw new Error(
       source !== undefined

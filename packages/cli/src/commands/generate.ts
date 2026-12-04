@@ -133,8 +133,12 @@ export async function runGenerate(opts: RunGenerateOptions): Promise<void> {
 }
 
 function targetToCodegenOptions(target: CodegenTarget): GenerateOptions {
+  // The two modes by name, never the whole `shape`: a key it carries besides
+  // them (`metadata`, `include`) would override the codegen input (#346).
+  const { int64Mode, dateMode } = target.connection.shape ?? {}
   return {
-    ...(target.connection.shape !== undefined ? target.connection.shape : {}),
+    ...(int64Mode !== undefined ? { int64Mode } : {}),
+    ...(dateMode !== undefined ? { dateMode } : {}),
     ...(target.include !== undefined ? { include: target.include } : {}),
   }
 }

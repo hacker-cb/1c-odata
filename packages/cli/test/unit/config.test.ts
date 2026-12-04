@@ -623,3 +623,70 @@ function expectSameFile(actual: string | undefined, expected: string): void {
   expect(actual).toBeDefined()
   expect(realpathSync.native(actual as string)).toBe(realpathSync.native(expected))
 }
+
+describe('loadConfig — target names and the targets map (#346)', () => {
+  it('refuses a target name with a path in it, before any target is used', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { trade: { connection: ${VALID_CONN} }, 'archive/../trade': { connection: ${VALID_CONN} } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('targets')
+    expect((err as InvalidArgumentError).received).toBe('archive/../trade')
+    expect((err as Error).message).toMatch(/^Target name "archive\/\.\.\/trade" is not a file name/)
+  })
+
+  it('refuses names that differ only in case', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { Торговля: { connection: ${VALID_CONN} }, торговля: { connection: ${VALID_CONN} } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect((err as Error).message).toBe(
+      'Target names "Торговля" and "торговля" differ only in case or Unicode form — on macOS and Windows they are one file',
+    )
+  })
+
+  it('refuses targets given as an array (a JSON config’s [{ connection }])', async () => {
+    writeFileSync(join(tmp, '1c-odata.config.json'), JSON.stringify({ targets: [{ connection: { baseUrl: 'x' } }] }))
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('targets')
+    expect((err as Error).message).toMatch(/not an array/)
+  })
+
+  it.each(['[]', 'true'])('refuses targets: %s as no map, not as an empty one', async (targets) => {
+    writeFileSync(join(tmp, '1c-odata.config.ts'), `export default { targets: ${targets} }`)
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('targets')
+  })
+
+  it('loads a frozen target whose include is already a list', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { t: Object.freeze({ connection: ${VALID_CONN}, include: Object.freeze(['Catalog_*']) }) } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.t?.include).toEqual(['Catalog_*'])
+  })
+
+  it('loads a frozen target with a bare include, leaving it as given', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { t: Object.freeze({ connection: ${VALID_CONN}, include: 'Catalog_*' }) } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.t?.include).toBe('Catalog_*')
+  })
+
+  it('takes Cyrillic names, digits, _ . - inside', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { 'trade_v11.5': { connection: ${VALID_CONN} }, 'бух-3': { connection: ${VALID_CONN} } } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(Object.keys(config.targets)).toEqual(['trade_v11.5', 'бух-3'])
+  })
+})
