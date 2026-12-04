@@ -12,6 +12,7 @@ import {
   parseEdmx,
   tailName,
 } from '@1c-odata/metadata'
+import { assertIdentifierNames } from '../name-check.js'
 import { buildNameFilter } from '../name-filter.js'
 import { normalizeModel } from '../normalize.js'
 import { emitComplexTypesFile, type RowNavigationField } from './complex.js'
@@ -72,6 +73,8 @@ export function generate(input: GenerateInput): GenerateResult {
   if (typeof input.metadata !== 'string') throw new TypeError('metadata must be a string')
 
   const model = parseEdmx(input.metadata)
+  // Names go into file paths and TS source as they are: refuse any that is not a 1С identifier (#338).
+  assertIdentifierNames(model)
   const filter = buildNameFilter({
     ...(input.include !== undefined ? { include: input.include } : {}),
   })
