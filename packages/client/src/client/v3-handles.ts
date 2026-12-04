@@ -38,7 +38,7 @@ export class V3EntitySetHandle<T> {
    * body, except an explicit `Content-Length: 0` on a body-less write.
    */
   withHeader(name: string, value: string): this {
-    this.extraHeaders[name] = value
+    setHeader(this.extraHeaders, name, value)
     return this
   }
 
@@ -103,7 +103,7 @@ export class V3EntityHandle<T> {
    * wins against any `withHeader` attempt on write operations.
    */
   withHeader(name: string, value: string): this {
-    this.extraHeaders[name] = value
+    setHeader(this.extraHeaders, name, value)
     return this
   }
 
@@ -232,6 +232,19 @@ export class V3DocumentHandle {
  * entity `create()` / `patch()` / `put()` return: `minimalmetadata` where its
  * type has a ValueStorage, whose `_Type` 1С withholds in `nometadata` (#289).
  */
+/**
+ * Set `name` in a handle's headers, dropping any entry of the same name in another case first: the merge keeps the
+ * one met last in insertion order, and an assignment to a key already there keeps its place — so after
+ * `Authorization`, `authorization`, `Authorization` the second would otherwise still win.
+ */
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  const lower = name.toLowerCase()
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key]
+  }
+  headers[name] = value
+}
+
 function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
   const index = client.metadataIndex
   return readFormat(index, typeNameOfPath(index, entitySet))

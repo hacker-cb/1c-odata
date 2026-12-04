@@ -182,6 +182,29 @@ describe('V3EntityHandle.withHeader', () => {
     expect(h1).toBe('a')
     expect(h2).toBe('b')
   })
+
+  it('the last withHeader call wins whatever the case of its name, on both handles', async () => {
+    const seen: (string | null)[] = []
+    const answer = ({ request }: { request: Request }) => {
+      seen.push(request.headers.get('authorization'))
+      return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: 'g' })
+    }
+    server.use(http.patch(/Catalog_X\(/, answer), http.post(/Catalog_X$/, answer))
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await c
+      .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
+      .withHeader('Authorization', 'Bearer a')
+      .withHeader('authorization', 'Bearer b')
+      .withHeader('Authorization', 'Bearer c')
+      .patch({})
+    await c
+      .entity('Catalog_X')
+      .withHeader('Authorization', 'Bearer a')
+      .withHeader('authorization', 'Bearer b')
+      .withHeader('Authorization', 'Bearer c')
+      .create({})
+    expect(seen).toEqual(['Bearer c', 'Bearer c'])
+  })
 })
 
 describe('V3EntityHandle — composite key per call', () => {
