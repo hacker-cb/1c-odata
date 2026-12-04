@@ -11,6 +11,25 @@ function isIdentifier(name: string): boolean {
   return IDENTIFIER.test(name) && name !== '__proto__'
 }
 
+/**
+ * Names a type of the model cannot take, being declared (`export interface <name>`, `export const <name>`) and
+ * imported under it (#344): what TypeScript refuses there — reserved and strict-mode reserved words, `eval` and
+ * `arguments` (an ES module is strict), the built-in type names — and the names generated files use for something
+ * else, which such a type would shadow or clash with: `Date` (an `Edm.DateTime` in `dateMode: 'date'`), `Guid`,
+ * `Entity`, `ValueStorage` (imported from `@1c-odata/client`), `Functions` and `Promise` (`function-imports.ts`). Checked on entity,
+ * complex and enum type names and on every reference that goes into an import as one name.
+ */
+const RESERVED = new Set(
+  (
+    'break case catch class const continue debugger default delete do else enum export extends false finally for ' +
+    'function if import in instanceof new null return super switch this throw true try typeof var void while with ' +
+    'implements interface let package private protected public static yield await eval arguments ' +
+    'type namespace module declare abstract as asserts infer is keyof readonly require global satisfies ' +
+    'any bigint boolean never number object string symbol unknown undefined ' +
+    'Date Guid Entity ValueStorage Functions Promise'
+  ).split(' '),
+)
+
 /** A dotted name — `StandardODATA`, `Edm.Guid`, `StandardODATA.Catalog_Валюты` — each part an identifier. */
 function isDotted(name: string): boolean {
   return name.split('.').every(isIdentifier)
@@ -38,20 +57,44 @@ export function assertIdentifierNames(model: EdmxModel): void {
   const name = (where: string, value: string): void => {
     if (!isIdentifier(value)) bad.push(`${where} ${q(value)}`)
   }
-  const typeRef = (where: string, value: string | undefined): void => {
-    if (value !== undefined && !isTypeRef(value)) bad.push(`${where} ${q(value)}`)
-  }
-  // A single type or set — a navigation's target, an association end — goes into an import as one name, the schema's
-  // own namespace stripped: an identifier, or one in that namespace.
   const ns = `${model.schemaNamespace}.`
+  const cannotTake = (where: string, value: string): void => {
+    bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
+  }
+  // A property's, a parameter's, a return type: a model type it names goes into an import under its local name.
+  const typeRef = (where: string, value: string | undefined): void => {
+    if (value === undefined) return
+    if (!isTypeRef(value)) {
+      bad.push(`${where} ${q(value)}`)
+      return
+    }
+    const inner = value.startsWith('Collection(') ? value.slice('Collection('.length, -1) : value
+    if (!inner.startsWith(ns)) return
+    // A model type goes into an import under its local name: one identifier (`StandardODATA.Foo.Bar` is not one).
+    const local = inner.slice(ns.length)
+    if (RESERVED.has(local)) cannotTake(where, value)
+    else if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
+  }
+  // A single type — a navigation's target, an association end, a set's type — goes into an import as one name, the
+  // schema's own namespace stripped: an identifier, or one in that namespace.
   const singleType = (where: string, value: string | undefined): void => {
     if (value === undefined) return
     const local = value.startsWith(ns) ? value.slice(ns.length) : value
-    if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
+    if (RESERVED.has(local)) cannotTake(where, value)
+    else if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
+  }
+  // A set's name — `EntitySetPath` — is a key of the index, never declared: an identifier, or one in that namespace.
+  const setRef = (where: string, value: string | undefined): void => {
+    if (value === undefined) return
+    if (!isIdentifier(value.startsWith(ns) ? value.slice(ns.length) : value)) bad.push(`${where} ${q(value)}`)
   }
   if (!isDotted(model.schemaNamespace)) bad.push(`Schema Namespace ${q(model.schemaNamespace)}`)
+  const declaration = (where: string, value: string): void => {
+    if (RESERVED.has(value)) cannotTake(where, value)
+    else name(where, value)
+  }
   for (const e of model.entityTypes) {
-    name('EntityType', e.name)
+    declaration('EntityType', e.name)
     for (const k of e.key) name(`EntityType ${q(e.name)}: Key PropertyRef`, k)
     for (const p of e.properties) {
       name(`EntityType ${q(e.name)}: Property`, p.name)
@@ -63,14 +106,14 @@ export function assertIdentifierNames(model: EdmxModel): void {
     }
   }
   for (const c of model.complexTypes) {
-    name('ComplexType', c.name)
+    declaration('ComplexType', c.name)
     for (const p of c.properties) {
       name(`ComplexType ${q(c.name)}: Property`, p.name)
       typeRef(`ComplexType ${q(c.name)} Property ${q(p.name)}: Type`, p.type)
     }
   }
   for (const en of model.enumTypes) {
-    name('EnumType', en.name)
+    declaration('EnumType', en.name)
     typeRef(`EnumType ${q(en.name)}: UnderlyingType`, en.underlyingType)
     for (const m of en.members) name(`EnumType ${q(en.name)}: Member`, m.name)
   }
@@ -84,10 +127,13 @@ export function assertIdentifierNames(model: EdmxModel): void {
   for (const fi of model.entityContainer.functionImports) {
     name('FunctionImport', fi.name)
     typeRef(`FunctionImport ${q(fi.name)}: ReturnType`, fi.returnType)
-    singleType(`FunctionImport ${q(fi.name)}: EntitySetPath`, fi.entitySetPath)
+    setRef(`FunctionImport ${q(fi.name)}: EntitySetPath`, fi.entitySetPath)
     for (const p of fi.parameters) {
       name(`FunctionImport ${q(fi.name)}: Parameter`, p.name)
-      typeRef(`FunctionImport ${q(fi.name)} Parameter ${q(p.name)}: Type`, p.type)
+      const where = `FunctionImport ${q(fi.name)} Parameter ${q(p.name)}: Type`
+      // 1С types a bound function's `bindingParameter` with the set it binds to — a set's name, never declared.
+      if (p.name === 'bindingParameter') setRef(where, p.type.replace(/^Collection\((.*)\)$/, '$1'))
+      else typeRef(where, p.type)
     }
   }
   if (bad.length === 0) return
