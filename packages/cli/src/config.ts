@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
-import { assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
 import { normalizeInclude } from './codegen/name-filter.js'
 
@@ -108,10 +108,11 @@ export interface LoadResult {
  * record and callers keep the typed class identity (C-4 contract).
  */
 function validateTarget(name: string, target: CodegenTarget): void {
-  const checked = checkTarget(name, target)
+  const checked = checkTarget(name, target, { allowEmptyPassword: false })
   // A single glob as a bare string is handed on as a list of one (#334). A list
-  // is left as it is — the target may be frozen.
-  if (checked.include !== target.include) target.include = checked.include as string[]
+  // is left as it is; a frozen target keeps its string — `runFetch` /
+  // `runGenerate` normalize it again (`pickTargets`).
+  if (checked.include !== target.include) Reflect.set(target, 'include', checked.include)
 }
 
 /**
@@ -121,9 +122,11 @@ function validateTarget(name: string, target: CodegenTarget): void {
  * naming the target. Returns the target with `include` normalized (a bare
  * glob as a list of one), the target given where nothing changes; the target
  * itself is not changed. `runFetch` and `runGenerate` check a config from code
- * with it before any target is fetched or generated (#346).
+ * with it before any target is fetched or generated (#346) — taking, as
+ * `fetchMetadataIndex` does, a user of 1С with an empty password, which they
+ * always fetched with; `loadConfig` does not.
  */
-export function checkTarget(name: string, target: CodegenTarget): CodegenTarget {
+export function checkTarget(name: string, target: CodegenTarget, opts: { allowEmptyPassword: boolean }): CodegenTarget {
   // Name the missing `connection` explicitly — the most likely migration
   // mistake is writing the old flat shape under a target instead of nesting it
   // under `connection:`. A bare validateConnection(undefined) would only say
@@ -132,10 +135,19 @@ export function checkTarget(name: string, target: CodegenTarget): CodegenTarget 
     throw new InvalidArgumentError(`Target "${name}" must declare a "connection"`, { argument: 'connection' })
   }
   return withTargetName(name, () => {
-    validateConnection(target.connection)
+    const { connection, fetchTimeout, fetchRetry } = target
+    if (opts.allowEmptyPassword) assertConnection(connection, { allowEmptyPassword: true, checkTimezone: true })
+    else validateConnection(connection)
     const include = normalizeInclude(target.include)
-    assertRetryPolicy(target.fetchRetry, 'fetchRetry')
-    return include === target.include || include === undefined ? target : { ...target, include }
+    assertRetryPolicy(fetchRetry, 'fetchRetry')
+    if (include === target.include || include === undefined) return target
+    // The fields by name: a spread drops a getter on a class's prototype.
+    return {
+      connection,
+      include,
+      ...(fetchTimeout !== undefined ? { fetchTimeout } : {}),
+      ...(fetchRetry !== undefined ? { fetchRetry } : {}),
+    }
   })
 }
 
@@ -193,6 +205,13 @@ export function assertTargetNames(targets: unknown): asserts targets is Record<s
   const seen = new Map<string, string>()
   for (const name of Object.keys(targets)) {
     const nfc = name.normalize('NFC')
+    // `<name>.xml` is one path component: 255 bytes on ext4, NTFS and APFS alike (in UTF-8 on the first).
+    if (Buffer.byteLength(`${nfc}.xml`) > 255) {
+      throw new InvalidArgumentError(
+        `Target name ${JSON.stringify(name)} is too long — metadata/<name>.xml must fit a file name of 255 bytes`,
+        { argument: 'targets', received: name },
+      )
+    }
     if (
       !/^[\p{L}\p{N}_.-]+$/u.test(nfc) ||
       nfc.startsWith('.') ||
@@ -205,8 +224,9 @@ export function assertTargetNames(targets: unknown): asserts targets is Record<s
         { argument: 'targets', received: name },
       )
     }
-    // Upper, then lower: `toLowerCase` alone keeps `ς` / `σ` and `ſ` / `s` apart.
-    const key = nfc.toUpperCase().toLowerCase()
+    // Upper, then lower, twice: `toLowerCase` alone keeps `ς` / `σ` and `ſ` / `s`
+    // apart, one round `ẞ` / `ß` (ẞ → ß, ß → SS → ss).
+    const key = nfc.toUpperCase().toLowerCase().toUpperCase().toLowerCase()
     const other = seen.get(key)
     if (other !== undefined) {
       throw new InvalidArgumentError(

@@ -672,6 +672,15 @@ describe('loadConfig — target names and the targets map (#346)', () => {
     expect(config.targets.t?.include).toEqual(['Catalog_*'])
   })
 
+  it('loads a frozen target with a bare include, leaving it as given', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { t: Object.freeze({ connection: ${VALID_CONN}, include: 'Catalog_*' }) } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.t?.include).toBe('Catalog_*')
+  })
+
   it('takes Cyrillic names, digits, _ . - inside', async () => {
     writeFileSync(
       join(tmp, '1c-odata.config.ts'),

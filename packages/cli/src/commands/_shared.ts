@@ -1,3 +1,4 @@
+import { InvalidArgumentError } from '@1c-odata/client'
 import { assertTargetNames, type CodegenTarget, checkTarget } from '../config.js'
 
 /**
@@ -16,8 +17,12 @@ export function pickTargets(
   assertTargetNames(targets)
   const all = Object.entries(targets).map(([name, target]): [string, CodegenTarget] => [
     name,
-    checkTarget(name, target),
+    checkTarget(name, target, { allowEmptyPassword: true }),
   ])
+  // As `loadConfig` refuses it: a run over no target is no run.
+  if (all.length === 0) {
+    throw new InvalidArgumentError('targets must declare at least one target', { argument: 'targets' })
+  }
   if (filter === undefined) return all
   const found = all.find(([name]) => name === filter)
   if (!found) {

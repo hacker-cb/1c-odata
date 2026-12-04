@@ -92,8 +92,15 @@ describe('assertTargetNames', () => {
     ['ασ', 'ας'],
     ['s1', 'ſ1'],
     ['가', '가'.normalize('NFD')],
+    ['ß', 'ẞ'],
   ])('refuses %j and %j — one file once case-folded in NFC', (a, b) => {
     expect(caught(() => assertTargetNames({ [a]: { connection }, [b]: { connection } })).received).toBe(b)
+  })
+
+  it('refuses a name whose metadata/<name>.xml passes 255 bytes', () => {
+    const name = 'я'.repeat(126)
+    expect(caught(() => assertTargetNames({ [name]: { connection } })).message).toMatch(/too long/)
+    expect(() => assertTargetNames({ ['я'.repeat(125)]: { connection } })).not.toThrow()
   })
 
   it.each([[[{ connection }]], [null], ['trade'], [new Map()], [Object.setPrototypeOf([{ connection }], null)]])(
@@ -164,6 +171,54 @@ describe('runFetch / runGenerate with a config from code', () => {
       name: 'InvalidArgumentError',
       message: 'Target "trade" must declare a "connection"',
     })
+  })
+
+  it('runGenerate refuses a mistyped shape mode before generating anything', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    const targets = {
+      x: { connection: { ...connection, shape: { int64Mode: 'integer' } } },
+    } as unknown as Record<string, CodegenTarget>
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'shape.int64Mode',
+    })
+    expect(existsSync(join(tmp, 'generated'))).toBe(false)
+  })
+
+  it('runGenerate takes a user of 1С with an empty password, as it always did', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    const target = { connection: { ...connection, auth: { username: 'Admin', password: '' } } }
+    await runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets: { x: target } } })
+    expect(existsSync(join(tmp, 'generated/x/index.ts'))).toBe(true)
+  })
+
+  it('runGenerate keeps a connection behind a prototype getter when it normalizes a bare include', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    class Target {
+      include = 'Catalog_*'
+      get connection() {
+        return connection
+      }
+    }
+    await runGenerate({
+      cwd: tmp,
+      cliVersion: '0.0.0-test',
+      config: { targets: { x: new Target() as unknown as CodegenTarget } },
+    })
+    expect(existsSync(join(tmp, 'generated/x/catalogs/Валюты.ts'))).toBe(true)
+  })
+
+  it('runFetch / runGenerate refuse an empty map of targets, as loadConfig does', async () => {
+    await expect(runFetch({ cwd: tmp, config: { targets: {} } })).rejects.toMatchObject({ argument: 'targets' })
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets: {} } })).rejects.toMatchObject({
+      argument: 'targets',
+    })
+  })
+
+  it('runFetch refuses a config-level fetchRetry before any download', async () => {
+    await expect(
+      runFetch({ cwd: tmp, config: { fetchRetry: true as never, targets: { x: { connection } } } }),
+    ).rejects.toMatchObject({ name: 'InvalidArgumentError', argument: 'fetchRetry' })
   })
 
   it('a bad include on the second target stops the run before the first is generated', async () => {
