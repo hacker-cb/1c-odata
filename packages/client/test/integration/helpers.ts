@@ -11,7 +11,12 @@ export interface FixtureProfile {
   id: string
   smoke: { catalogName: string; countDocument: string }
   crud?: { catalogName: string; descField: string }
-  valueStorage?: { catalogName: string; field: string }
+  /**
+   * ValueStorage write coverage: `field` of a record of `catalogName` the test
+   * owns — found by its `Description` marker, or created once under the first
+   * record of `owner.catalogName` (its `owner.field`) and kept (#335).
+   */
+  valueStorage?: { catalogName: string; field: string; owner: { catalogName: string; field: string } }
   /**
    * Register virtual-table coverage, confirmed by EDMX inspection of
    * `snapshots/<id>.xml`:
@@ -34,7 +39,11 @@ export const FIXTURE_PROFILES: Record<string, FixtureProfile> = {
     id: 'trade_v11.5',
     smoke: { catalogName: 'Catalog_Валюты', countDocument: 'Document_РеализацияТоваровУслуг' },
     crud: { catalogName: 'Catalog_ВидыКонтактнойИнформации', descField: 'Description' },
-    valueStorage: { catalogName: 'Catalog_Файлы', field: 'ФайлХранилище' },
+    valueStorage: {
+      catalogName: 'Catalog_Файлы',
+      field: 'ФайлХранилище',
+      owner: { catalogName: 'Catalog_ПапкиФайлов', field: 'ВладелецФайла' },
+    },
     register: {
       balanceSet: 'AccumulationRegister_ДенежныеСредстваНаличные',
       turnoverSet: 'AccumulationRegister_ВыручкаИСебестоимостьПродаж',
@@ -45,7 +54,11 @@ export const FIXTURE_PROFILES: Record<string, FixtureProfile> = {
     id: 'bp_v3.0',
     smoke: { catalogName: 'Catalog_Валюты', countDocument: 'Document_РеализацияТоваровУслуг' },
     crud: { catalogName: 'Catalog_ВидыКонтактнойИнформации', descField: 'Description' },
-    valueStorage: { catalogName: 'Catalog_Файлы', field: 'ФайлХранилище' },
+    valueStorage: {
+      catalogName: 'Catalog_Файлы',
+      field: 'ФайлХранилище',
+      owner: { catalogName: 'Catalog_ПапкиФайлов', field: 'ВладелецФайла' },
+    },
     register: {
       balanceSet: 'AccumulationRegister_ВзаиморасчетыСДепонентами',
       turnoverSet: 'AccumulationRegister_ВозвратыТоваров',
@@ -58,7 +71,9 @@ export const FIXTURE_PROFILES: Record<string, FixtureProfile> = {
 /**
  * Active fixtures = registry entries whose `ONEC_<ID>_URL` env var is present
  * and parses cleanly. The env var name derives from the fixture id by
- * replacing `.` with `_` and uppercasing.
+ * replacing `.` with `_` and uppercasing. A set URL that does not parse is
+ * skipped with a warning locally, and throws in CI (`CI=true`): skipped there,
+ * it left test-live / test-write green without that base (#335).
  */
 export function activeFixtures(): Array<{ fixture: FixtureConfig; profile: FixtureProfile }> {
   const out: Array<{ fixture: FixtureConfig; profile: FixtureProfile }> = []
@@ -73,10 +88,13 @@ export function activeFixtures(): Array<{ fixture: FixtureConfig; profile: Fixtu
         profile,
       })
     } catch (err) {
-      // Skip fixtures whose URL is malformed or missing userinfo, but log so
-      // a typo in `.env.local` (e.g. credentials forgotten) is visible
-      // instead of silently dropping the fixture.
+      // Locally, skip a fixture whose URL is malformed or missing userinfo,
+      // but log so a typo in `.env.local` (e.g. credentials forgotten) is
+      // visible. The message carries no part of the URL.
       const msg = err instanceof Error ? err.message : String(err)
+      if (process.env.CI === 'true') {
+        throw new Error(`[helpers] fixture ${profile.id}: ONEC_${upper}_URL is set but does not parse — ${msg}`)
+      }
       console.warn(`[helpers] skipping fixture ${profile.id}: ${msg}`)
     }
   }

@@ -18,14 +18,13 @@ describe('FIXTURE_PROFILES', () => {
   // either profile would silently skip the live write coverage instead of failing fast.
   // Assert positively for both remaining profiles.
   it('keeps ValueStorage capability for both fixtures', () => {
-    expect(FIXTURE_PROFILES['trade_v11.5']?.valueStorage).toEqual({
+    const valueStorage = {
       catalogName: 'Catalog_Файлы',
       field: 'ФайлХранилище',
-    })
-    expect(FIXTURE_PROFILES['bp_v3.0']?.valueStorage).toEqual({
-      catalogName: 'Catalog_Файлы',
-      field: 'ФайлХранилище',
-    })
+      owner: { catalogName: 'Catalog_ПапкиФайлов', field: 'ВладелецФайла' },
+    }
+    expect(FIXTURE_PROFILES['trade_v11.5']?.valueStorage).toEqual(valueStorage)
+    expect(FIXTURE_PROFILES['bp_v3.0']?.valueStorage).toEqual(valueStorage)
   })
 })
 
@@ -55,10 +54,35 @@ describe('activeFixtures', () => {
     expect(result[0]!.profile.id).toBe('trade_v11.5')
   })
 
-  it('skips fixtures with malformed URLs', () => {
+  it('skips fixtures with malformed URLs outside CI', () => {
+    vi.stubEnv('CI', '')
     vi.stubEnv('ONEC_TRADE_V11_5_URL', 'not a url')
     vi.stubEnv('ONEC_BP_V3_0_URL', '')
-    expect(activeFixtures()).toEqual([])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(activeFixtures()).toEqual([])
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^\[helpers\] skipping fixture trade_v11\.5: /))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  // #335: skipped in CI, a base whose secret holds a bad URL left test-live / test-write green without it.
+  it('throws in CI for a set URL that does not parse, naming the variable and none of the URL', () => {
+    vi.stubEnv('CI', 'true')
+    vi.stubEnv('ONEC_TRADE_V11_5_URL', 'http://u:p@h1.example/path')
+    vi.stubEnv('ONEC_BP_V3_0_URL', 'http://leaked-host.example/no-credentials')
+    expect(() => activeFixtures()).toThrow(
+      /^\[helpers\] fixture bp_v3\.0: ONEC_BP_V3_0_URL is set but does not parse — /,
+    )
+    expect(() => activeFixtures()).not.toThrow(/leaked/)
+  })
+
+  it('in CI still leaves an unset URL out', () => {
+    vi.stubEnv('CI', 'true')
+    vi.stubEnv('ONEC_TRADE_V11_5_URL', 'http://u:p@h1.example/path')
+    vi.stubEnv('ONEC_BP_V3_0_URL', '')
+    expect(activeFixtures().map((x) => x.fixture.id)).toEqual(['trade_v11.5'])
   })
 
   it('returns both when every URL is set', () => {

@@ -17,6 +17,10 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
       out.push({ id, conn: { ...parseConnectionUrl(fullUrl), serverTimezone: 'Europe/Moscow' } })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      // In CI a set URL that does not parse is an error — skipped, it left test-live green without that base (#335).
+      if (process.env.CI === 'true') {
+        throw new Error(`[fetch-metadata.live] fixture ${id}: its ONEC_*_URL is set but does not parse — ${msg}`)
+      }
       console.warn(`[fetch-metadata.live] skipping fixture ${id}: ${msg}`)
     }
   }

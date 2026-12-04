@@ -41,7 +41,7 @@ jobs:
     # downstream job that depends on it. Live/write tests run against private
     # 1С bases — secrets must never be exposed off the canonical repo.
     #
-    # Three-part gate:
+    # Four-part gate:
     #   1. `repository_owner == 'hacker-cb'` excludes runs in other-owner
     #      mirrors entirely.
     #   2. Dependabot-triggered runs receive Dependabot secrets, NOT Actions
@@ -55,12 +55,17 @@ jobs:
     #      repo (hacker-cb), not the fork — so part 1 alone would still
     #      run on fork PRs. Comparing `head.repo.full_name` to
     #      `github.repository` is the canonical pattern for skipping
-    #      fork PRs while keeping owner-internal PRs covered. This workflow
-    #      only runs on `pull_request`, so the comparison is always defined.
+    #      fork PRs while keeping owner-internal PRs covered.
+    #   4. A `workflow_dispatch` run carries no `pull_request` payload, so
+    #      that comparison is never true for it — a manual re-run of a stand
+    #      failure skipped every live job (#335). Only someone with write
+    #      access can dispatch a run, and it runs a branch of this repository,
+    #      so the owner check of part 1 is all it needs.
     if: |
       github.repository_owner == 'hacker-cb' &&
       github.actor != 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' ||
+        github.event.pull_request.head.repo.full_name == github.repository)
     outputs:
       allow-writes: ${{ steps.check.outputs.allow-writes }}
     steps:
@@ -321,3 +326,16 @@ jobs:
           ONEC_TRADE_V11_5_URL: ${{ secrets.ONEC_TRADE_V11_5_URL }}
           ONEC_BP_V3_0_URL: ${{ secrets.ONEC_BP_V3_0_URL }}
           HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
+      - name: Show what the stand refused as warnings
+        # A write test 1С's own business logic refuses (`ПередЗаписью` and the
+        # like) is skipped, not failed, and notes why in this file (#335) —
+        # shown here as an annotation on the run, where a skip in the log
+        # would go unseen. One line per refusal.
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/onec-live-warnings.txt"
+          [ -f "$f" ] || exit 0
+          while IFS= read -r line; do
+            line="${line//'%'/'%25'}"
+            echo "::warning title=1С stand refused a write::$line"
+          done < "$f"
