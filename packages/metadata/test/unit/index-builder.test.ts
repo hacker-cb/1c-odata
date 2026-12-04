@@ -518,6 +518,32 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
     expect(account).not.toBe(index.schemas.AccountingRegister_Хоз_RecordType?.navigation?.AccountDr)
   })
 
+  it('never lets a Dr/Cr pair stand in for an `<X>` the record type has, its target missing (#330)', () => {
+    // `Валюта` of the record type leads to a type the EDMX does not hold, so the index records no navigation for it;
+    // its `ВалютаDr` / `ВалютаCr` lead to one held type. The row's `Валюта` stays without one, as before.
+    const xml = ROW_NAV_EDMX.replace(
+      '<Property Name="AccountDr_Key" Type="Edm.Guid" Nullable="true"/>',
+      '<Property Name="AccountDr_Key" Type="Edm.Guid" Nullable="true"/><Property Name="Склад2_Key" Type="Edm.Guid" Nullable="true"/><Property Name="Склад2Dr_Key" Type="Edm.Guid" Nullable="true"/><Property Name="Склад2Cr_Key" Type="Edm.Guid" Nullable="true"/>',
+    )
+      .replace(
+        '<NavigationProperty Name="AccountDr" Relationship="StandardODATA.Хоз_AccountDr" FromRole="Begin" ToRole="End"/>',
+        '<NavigationProperty Name="AccountDr" Relationship="StandardODATA.Хоз_AccountDr" FromRole="Begin" ToRole="End"/><NavigationProperty Name="Склад2" Relationship="StandardODATA.Хоз_Склад2" FromRole="Begin" ToRole="End"/><NavigationProperty Name="Склад2Dr" Relationship="StandardODATA.Хоз_Склад" FromRole="Begin" ToRole="End"/><NavigationProperty Name="Склад2Cr" Relationship="StandardODATA.Хоз_Склад" FromRole="Begin" ToRole="End"/>',
+      )
+      .replace(
+        '<Property Name="BalancedAccount_Key" Type="Edm.Guid" Nullable="true"/>',
+        '<Property Name="BalancedAccount_Key" Type="Edm.Guid" Nullable="true"/><Property Name="Склад2_Key" Type="Edm.Guid" Nullable="true"/>',
+      )
+      .replace(
+        '<Association Name="Хоз_Склад">',
+        '<Association Name="Хоз_Склад2"><End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/><End Role="End" Type="StandardODATA.Catalog_Нет" Multiplicity="0..1"/></Association><Association Name="Хоз_Склад">',
+      )
+    const built = buildMetadataIndex(parseEdmx(xml))
+    expect(built.schemas.AccountingRegister_Хоз_RecordType?.navigation).toHaveProperty('Склад2Dr')
+    expect(built.schemas.AccountingRegister_Хоз_RecordType?.navigation).not.toHaveProperty('Склад2')
+    expect(built.schemas.AccountingRegister_Хоз_Balance?.navigation).not.toHaveProperty('Склад2')
+    expect(built.schemas.AccountingRegister_Хоз_Balance?.navigation).toHaveProperty('Account')
+  })
+
   it('gives none to a row type two registers return with different navigations', () => {
     expect(index.schemas.Общая_Balance).not.toHaveProperty('navigation')
   })

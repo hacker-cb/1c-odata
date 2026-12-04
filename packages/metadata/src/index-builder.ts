@@ -157,8 +157,9 @@ function buildFunctions(
  * record type declares a dimension split by side — `AccountDr` / `AccountCr`,
  * `ВалютаDr` / `ВалютаCr` — never `Account`, while its `_Balance` / `_Turnover`
  * row holds the one `Account_Key` and 1С expands `Account` there (#330): such a
- * row gets `<X>` where the record type declares both `<X>Dr` and `<X>Cr` and
- * they lead to the same target. Nothing is derived from a name beyond those two
+ * row gets `<X>` where the record type declares both `<X>Dr` and `<X>Cr`, they
+ * lead to the same target, and it has no `<X>_Key` of its own (whose `<X>` the
+ * index leaves out where its target is not held — the pair never stands in). Nothing is derived from a name beyond those two
  * forms — the name `<X>` is the row's own `<X>_Key`, the pair a declaration —
  * so the `_Turnover` row's `BalancedAccount_Key` / `<X>Balanced_Key` and the
  * subconto tables' `Type_Key` / `ExtDimensionType…_Key` get none (no record
@@ -176,10 +177,12 @@ function rowNavigations(
   const found = new Map<string, Record<string, NavigationSchema> | null>()
   for (const [set, fns] of Object.entries(functions)) {
     const recordType = `${entitySetToType[set]}_RecordType`
-    const declared = (Object.hasOwn(schemas, recordType) ? schemas[recordType]?.navigation : undefined) ?? {}
+    const record = Object.hasOwn(schemas, recordType) ? schemas[recordType] : undefined
+    const declared = record?.navigation ?? {}
+    const recordProperties = record?.properties ?? {}
     for (const { type } of Object.values(fns)) {
       if (!complexNames.has(type) || !Object.hasOwn(schemas, type)) continue
-      const navigation = rowNavigation(schemas[type] as EntitySchema, declared)
+      const navigation = rowNavigation(schemas[type] as EntitySchema, declared, recordProperties)
       const before = found.get(type)
       if (before === undefined) found.set(type, navigation)
       else if (before !== null && JSON.stringify(before) !== JSON.stringify(navigation)) found.set(type, null)
@@ -217,19 +220,25 @@ function addRowNavigation(
 
 /**
  * The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>` — the
- * record type's own `<X>`, or else its `<X>Dr` where it declares `<X>Cr` alike (an accounting register's
- * dimension split by side, #330).
+ * record type's own `<X>`, or else, where the record type has no `<X>_Key` of its own (whose navigation the index
+ * may have left out for want of its target), its `<X>Dr` where it declares `<X>Cr` alike (an accounting
+ * register's dimension split by side, #330).
  */
 function rowNavigation(
   row: EntitySchema,
   declared: Record<string, NavigationSchema>,
+  recordProperties: Record<string, unknown>,
 ): Record<string, NavigationSchema> {
   const navigation: Record<string, NavigationSchema> = {}
   for (const name of Object.keys(row.properties)) {
     if (!name.endsWith('_Key')) continue
     const base = name.slice(0, -'_Key'.length)
     if (Object.hasOwn(row.properties, base)) continue
-    const found = Object.hasOwn(declared, base) ? declared[base] : sidedNavigation(declared, base)
+    const found = Object.hasOwn(declared, base)
+      ? declared[base]
+      : Object.hasOwn(recordProperties, name)
+        ? undefined
+        : sidedNavigation(declared, base)
     if (found !== undefined) setOwn(navigation, base, found as NavigationSchema)
   }
   return navigation
@@ -240,7 +249,7 @@ function sidedNavigation(declared: Record<string, NavigationSchema>, base: strin
   const dr = Object.hasOwn(declared, `${base}Dr`) ? declared[`${base}Dr`] : undefined
   const cr = Object.hasOwn(declared, `${base}Cr`) ? declared[`${base}Cr`] : undefined
   if (dr === undefined || cr === undefined) return undefined
-  return JSON.stringify(dr) === JSON.stringify(cr) ? dr : undefined
+  return dr.type === cr.type && dr.collection === cr.collection ? dr : undefined
 }
 
 /**

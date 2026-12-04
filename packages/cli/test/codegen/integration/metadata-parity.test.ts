@@ -121,7 +121,8 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
         // Per row type, the navigations each register returning it would give it; two different → none.
         const expected = new Map<string, Record<string, unknown> | null>()
         for (const [set, fns] of Object.entries(built.functions ?? {})) {
-          const declared = built.schemas[`${built.entitySetToType[set]}_RecordType`]?.navigation ?? {}
+          const record = built.schemas[`${built.entitySetToType[set]}_RecordType`]
+          const declared = record?.navigation ?? {}
           for (const { type } of Object.values(fns)) {
             if (!complex.has(type)) continue
             const row = built.schemas[type]?.properties ?? {}
@@ -131,7 +132,12 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
               if (base === undefined || Object.hasOwn(row, base)) continue
               const [dr, cr] = [declared[`${base}Dr`], declared[`${base}Cr`]]
               if (Object.hasOwn(declared, base)) navigation[base] = declared[base]
-              else if (dr !== undefined && cr !== undefined && JSON.stringify(dr) === JSON.stringify(cr))
+              else if (
+                !Object.hasOwn(record?.properties ?? {}, name) &&
+                dr !== undefined &&
+                cr !== undefined &&
+                JSON.stringify(dr) === JSON.stringify(cr)
+              )
                 navigation[base] = dr
             }
             const before = expected.get(type)
