@@ -326,16 +326,17 @@ jobs:
           ONEC_TRADE_V11_5_URL: ${{ secrets.ONEC_TRADE_V11_5_URL }}
           ONEC_BP_V3_0_URL: ${{ secrets.ONEC_BP_V3_0_URL }}
           HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
-      - name: Show what the stand refused as warnings
-        # A write test 1С's own business logic refuses (`ПередЗаписью` and the
-        # like) is skipped, not failed, and notes why in this file (#335) —
-        # shown here as an annotation on the run, where a skip in the log
-        # would go unseen. One line per refusal.
+      - name: Show what the write tests warn of as annotations
+        # A write test notes in this file what should be seen but fails
+        # nothing — the ValueStorage test's own record not found by its
+        # marker after it was created, so the next run would create another
+        # (#335) — shown here as an annotation on the run, where a line in
+        # the log would go unseen. One line per note; no file, no output.
         if: always()
         run: |
           f="$RUNNER_TEMP/onec-live-warnings.txt"
           [ -f "$f" ] || exit 0
           while IFS= read -r line; do
             line="${line//'%'/'%25'}"
-            echo "::warning title=1С stand refused a write::$line"
+            echo "::warning title=1С write tests::$line"
           done < "$f"

@@ -13,7 +13,7 @@ import { activeFixtures, type FixtureProfile, makeClient, writesAllowed } from '
  */
 const MARKER = 'TEST_1C_ODATA_VALUE_STORAGE'
 
-/** Where CI collects what the stand refused, for the step after the tests to show as warnings (ci.yml). */
+/** Where CI collects what the test warns of — a created record its marker does not find — for the step after the tests to show as warnings (ci.yml). */
 const WARNINGS_FILE = 'onec-live-warnings.txt'
 
 type ValueStorage = NonNullable<FixtureProfile['valueStorage']>
@@ -30,11 +30,17 @@ for (const { fixture, profile } of activeFixtures()) {
     it('round-trips a payload through writeStream + readStream on its own record', async (ctx) => {
       // What the stand itself refuses — 1С's business logic (`ПередЗаписью`
       // and the like) on creating or writing the record, or no folder to own
-      // it — is a visible warning and a skip, not a failure, until it is
-      // known the stand accepts the record. Any other error — transport,
-      // HTTP, a failed lookup — fails the test.
+      // it — fails the test in CI: both stands accepted the record (created by
+      // run 47243037503 — trade_v11.5 cd787455-ef82-11f1-abcc-00155d102d01,
+      // bp_v3.0 cfa5405f-ef82-11f1-abcc-00155d102d01), so a refusal there is
+      // news. Locally it is a warning and a skip. Any other error — transport,
+      // HTTP, a failed lookup — fails the test everywhere.
+      const refused = (what: string): never => {
+        if (process.env.CI === 'true') throw new Error(`[value-storage] ${fixture.id}: ${what}`)
+        return ctx.skip(annotate(fixture.id, `${what} — skipping`))
+      }
       const own = await ensureOwnRecord(client, vs, fixture.id)
-      if ('refused' in own) return ctx.skip(annotate(fixture.id, own.refused))
+      if ('refused' in own) return refused(own.refused)
       const refKey = own.refKey
 
       const text = `1c-odata ValueStorage round-trip ${new Date().toISOString()} ${Math.random()}`
@@ -48,7 +54,7 @@ for (const { fixture, profile } of activeFixtures()) {
           )
       } catch (err) {
         if (!(err instanceof BusinessError)) throw err
-        return ctx.skip(annotate(fixture.id, `1С refused writeStream on ${vs.catalogName}/${refKey}: ${err.message}`))
+        return refused(`1С refused writeStream on ${vs.catalogName}/${refKey}: ${err.message}`)
       }
 
       const back = await client.entity(vs.catalogName, refKey).readStream(vs.field, { timeout: 30_000 })
