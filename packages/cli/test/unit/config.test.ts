@@ -656,6 +656,22 @@ describe('loadConfig — target names and the targets map (#346)', () => {
     expect((err as Error).message).toMatch(/not an array/)
   })
 
+  it.each(['[]', 'true'])('refuses targets: %s as no map, not as an empty one', async (targets) => {
+    writeFileSync(join(tmp, '1c-odata.config.ts'), `export default { targets: ${targets} }`)
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('targets')
+  })
+
+  it('loads a frozen target whose include is already a list', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { t: Object.freeze({ connection: ${VALID_CONN}, include: Object.freeze(['Catalog_*']) }) } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.t?.include).toEqual(['Catalog_*'])
+  })
+
   it('takes Cyrillic names, digits, _ . - inside', async () => {
     writeFileSync(
       join(tmp, '1c-odata.config.ts'),

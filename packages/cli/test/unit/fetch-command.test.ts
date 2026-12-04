@@ -438,13 +438,16 @@ describe('runFetch', () => {
       ).toEqual(policy)
     })
 
-    it('a per-target null is passed on to be refused, not replaced by the config-level policy', async () => {
-      expect(
-        await retryPassed({
-          fetchRetry: policy,
-          targets: { x: { connection: conn, fetchRetry: null as unknown as false } },
+    // Refused before any download now, as loadConfig refuses it (#346) — still not replaced by the config-level policy.
+    it('a per-target null is refused, not replaced by the config-level policy', async () => {
+      const err = await rejection(
+        runFetch({
+          cwd: tmp,
+          config: { fetchRetry: policy, targets: { x: { connection: conn, fetchRetry: null as unknown as false } } },
         }),
-      ).toBe(null)
+      )
+      expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'fetchRetry' })
+      expect((err as Error).message).toMatch(/^Target "x": /)
     })
 
     it('fetchRetry: false makes a single attempt against a 503', async () => {

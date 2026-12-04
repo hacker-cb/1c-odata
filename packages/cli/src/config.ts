@@ -108,6 +108,22 @@ export interface LoadResult {
  * record and callers keep the typed class identity (C-4 contract).
  */
 function validateTarget(name: string, target: CodegenTarget): void {
+  const checked = checkTarget(name, target)
+  // A single glob as a bare string is handed on as a list of one (#334). A list
+  // is left as it is — the target may be frozen.
+  if (checked.include !== target.include) target.include = checked.include as string[]
+}
+
+/**
+ * Check one codegen target by the rules `loadConfig` applies — a
+ * `connection` that passes `validateConnection`, an
+ * `include` that passes `normalizeInclude`, a `fetchRetry` policy — the error
+ * naming the target. Returns the target with `include` normalized (a bare
+ * glob as a list of one), the target given where nothing changes; the target
+ * itself is not changed. `runFetch` and `runGenerate` check a config from code
+ * with it before any target is fetched or generated (#346).
+ */
+export function checkTarget(name: string, target: CodegenTarget): CodegenTarget {
   // Name the missing `connection` explicitly — the most likely migration
   // mistake is writing the old flat shape under a target instead of nesting it
   // under `connection:`. A bare validateConnection(undefined) would only say
@@ -115,12 +131,11 @@ function validateTarget(name: string, target: CodegenTarget): void {
   if (!target || typeof target !== 'object' || target.connection === undefined) {
     throw new InvalidArgumentError(`Target "${name}" must declare a "connection"`, { argument: 'connection' })
   }
-  withTargetName(name, () => {
+  return withTargetName(name, () => {
     validateConnection(target.connection)
-    // A single glob as a bare string is handed on as a list of one (#334).
     const include = normalizeInclude(target.include)
-    if (include !== undefined) target.include = include
     assertRetryPolicy(target.fetchRetry, 'fetchRetry')
+    return include === target.include || include === undefined ? target : { ...target, include }
   })
 }
 
@@ -143,16 +158,11 @@ function withTargetName<T>(name: string, check: () => T): T {
 }
 
 /**
- * A target's `include` checked and normalized by the rule `loadConfig`
- * applies, the error naming the target — for `runGenerate`, whose config may
- * come from code rather than `loadConfig` (#346). The target is not changed.
+ * Names Windows reserves for devices, whatever follows the first dot —
+ * `con.trade` is the console too. The device list of `writer.ts`'s
+ * `WINDOWS_DEVICE`, which a target's own files are written past.
  */
-export function targetInclude(name: string, target: CodegenTarget): string[] | undefined {
-  return withTargetName(name, () => normalizeInclude(target.include))
-}
-
-/** Names Windows reserves for devices, whatever the extension: `con.xml` is the console. */
-const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i
 
 /**
  * Refuse a `targets` that is not a map of usable names (#346). Each name
@@ -164,14 +174,15 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i
  *   `archive/../trade` cannot write `metadata/trade.xml` over the target
  *   `trade`; not `.`-led or `.`-ended (`.` is the directory itself, and
  *   Windows drops a final dot) and no `..`; not a device name Windows
- *   reserves;
+ *   reserves, before its first dot or alone. Read in Unicode NFC, so a name
+ *   typed decomposed (NFD, as macOS file names come) is the same name;
  * - no two names are one file on a case-insensitive file system (macOS,
- *   Windows) — compared in Unicode NFC, lower-cased.
+ *   Windows) — compared in NFC, case-folded (`ς` and `σ`, `ſ` and `s` are one).
  *
  * Throws an `InvalidArgumentError` (`argument: 'targets'`) naming the target.
  */
 export function assertTargetNames(targets: unknown): asserts targets is Record<string, CodegenTarget> {
-  if (!isPlainObject(targets)) {
+  if (!isPlainObject(targets) || Array.isArray(targets)) {
     throw new InvalidArgumentError(
       Array.isArray(targets)
         ? 'targets must be an object mapping a target name to its target ({ trade: { connection } }), not an array'
@@ -181,19 +192,21 @@ export function assertTargetNames(targets: unknown): asserts targets is Record<s
   }
   const seen = new Map<string, string>()
   for (const name of Object.keys(targets)) {
+    const nfc = name.normalize('NFC')
     if (
-      !/^[\p{L}\p{N}_.-]+$/u.test(name) ||
-      name.startsWith('.') ||
-      name.endsWith('.') ||
-      name.includes('..') ||
-      WINDOWS_RESERVED.test(name)
+      !/^[\p{L}\p{N}_.-]+$/u.test(nfc) ||
+      nfc.startsWith('.') ||
+      nfc.endsWith('.') ||
+      nfc.includes('..') ||
+      WINDOWS_RESERVED.test(nfc)
     ) {
       throw new InvalidArgumentError(
         `Target name ${JSON.stringify(name)} is not a file name — it names metadata/<name>.xml and generated/<name>/: letters, digits, _ . - only, no . at either end, no .., not a Windows device name (con, nul, com1, …)`,
         { argument: 'targets', received: name },
       )
     }
-    const key = name.normalize('NFC').toLowerCase()
+    // Upper, then lower: `toLowerCase` alone keeps `ς` / `σ` and `ſ` / `s` apart.
+    const key = nfc.toUpperCase().toLowerCase()
     const other = seen.get(key)
     if (other !== undefined) {
       throw new InvalidArgumentError(
@@ -328,6 +341,8 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
   const rcFile = resolve(cwd, '.1c-odatarc')
   const source = loaded ?? (existsSync(rcFile) ? rcFile : undefined)
   const config = result.config
+  // An array or another non-object first: `targets: []` is no empty map.
+  if (config?.targets !== undefined && config.targets !== null) assertTargetNames(config.targets)
   if (!config?.targets || Object.keys(config.targets).length === 0) {
     throw new Error(
       source !== undefined
@@ -335,7 +350,6 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
         : `No 1c-odata.config.{ts,js,mjs} found in ${cwd}`,
     )
   }
-  assertTargetNames(config.targets)
   assertRetryPolicy(config.fetchRetry, 'fetchRetry')
   // Validate each target's connection — per-target so CLI output names the
   // bad record (see validateTarget).

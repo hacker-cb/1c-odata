@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { type GenerateOptions, generate } from '../codegen/index.js'
-import { type CodegenConfig, type CodegenTarget, targetInclude } from '../config.js'
+import type { CodegenConfig, CodegenTarget } from '../config.js'
 import { writeFiles } from '../writer.js'
 import { computeInputs, type InputHash } from './_input-hash.js'
 import { pickTargets } from './_shared.js'
@@ -89,10 +89,6 @@ export async function runGenerate(opts: RunGenerateOptions): Promise<void> {
   let skipHintShown = false
 
   for (const [name, target] of targets) {
-    // Before the cache check, which hashes `include`: a config from code with
-    // `include: true` is refused as `loadConfig` refuses it, not skipped as
-    // up to date or generated as the whole base (#346).
-    const include = targetInclude(name, target)
     try {
       const xmlPath = join(metadataDir, `${name}.xml`)
       let xml: string
@@ -106,7 +102,7 @@ export async function runGenerate(opts: RunGenerateOptions): Promise<void> {
         throw e
       }
       const codegenOptions: GenerateOptions = {
-        ...targetToCodegenOptions(target, include),
+        ...targetToCodegenOptions(target),
         ...(opts.metadataOnly === true ? { metadataOnly: true } : {}),
       }
       const inputs = computeInputs(xml, codegenOptions, opts.cliVersion)
@@ -136,13 +132,13 @@ export async function runGenerate(opts: RunGenerateOptions): Promise<void> {
   }
 }
 
-function targetToCodegenOptions(target: CodegenTarget, include: string[] | undefined): GenerateOptions {
+function targetToCodegenOptions(target: CodegenTarget): GenerateOptions {
   // The two modes by name, never the whole `shape`: a key it carries besides
   // them (`metadata`, `include`) would override the codegen input (#346).
   const { int64Mode, dateMode } = target.connection.shape ?? {}
   return {
     ...(int64Mode !== undefined ? { int64Mode } : {}),
     ...(dateMode !== undefined ? { dateMode } : {}),
-    ...(include !== undefined ? { include } : {}),
+    ...(target.include !== undefined ? { include: target.include } : {}),
   }
 }

@@ -56,18 +56,29 @@ describe('assertTargetNames', () => {
     'NUL',
     'Com1',
     'lpt9',
+    'con.trade',
+    'nul.v2',
   ])('refuses the name %j', (name) => {
     const e = caught(() => assertTargetNames({ [name]: { connection } }))
     expect(e.argument).toBe('targets')
     expect(e.received).toBe(name)
   })
 
-  it.each(['trade', 'trade_v11.5', 'bp_v3.0', 'Торговля', 'бух-3', 'default', 'console', 'com10', 'v1.2.3'])(
-    'takes the name %j',
-    (name) => {
-      expect(() => assertTargetNames({ [name]: { connection } })).not.toThrow()
-    },
-  )
+  it.each([
+    'trade',
+    'trade_v11.5',
+    'bp_v3.0',
+    'Торговля',
+    'бух-3',
+    'default',
+    'console',
+    'com10',
+    'com0',
+    'v1.2.3',
+    'ёлка'.normalize('NFD'),
+  ])('takes the name %j', (name) => {
+    expect(() => assertTargetNames({ [name]: { connection } })).not.toThrow()
+  })
 
   it('refuses two names one file on a case-insensitive file system — case, or NFC vs NFD', () => {
     expect(caught(() => assertTargetNames({ Trade: { connection }, trade: { connection } })).received).toBe('trade')
@@ -77,7 +88,15 @@ describe('assertTargetNames', () => {
     expect(caught(() => assertTargetNames({ [nfc]: { connection }, [nfd]: { connection } })).received).toBe(nfd)
   })
 
-  it.each([[[{ connection }]], [null], ['trade'], [new Map()]])(
+  it.each([
+    ['ασ', 'ας'],
+    ['s1', 'ſ1'],
+    ['가', '가'.normalize('NFD')],
+  ])('refuses %j and %j — one file once case-folded in NFC', (a, b) => {
+    expect(caught(() => assertTargetNames({ [a]: { connection }, [b]: { connection } })).received).toBe(b)
+  })
+
+  it.each([[[{ connection }]], [null], ['trade'], [new Map()], [Object.setPrototypeOf([{ connection }], null)]])(
     'refuses targets that are no plain object — %j',
     (t) => {
       expect(caught(() => assertTargetNames(t)).argument).toBe('targets')
@@ -128,6 +147,32 @@ describe('runFetch / runGenerate with a config from code', () => {
       name: 'InvalidArgumentError',
       argument: 'include',
     })
+  })
+
+  it('runFetch checks every target as loadConfig does — include: true before any download', async () => {
+    const targets = { x: { connection, include: true } } as unknown as Record<string, CodegenTarget>
+    await expect(runFetch({ cwd: tmp, config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'include',
+      message: expect.stringMatching(/^Target "x": /),
+    })
+  })
+
+  it('runGenerate refuses a target that is no object, naming it', async () => {
+    const targets = { trade: null } as unknown as Record<string, CodegenTarget>
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      message: 'Target "trade" must declare a "connection"',
+    })
+  })
+
+  it('a bad include on the second target stops the run before the first is generated', async () => {
+    await writeOneFile(join(tmp, 'metadata/a.xml'), MIN_EDMX)
+    const targets = { a: { connection }, b: { connection, include: true } } as unknown as Record<string, CodegenTarget>
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } })).rejects.toMatchObject({
+      argument: 'include',
+    })
+    expect(existsSync(join(tmp, 'generated'))).toBe(false)
   })
 
   it('runGenerate takes the two shape modes alone — no other key of shape reaches codegen', async () => {
