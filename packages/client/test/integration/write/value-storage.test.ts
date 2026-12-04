@@ -28,24 +28,38 @@ for (const { fixture, profile } of activeFixtures()) {
     })
 
     it('round-trips a payload through writeStream + readStream on its own record', async (ctx) => {
-      // 1С's own business logic (`ПередЗаписью` and the like) may refuse to
-      // create or write the record — a BusinessError: until it is known the
-      // stand accepts the record, that is a visible warning and a skip, not a
-      // failure. Any other error — transport, HTTP — fails the test.
-      const refused = (step: string, err: BusinessError): never => {
-        const note = `[value-storage] 1С refused ${step} on ${vs.catalogName} on ${fixture.id}: ${err.message.replace(/\s+/g, ' ')} — skipping`
+      // What the stand itself refuses — 1С's business logic (`ПередЗаписью`
+      // and the like) on creating or writing the record, or no folder to own
+      // it — is a visible warning and a skip, not a failure, until it is
+      // known the stand accepts the record. Any other error — transport,
+      // HTTP, a failed lookup — fails the test.
+      const refused = (what: string): never => {
+        const note = `[value-storage] ${fixture.id}: ${what.replace(/\s+/g, ' ')} — skipping`
         console.warn(note)
         const dir = process.env.RUNNER_TEMP
         if (process.env.CI === 'true' && dir) appendFileSync(join(dir, WARNINGS_FILE), `${note}\n`)
         return ctx.skip(note)
       }
 
-      let refKey: string
-      try {
-        refKey = await ownRecord(client, vs)
-      } catch (err) {
-        if (err instanceof BusinessError) return refused('creating its record', err)
-        throw err
+      let refKey = await findOwnRecord(client, vs)
+      if (refKey === undefined) {
+        const owner = await findOwner(client, vs)
+        if (owner === undefined)
+          return refused(`no ${vs.owner.catalogName} record to own the test's ${vs.catalogName} record`)
+        try {
+          refKey = await createOwnRecord(client, vs, owner)
+        } catch (err) {
+          if (err instanceof BusinessError)
+            return refused(`1С refused creating the test's ${vs.catalogName} record: ${err.message}`)
+          throw err
+        }
+        // 1С may rewrite the name on write; then the next run would not find this record and create another.
+        if ((await findOwnRecord(client, vs)) !== refKey) {
+          const note = `[value-storage] ${fixture.id}: the ${vs.catalogName} record ${refKey} created for the test is not found by its marker ${MARKER} — the next run would create another`
+          console.warn(note)
+          const dir = process.env.RUNNER_TEMP
+          if (process.env.CI === 'true' && dir) appendFileSync(join(dir, WARNINGS_FILE), `${note}\n`)
+        }
       }
 
       const text = `1c-odata ValueStorage round-trip ${new Date().toISOString()} ${Math.random()}`
@@ -54,45 +68,50 @@ for (const { fixture, profile } of activeFixtures()) {
           .entity(vs.catalogName, refKey)
           .writeStream(
             vs.field,
-            { contentType: 'text/plain', base64Data: Buffer.from(text, 'utf8').toString('base64') },
+            { contentType: 'application/octet-stream', base64Data: Buffer.from(text, 'utf8').toString('base64') },
             { timeout: 30_000 },
           )
       } catch (err) {
-        if (err instanceof BusinessError) return refused(`writeStream on ${refKey}`, err)
+        if (err instanceof BusinessError)
+          return refused(`1С refused writeStream on ${vs.catalogName}/${refKey}: ${err.message}`)
         throw err
       }
 
       const back = await client.entity(vs.catalogName, refKey).readStream(vs.field, { timeout: 30_000 })
       expect(Buffer.from(await drain(back.body)).toString('utf8')).toBe(text)
-    }, 120_000)
+      // Up to six requests of 30 s each on the run that creates the record.
+    }, 200_000)
   })
 }
 
-/**
- * The record of `vs.catalogName` marked {@link MARKER}, not marked for
- * deletion; created under the first such record of `vs.owner.catalogName`
- * when there is none, and kept for the next run.
- */
-async function ownRecord(client: ReturnType<typeof makeClient>, vs: ValueStorage): Promise<string> {
+/** The record of `vs.catalogName` marked {@link MARKER} and not marked for deletion, if there is one. */
+async function findOwnRecord(client: ReturnType<typeof makeClient>, vs: ValueStorage): Promise<string | undefined> {
   const found = await client
     .query<{ Ref_Key: string; Description: string; DeletionMark: boolean }>(vs.catalogName)
     .filter((f) => and(f.Description.eq(MARKER), f.DeletionMark.eq(false)))
     .select('Ref_Key')
     .top(1)
     .get({ timeout: 30_000 })
-  const existing = found.value[0]?.Ref_Key
-  if (existing !== undefined) return existing
+  return found.value[0]?.Ref_Key
+}
 
+/** The first record of `vs.owner.catalogName` not marked for deletion — the owner of a record created here. */
+async function findOwner(client: ReturnType<typeof makeClient>, vs: ValueStorage): Promise<string | undefined> {
   const owners = await client
     .query<{ Ref_Key: string; DeletionMark: boolean }>(vs.owner.catalogName)
     .filter((f) => f.DeletionMark.eq(false))
     .select('Ref_Key')
     .top(1)
     .get({ timeout: 30_000 })
-  const owner = owners.value[0]?.Ref_Key
-  if (owner === undefined) {
-    throw new Error(`no ${vs.owner.catalogName} record to own the test's ${vs.catalogName} record`)
-  }
+  return owners.value[0]?.Ref_Key
+}
+
+/** Create the test's own record under `owner`, kept for the next run. */
+async function createOwnRecord(
+  client: ReturnType<typeof makeClient>,
+  vs: ValueStorage,
+  owner: string,
+): Promise<string> {
   const created = await client.entity<Record<string, unknown> & { Ref_Key: string }>(vs.catalogName).create(
     {
       Description: MARKER,

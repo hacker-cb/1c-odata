@@ -11,7 +11,8 @@ const FIXTURE_IDS = ['trade_v11.5', 'bp_v3.0'] as const
 function activeConnections(): Array<{ id: string; conn: Connection }> {
   const out: Array<{ id: string; conn: Connection }> = []
   for (const id of FIXTURE_IDS) {
-    const fullUrl = process.env[`ONEC_${id.replace(/\./g, '_').toUpperCase()}_URL`]
+    const variable = `ONEC_${id.replace(/\./g, '_').toUpperCase()}_URL`
+    const fullUrl = process.env[variable]
     if (!fullUrl) continue
     try {
       out.push({ id, conn: { ...parseConnectionUrl(fullUrl), serverTimezone: 'Europe/Moscow' } })
@@ -19,7 +20,7 @@ function activeConnections(): Array<{ id: string; conn: Connection }> {
       const msg = err instanceof Error ? err.message : String(err)
       // In CI a set URL that does not parse is an error — skipped, it left test-live green without that base (#335).
       if (process.env.CI === 'true') {
-        throw new Error(`[fetch-metadata.live] fixture ${id}: its ONEC_*_URL is set but does not parse — ${msg}`)
+        throw new Error(`[fetch-metadata.live] fixture ${id}: ${variable} is set but does not parse — ${msg}`)
       }
       console.warn(`[fetch-metadata.live] skipping fixture ${id}: ${msg}`)
     }
