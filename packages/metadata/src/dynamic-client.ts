@@ -82,7 +82,8 @@ export async function createDynamicClient<TFunctions = ODataV3FunctionsBase>(
   // A policy the client's constructor would refuse, refused before the
   // `$metadata` download — up to `1 + maxRetries` attempts of a 10+ MB body —
   // and named as it was given: `client.retry`, not the constructor's
-  // `opts.retry` (#320). The root is checked by the download itself.
+  // `opts.retry` (#320). The connection — the root, `auth`, `serverTimezone` —
+  // is checked by `fetchMetadataIndex`, before the download too (#333).
   assertRetryPolicy(retry, 'client.retry')
   const metadataIndex = await fetchMetadataIndex(conn, fetchOpts)
   // One-signal ergonomics: the top-level signal cancelled the download and

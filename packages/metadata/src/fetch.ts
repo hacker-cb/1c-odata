@@ -8,7 +8,7 @@ import {
   normalizeBaseUrl,
   type RetryPolicy,
 } from '@1c-odata/client'
-import { assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
+import { assertConnection, assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -193,10 +193,13 @@ export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
-  // The root before the auth: a connection without either from untyped code
-  // fails as the InvalidArgumentError naming `baseUrl`, not a TypeError (#320).
+  // The whole connection before the download — the rules of
+  // `validateConnection` but an empty password, which a user of 1С may have:
+  // a bad `serverTimezone` would otherwise surface only after a 10+ MB body,
+  // a missing `auth` or a `null` connection from untyped code as a TypeError
+  // (#320, #333).
+  assertConnection(conn, { allowEmptyPassword: true })
   const baseUrl = conn.baseUrl
-  assertServiceRoot(baseUrl, 'baseUrl')
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(conn),

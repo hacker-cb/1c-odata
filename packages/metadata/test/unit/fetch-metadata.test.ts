@@ -251,6 +251,61 @@ describe('fetchMetadataIndex', () => {
   })
 })
 
+// #333: the whole connection is checked before the download — validateConnection's rules but an empty password.
+describe('fetchMetadataIndex checks the connection before any request (#333)', () => {
+  const MINI_EDMX = `<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="Catalog_X"><Key><PropertyRef Name="Ref_Key"/></Key><Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/></EntityType>
+      <EntityContainer Name="StandardODATA" m:IsDefaultEntityContainer="true"><EntitySet Name="Catalog_X" EntityType="StandardODATA.Catalog_X"/></EntityContainer>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+  const conn = {
+    baseUrl: 'http://example.test/odata',
+    auth: { username: 'u', password: 'p' },
+    serverTimezone: 'Europe/Moscow',
+  }
+  let requests = 0
+  beforeEach(() => {
+    requests = 0
+    server.use(
+      http.get('http://example.test/odata/$metadata', () => {
+        requests++
+        return HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
+      }),
+    )
+  })
+
+  it.each([
+    [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
+    [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
+    [{ ...conn, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
+    [{ ...conn, auth: undefined }, 'auth'],
+    [{ ...conn, auth: { password: 'p' } }, 'auth.username'],
+    [{ ...conn, auth: { username: 'u' } }, 'auth.password'],
+    [{ ...conn, baseUrl: 'http://u:p@example.test/odata' }, 'baseUrl'],
+  ])('refuses %j → %s', async (bad, argument) => {
+    await expect(fetchMetadataIndex(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
+    expect(requests).toBe(0)
+  })
+
+  it.each([null, undefined, 'http://example.test/odata'])(
+    'refuses a connection that is no object — %j',
+    async (bad) => {
+      const err = await fetchMetadataIndex(bad as never).catch((e: unknown) => e)
+      expect(err).toMatchObject({ name: 'InvalidArgumentError', message: 'Connection must be an object' })
+      expect(requests).toBe(0)
+    },
+  )
+
+  it('takes a user of 1С with an empty password', async () => {
+    const index = await fetchMetadataIndex({ ...conn, auth: { username: 'Admin', password: '' } })
+    expect(index.entitySetToType['Catalog_X']).toBe('Catalog_X')
+    expect(requests).toBe(1)
+  })
+})
+
 describe('fetchMetadataXml — retries (#304)', () => {
   const URL = 'http://example.test/odata/$metadata'
   const EDMX = '<edmx:Edmx/>'
