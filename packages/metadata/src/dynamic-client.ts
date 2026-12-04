@@ -5,7 +5,7 @@ import {
   ODataV3Client,
   type ODataV3FunctionsBase,
 } from '@1c-odata/client'
-import { assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy } from '@1c-odata/client/internal'
 import { type FetchMetadataIndexOptions, fetchMetadataIndex } from './fetch.js'
 
 /**
@@ -82,7 +82,10 @@ export async function createDynamicClient<TFunctions = ODataV3FunctionsBase>(
   // A policy the client's constructor would refuse, refused before the
   // `$metadata` download — up to `1 + maxRetries` attempts of a 10+ MB body —
   // and named as it was given: `client.retry`, not the constructor's
-  // `opts.retry` (#320). The root is checked by the download itself.
+  // `opts.retry` (#320). So is the connection — the root, `auth` and the
+  // `serverTimezone` the client needs, which `fetchMetadataIndex` does not
+  // check: a bad zone failed the client's constructor after the download (#333).
+  assertConnection(conn, { allowEmptyPassword: true, checkTimezone: true })
   assertRetryPolicy(retry, 'client.retry')
   const metadataIndex = await fetchMetadataIndex(conn, fetchOpts)
   // One-signal ergonomics: the top-level signal cancelled the download and

@@ -295,6 +295,24 @@ export function parseConnectionUrl(url: string): {
  * @public
  */
 export function validateConnection(c: unknown): asserts c is Connection {
+  assertConnection(c, { allowEmptyPassword: false, checkTimezone: true })
+}
+
+/**
+ * The checks of {@link validateConnection}, in its order, with two rules
+ * made optional: `allowEmptyPassword` takes a user of 1С with an empty
+ * password, as `ODataV3Client` and `fetchMetadataIndex` do; without
+ * `checkTimezone`, `serverTimezone` is not looked at — `fetchMetadataIndex`
+ * does not use it. Used by `fetchMetadataIndex` / `createDynamicClient` to
+ * refuse a bad connection before the `$metadata` download, not after it (#333).
+ *
+ * Not public API: reached through the `/internal` subpath of this package
+ * (no internal tag: `stripInternal` would drop it from that subpath's types).
+ */
+export function assertConnection(
+  c: unknown,
+  opts: { allowEmptyPassword: boolean; checkTimezone: boolean },
+): asserts c is Connection {
   if (!c || typeof c !== 'object') {
     throw new InvalidArgumentError('Connection must be an object', { received: c })
   }
@@ -318,12 +336,16 @@ export function validateConnection(c: unknown): asserts c is Connection {
       argument: 'auth.username',
     })
   }
-  if (!conn.auth.password || typeof conn.auth.password !== 'string') {
-    throw new InvalidArgumentError('Connection.auth.password must be a non-empty string', {
-      argument: 'auth.password',
-    })
+  if (typeof conn.auth.password !== 'string' || (!opts.allowEmptyPassword && conn.auth.password === '')) {
+    throw new InvalidArgumentError(
+      opts.allowEmptyPassword
+        ? 'Connection.auth.password must be a string — an empty one for a user of 1С without a password'
+        : 'Connection.auth.password must be a non-empty string',
+      { argument: 'auth.password' },
+    )
   }
 
+  if (!opts.checkTimezone) return
   if (!conn.serverTimezone || typeof conn.serverTimezone !== 'string') {
     throw new InvalidArgumentError('Connection.serverTimezone is required (IANA timezone, e.g. "Europe/Moscow")', {
       argument: 'serverTimezone',

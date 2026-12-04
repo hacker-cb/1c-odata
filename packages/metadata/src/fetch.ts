@@ -3,12 +3,13 @@ import {
   type Connection,
   connectionAuth,
   DEFAULT_RETRY_POLICY,
+  InvalidArgumentError,
   MetadataError,
   type MetadataIndex,
   normalizeBaseUrl,
   type RetryPolicy,
 } from '@1c-odata/client'
-import { assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
+import { assertConnection, assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -92,6 +93,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   // Read once: the value checked is the value requested.
   const baseUrl = opts.baseUrl
   assertServiceRoot(baseUrl, 'baseUrl')
+  // Credentials in the root are refused, as the README promises: Node's fetch
+  // would refuse the URL itself, and the error would carry it whole (#333).
+  const parsed = new URL(baseUrl)
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new InvalidArgumentError('baseUrl must NOT contain credentials — pass them as auth', { argument: 'baseUrl' })
+  }
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -193,10 +200,13 @@ export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
-  // The root before the auth: a connection without either from untyped code
-  // fails as the InvalidArgumentError naming `baseUrl`, not a TypeError (#320).
+  // What the download uses, before it — the rules of `validateConnection`
+  // for the object, the root and `auth`, an empty password allowed (a user of
+  // 1С may have one): a missing `auth` or a `null` connection from untyped
+  // code failed as a TypeError (#320, #333). `serverTimezone` is not used
+  // here, so not checked: a call without it, to cache the index, still works.
+  assertConnection(conn, { allowEmptyPassword: true, checkTimezone: false })
   const baseUrl = conn.baseUrl
-  assertServiceRoot(baseUrl, 'baseUrl')
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(conn),

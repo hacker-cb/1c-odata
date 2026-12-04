@@ -140,6 +140,24 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
   })
 
+  // #333: the timezone the constructor would refuse, and a connection with no `auth` or none at all, fail before
+  // the download — no handler is set — as an InvalidArgumentError naming the field.
+  it.each([
+    [{ ...conn, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
+    [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
+    [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
+    [{ ...conn, auth: undefined }, 'auth'],
+  ])('connection %j → %s (#333)', async (bad, argument) => {
+    await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
+  })
+
+  it('a null connection is an InvalidArgumentError, not a TypeError (#333)', async () => {
+    await expect(createDynamicClient(null as never)).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      message: 'Connection must be an object',
+    })
+  })
+
   it('still takes a user with an empty password, as the client does', async () => {
     stubMetadata()
     const client = await createDynamicClient({ ...conn, auth: { username: 'Admin', password: '' } })

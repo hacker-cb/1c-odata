@@ -10,7 +10,7 @@
  */
 
 export { assertRetryPolicy } from './client/options.js'
-export { assertServiceRoot } from './connection.js'
+export { assertConnection, assertServiceRoot } from './connection.js'
 export { requestWithRetry } from './http/retry.js'
 export type { AttemptTrace, RawResponse, RequestConfig, StreamResponse, TransportOptions } from './http/transport.js'
 export { request, requestStream } from './http/transport.js'
