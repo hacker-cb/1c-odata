@@ -8,7 +8,13 @@ import {
   normalizeBaseUrl,
   type RetryPolicy,
 } from '@1c-odata/client'
-import { assertConnection, assertServiceRoot, requestWithRetry } from '@1c-odata/client/internal'
+import {
+  assertAuthHeader,
+  assertConnection,
+  assertServiceRoot,
+  assertShape,
+  requestWithRetry,
+} from '@1c-odata/client/internal'
 import { buildMetadataIndex } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
@@ -94,6 +100,8 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   // refuse the URL itself, and the error would carry it whole (#333).
   const baseUrl = opts.baseUrl
   assertServiceRoot(baseUrl, 'baseUrl')
+  // A built header, as the client's constructor takes it (#345).
+  const authorization = assertAuthHeader(opts.auth, 'auth')
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -102,7 +110,7 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
       method: 'GET',
       url,
       headers: {
-        Authorization: opts.auth.header,
+        Authorization: authorization,
         Accept: 'application/xml',
       },
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
@@ -202,8 +210,9 @@ export async function fetchMetadataIndex(
   // baked into the index (#345). `serverTimezone` is not used
   // here, so not checked: a call without it, to cache the index, still works.
   assertConnection(conn, { allowEmptyPassword: true, checkTimezone: false })
+  const baseUrl = conn.baseUrl
   // Read once, before the download: the shape checked is the shape baked in.
-  const { baseUrl, shape } = conn
+  const shape = assertShape(conn.shape, 'shape', 'Connection.shape')
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(conn),
@@ -213,7 +222,7 @@ export async function fetchMetadataIndex(
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
   return buildMetadataIndex(model, {
-    ...(shape != null ? { shape } : {}),
+    ...(shape !== undefined ? { shape } : {}),
     ...(opts.filter !== undefined ? { filter: opts.filter } : {}),
   })
 }

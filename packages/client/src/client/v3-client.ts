@@ -1,5 +1,6 @@
 // packages/client/src/client/v3-client.ts
 
+import { assertAuthHeader } from '../auth/basic.js'
 import { assertServerTimezone, assertServiceRoot, assertShape, type DataShape } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
@@ -117,6 +118,9 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /** Stored v3-specific options (superset of `ClientOptions`). */
   private readonly v3Opts: ODataV3ClientOptions
 
+  /** `opts.shape` as the constructor checked it — read once; `undefined` for none (`null` included). */
+  private readonly checkedShape: DataShape | undefined
+
   /** @internal */
   protected readonly opts: ClientOptions
 
@@ -129,17 +133,11 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // every request elsewhere (#309, #320) — or credentials (#345), an IANA
     // zone and not a fixed offset (#345), a valid `shape` (#345).
     assertServiceRoot(baseUrl, 'opts.baseUrl')
-    // `auth` arrives as a built header — `BasicAuth` refuses a `:` in the name.
-    // A bare `{ username, password }` (a `parseConnectionUrl` result) would send
-    // `Authorization: undefined`.
-    if (!auth || typeof auth.header !== 'string') {
-      throw new InvalidArgumentError(
-        'ClientOptions.auth is required — a built header: BasicAuth({ username, password }), or clientOptionsFromConnection(conn)',
-        { argument: 'opts.auth' },
-      )
-    }
+    // `auth` arrives as a built header — `BasicAuth` refuses a `:` in the name —
+    // and the header checked is the header sent.
+    const header = assertAuthHeader(auth, 'opts.auth')
     assertServerTimezone(serverTimezone, 'opts.serverTimezone', 'ClientOptions.serverTimezone')
-    assertShape(shape, 'opts.shape', 'ODataV3ClientOptions.shape')
+    this.checkedShape = assertShape(shape, 'opts.shape', 'ODataV3ClientOptions.shape')
     // Checked here as well as at each request (`requestWithRetry`), so a bad
     // policy fails at construction: a `maxRetries: NaN` would retry a
     // persistent 503 forever, `retry: true` fail with a TypeError (#308).
@@ -152,10 +150,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
-    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl), auth, serverTimezone }
-    // `null` is no shape, as `assertShape` takes it.
-    const { shape: _given, ...rest } = opts
-    this.v3Opts = shape != null ? { ...rest, shape } : rest
+    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl), auth: { ...auth, header }, serverTimezone }
+    this.v3Opts = opts
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }
 
@@ -182,7 +178,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * @internal
    */
   get shape(): DataShape | undefined {
-    return this.v3Opts.shape ?? this.v3Opts.metadataIndex?.shape
+    return this.checkedShape ?? this.v3Opts.metadataIndex?.shape
   }
 
   /**

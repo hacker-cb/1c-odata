@@ -27,6 +27,9 @@ export interface BasicAuthOptions {
  * @public
  */
 export function BasicAuth(creds: { username: string; password: string }): BasicAuthOptions {
+  if (!creds || typeof creds !== 'object') {
+    throw new InvalidArgumentError('BasicAuth takes { username, password } as strings', { argument: 'creds' })
+  }
   // Read once: the value checked is the value encoded.
   const { username, password } = creds
   if (typeof username !== 'string' || typeof password !== 'string') {
@@ -58,4 +61,34 @@ export function assertBasicUsername(username: unknown, argument: string, label =
       { argument },
     )
   }
+}
+
+/**
+ * The header an `AuthOptions` carries, checked once and returned — the value
+ * to send: a string, and a valid header field value (visible ASCII, space,
+ * tab, bytes past 0x7f — RFC 9110 §5.5). A bare `{ username, password }` (a
+ * `parseConnectionUrl` result) has no `header` and would send
+ * `Authorization: undefined`; a header with a CR, LF or another control
+ * character would fail in the transport with an error quoting it — the
+ * credentials (#345). The header stays out of the error.
+ *
+ * Not public API: reached through the `/internal` subpath of this package —
+ * the one rule for the `ODataV3Client` constructor and `fetchMetadataXml`.
+ */
+export function assertAuthHeader(auth: unknown, argument: string): string {
+  const header: unknown = auth !== null && typeof auth === 'object' ? (auth as { header?: unknown }).header : undefined
+  if (typeof header !== 'string' || header === '') {
+    throw new InvalidArgumentError(
+      `${argument} is required — a built header: BasicAuth({ username, password }), or clientOptionsFromConnection(conn)`,
+      { argument },
+    )
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(header)) {
+    throw new InvalidArgumentError(
+      `${argument}.header holds a control character (a line break?) — no valid header value; build it with BasicAuth({ username, password })`,
+      { argument },
+    )
+  }
+  return header
 }

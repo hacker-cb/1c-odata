@@ -425,25 +425,27 @@ export function assertServerTimezone(tz: unknown, argument: string, label: strin
 /**
  * Refuse a `shape` that is not a {@link DataShape}: set — `null` counts as
  * unset, as every reader of it takes it (`shape ?? index.shape`) — it must be
- * a plain object (a `{…}` literal or `Object.create(null)`), its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
+ * an object, not an array, its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
  * `dateMode` one of `'date' | 'string'` where set — the rule
  * `parseMetadataIndex` applies to an index's `shape`. A typo (`'BigInt'`)
  * would otherwise leave Int64 a string with no error, and the index built
- * with it be refused on its next load.
+ * with it be refused on its next load. Returns what it checked — `int64Mode`
+ * and `dateMode`, each read once — or `undefined` for no shape: the caller
+ * keeps that, not the object it passed.
  *
  * Not public API: reached through the `/internal` subpath of this package —
  * the rule `validateConnection`, the `ODataV3Client` constructor and
  * `buildMetadataIndex` share.
  */
-export function assertShape(shape: unknown, argument: string, label: string): void {
-  if (shape === undefined || shape === null) return
-  const proto = typeof shape === 'object' ? Object.getPrototypeOf(shape) : undefined
-  if (proto !== Object.prototype && proto !== null) {
+export function assertShape(shape: unknown, argument: string, label: string): DataShape | undefined {
+  if (shape === undefined || shape === null) return undefined
+  if (typeof shape !== 'object' || Array.isArray(shape)) {
     throw new InvalidArgumentError(`${label} must be an object ({ int64Mode?, dateMode? })`, {
       argument,
       received: shape,
     })
   }
+  // Read once: the snapshot returned is what was checked.
   const { int64Mode, dateMode } = shape as Record<string, unknown>
   if (int64Mode !== undefined && !isInt64Mode(int64Mode)) {
     throw new InvalidArgumentError(`${label}.int64Mode must be 'number', 'bigint' or 'string'`, {
@@ -457,6 +459,10 @@ export function assertShape(shape: unknown, argument: string, label: string): vo
       received: dateMode,
     })
   }
+  return {
+    ...(int64Mode !== undefined ? { int64Mode } : {}),
+    ...(dateMode !== undefined ? { dateMode } : {}),
+  }
 }
 
 /**
@@ -466,7 +472,8 @@ export function assertShape(shape: unknown, argument: string, label: string): vo
  * @public
  */
 export function connectionAuth(conn: Pick<Connection, 'auth'>): AuthOptions {
-  // Named as the Connection's field, not as `BasicAuth`'s argument.
-  assertBasicUsername(conn.auth.username, 'auth.username')
-  return BasicAuth({ username: conn.auth.username, password: conn.auth.password })
+  // Read once; named as the Connection's field, not as `BasicAuth`'s argument.
+  const { username, password } = conn.auth
+  assertBasicUsername(username, 'auth.username')
+  return BasicAuth({ username, password })
 }

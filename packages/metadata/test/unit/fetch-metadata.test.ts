@@ -71,6 +71,18 @@ describe('fetchMetadataXml', () => {
     expect((err as Error).message).not.toMatch(/leaked/)
   })
 
+  // #345: the header rule of the client's constructor — no `auth`, a bare { username, password }, a line break.
+  it.each([undefined, { username: 'u', password: 'p' }, { scheme: 'basic', header: 'Basic leaked\r\nX: 1' }])(
+    'refuses an auth that is no valid built header before any request — %j',
+    async (auth) => {
+      const err = await fetchMetadataXml({ baseUrl: 'http://example.test/odata', auth: auth as never }).catch(
+        (e: unknown) => e,
+      )
+      expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'auth' })
+      expect((err as Error).message).not.toMatch(/leaked/)
+    },
+  )
+
   it.each([
     { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' },
     { serverTimezone: 'Europe/Moscow' },

@@ -9,7 +9,7 @@
  * See `STABILITY.md` for the boundary policy.
  */
 
-export { assertBasicUsername } from './auth/basic.js'
+export { assertAuthHeader, assertBasicUsername } from './auth/basic.js'
 export { assertRetryPolicy } from './client/options.js'
 export { assertConnection, assertServerTimezone, assertServiceRoot, assertShape } from './connection.js'
 export { requestWithRetry } from './http/retry.js'

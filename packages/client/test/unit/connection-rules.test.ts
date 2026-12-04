@@ -197,3 +197,32 @@ describe('BasicAuth / connectionAuth — the argument named', () => {
     )
   })
 })
+
+describe('the auth header — one rule for the constructor and fetchMetadataXml', () => {
+  it.each(['Basic abc\r\nX-Leak: 1', 'Basic abc\n', 'Basic \u0000'])(
+    'the constructor refuses a header with a control character, quoting none of it — %j',
+    (header) => {
+      const e = caught(
+        () => new ODataV3Client({ baseUrl, auth: { scheme: 'basic', header }, serverTimezone: 'Europe/Moscow' }),
+      )
+      expect(e.argument).toBe('opts.auth')
+      expect(e.message).toMatch(/control character/)
+      expect(e.message).not.toContain('abc')
+    },
+  )
+
+  it('takes a header with a tab, a space and bytes past 0x7f', () => {
+    expect(
+      () =>
+        new ODataV3Client({
+          baseUrl,
+          auth: { scheme: 'basic', header: 'Basic\tabc é' },
+          serverTimezone: 'Europe/Moscow',
+        }),
+    ).not.toThrow()
+  })
+
+  it('BasicAuth refuses no credentials at all as an InvalidArgumentError, not a TypeError', () => {
+    expect(caught(() => BasicAuth(null as never)).argument).toBe('creds')
+  })
+})

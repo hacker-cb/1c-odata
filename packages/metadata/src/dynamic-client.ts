@@ -5,7 +5,7 @@ import {
   ODataV3Client,
   type ODataV3FunctionsBase,
 } from '@1c-odata/client'
-import { assertConnection, assertRetryPolicy } from '@1c-odata/client/internal'
+import { assertConnection, assertRetryPolicy, assertShape } from '@1c-odata/client/internal'
 import { type FetchMetadataIndexOptions, fetchMetadataIndex } from './fetch.js'
 
 /**
@@ -87,12 +87,18 @@ export async function createDynamicClient<TFunctions = ODataV3FunctionsBase>(
   // check: a bad zone failed the client's constructor after the download (#333).
   assertConnection(conn, { allowEmptyPassword: true, checkTimezone: true })
   assertRetryPolicy(retry, 'client.retry')
-  const metadataIndex = await fetchMetadataIndex(conn, fetchOpts)
+  // One reading of the connection for the download and the client both: one
+  // changed during the download would otherwise pair the index of one base or
+  // shape with a client of another (#345).
+  const { baseUrl, auth, serverTimezone } = conn
+  const shape = assertShape(conn.shape, 'shape', 'Connection.shape')
+  const pinned: Connection = { baseUrl, auth, serverTimezone, ...(shape !== undefined ? { shape } : {}) }
+  const metadataIndex = await fetchMetadataIndex(pinned, fetchOpts)
   // One-signal ergonomics: the top-level signal cancelled the download and
   // also becomes the client umbrella unless client.signal overrides it.
   const umbrellaSignal = signal ?? fetchOpts.signal
   return new ODataV3Client<TFunctions>({
-    ...clientOptionsFromConnection(conn),
+    ...clientOptionsFromConnection(pinned),
     ...(timeout !== undefined ? { timeout } : {}),
     ...(retry !== undefined ? { retry } : {}),
     ...(hooks !== undefined ? { hooks } : {}),

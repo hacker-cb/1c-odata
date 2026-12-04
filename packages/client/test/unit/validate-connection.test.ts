@@ -146,7 +146,7 @@ describe('validateConnection', () => {
     expect(e.received).toBe(received)
   })
 
-  it.each(['bigint', ['bigint'], 42, new Date(0)])('refuses a shape that is no plain object — %j', (shape) => {
+  it.each(['bigint', ['bigint'], 42])('refuses a shape that is no object — %j', (shape) => {
     const e = expectThrow(() => validateConnection({ ...VALID, shape }))
     expect(e.argument).toBe('shape')
     expect(e.message).toMatch(/Connection\.shape must be an object/)
@@ -156,6 +156,11 @@ describe('validateConnection', () => {
     expect(() => validateConnection({ ...VALID, shape: {} })).not.toThrow()
     expect(() => validateConnection({ ...VALID, shape: null })).not.toThrow()
     expect(() => validateConnection({ ...VALID, shape: Object.create(null) })).not.toThrow()
+    // A class instance typed as DataShape is one.
+    class BigintShape {
+      readonly int64Mode = 'bigint' as const
+    }
+    expect(() => validateConnection({ ...VALID, shape: new BigintShape() })).not.toThrow()
     expect(() => validateConnection({ ...VALID, shape: { int64Mode: 'string', other: 1 } })).not.toThrow()
   })
 })

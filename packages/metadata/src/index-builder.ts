@@ -333,8 +333,7 @@ export interface BuildMetadataIndexOptions {
  */
 export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
   // Read once: the shape checked is the shape persisted.
-  const given = opts.shape
-  assertShape(given, 'shape', 'BuildMetadataIndexOptions.shape')
+  const given = assertShape(opts.shape, 'shape', 'BuildMetadataIndexOptions.shape')
   const shape: DataShape = {
     int64Mode: given?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
     dateMode: given?.dateMode ?? DEFAULT_SHAPE.dateMode,
