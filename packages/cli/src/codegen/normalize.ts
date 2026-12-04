@@ -1,15 +1,17 @@
-import type { DataShape } from '@1c-odata/client'
-import { buildMetadataIndex, type ClosureResult, type EdmxModel, KIND_ORDER, type Kind } from '@1c-odata/metadata'
+import type { MetadataIndex } from '@1c-odata/client'
+import { type ClosureResult, type EdmxModel, KIND_ORDER, type Kind } from '@1c-odata/metadata'
 
 /**
- * Build the `__metadata.json` payload — the runtime `MetadataIndex` (built by
- * `@1c-odata/metadata`, the single source of truth shared with runtime
- * consumers) plus CLI-only debug sections useful for diffing snapshots and
+ * Build the `__metadata.json` payload — the runtime `MetadataIndex` `idx` (built
+ * by `buildMetadataIndex` of `@1c-odata/metadata`, the single source of truth
+ * shared with runtime consumers; the coordinator builds it once, for this file
+ * and for the row types' navigation fields of `complex-types.ts`) plus CLI-only
+ * debug sections useful for diffing snapshots and
  * tracking schema drift (type counts, header counts, closure stats, input
  * hashes).
  *
- * For an `include` run, the same `filter` that drives `.ts` emission is
- * threaded into `buildMetadataIndex` so the runtime index is narrowed to the
+ * For an `include` run, the coordinator threads the same `filter` that drives
+ * `.ts` emission into `buildMetadataIndex` so the runtime index is narrowed to the
  * SAME dependency closure as the generated TypeScript. Without this, an
  * `include` run emitted narrowed `.ts` files but a full-base `__metadata.json`
  * — diverging from both the generated types and `fetchMetadataIndex(conn, {
@@ -29,13 +31,11 @@ import { buildMetadataIndex, type ClosureResult, type EdmxModel, KIND_ORDER, typ
  */
 export function normalizeModel(
   model: EdmxModel,
+  idx: MetadataIndex,
   headerCountsByKind: Record<Kind, number>,
   closure: ClosureResult,
-  filter: ((entityTypeName: string) => boolean) | undefined,
-  shape: DataShape,
   inputs?: { metadata: string; options: string; cliVersion: string },
 ): string {
-  const idx = buildMetadataIndex(model, { shape, ...(filter !== undefined ? { filter } : {}) })
   // Re-emit in canonical KIND_ORDER for deterministic JSON key order.
   const headerCounts: Record<Kind, number> = Object.fromEntries(
     KIND_ORDER.map((k) => [k, headerCountsByKind[k] ?? 0]),
