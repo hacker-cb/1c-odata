@@ -359,6 +359,7 @@ async function applyDotenv(cwd: string): Promise<void> {
   const copy = { ...process.env }
   const env = await loadDotenv({ cwd, fileName: ['.env', '.env.local'], env: copy, interpolate: true }).finally(() =>
     // c12 records the keys it loaded per environment object, for good; this one is used once.
+    // `__c12_dotenv_vars__` is c12's own global (declared in its types), read as of c12 3.3.4.
     globalThis.__c12_dotenv_vars__?.delete(copy),
   )
   for (const [key, value] of Object.entries(env)) {
