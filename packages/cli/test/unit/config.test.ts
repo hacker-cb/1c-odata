@@ -278,6 +278,27 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     expect(err.message).toMatch(/^Config file .*prod has no extension — c12 loads \.js, /)
   })
 
+  it('takes the file next to a directory of the same name', async () => {
+    mkdirSync(join(tmp, 'custom.config'))
+    writeFileSync(join(tmp, 'custom.config.ts'), `export default { targets: { f: { connection: ${VALID_CONN} } } }`)
+    const result = await loadConfig({ cwd: tmp, configFile: './custom.config' })
+    expect(Object.keys(result.config.targets)).toEqual(['f'])
+  })
+
+  it('an explicit configFile whose extends names a directory loads the file of the same name in it, once', async () => {
+    mkdirSync(join(tmp, 'base'))
+    writeFileSync(
+      join(tmp, 'base', 'custom.config.ts'),
+      `export default { targets: { base: { connection: ${VALID_CONN} } } }`,
+    )
+    writeFileSync(
+      join(tmp, 'custom.config.ts'),
+      `export default { extends: './base', targets: { main: { connection: ${VALID_CONN} } } }`,
+    )
+    const result = await loadConfig({ cwd: tmp, configFile: './custom.config.ts' })
+    expect(Object.keys(result.config.targets).sort()).toEqual(['base', 'main'])
+  })
+
   it('refuses an explicit directory, which c12 would not load', async () => {
     mkdirSync(join(tmp, 'sub'))
     writeFileSync(
@@ -365,6 +386,28 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
       expect(process.env.NODE_ENV).toBe('staging')
     })
 
+    it('two calls at once each see their own project’s .env', async () => {
+      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=production\n')
+      const other = realpathSync(mkdtempSync(join(tmpdir(), '1c-odata-cli-')))
+      try {
+        writeFileSync(join(other, '1c-odata.config.ts'), LAYERED)
+        writeFileSync(join(other, '.env.local'), 'NODE_ENV=qa\n')
+        const [a, b] = await Promise.all([loadConfig({ cwd: tmp }), loadConfig({ cwd: other })])
+        expect(a.config.targets.x?.include).toEqual(['Catalog_P'])
+        expect(b.config.targets.x?.include).toEqual(['Catalog_Q'])
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
+
+    it('leaves no record in c12’s global dotenv registry', async () => {
+      writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=production\n')
+      const before = globalThis.__c12_dotenv_vars__?.size ?? 0
+      await loadConfig({ cwd: tmp })
+      await loadConfig({ cwd: tmp })
+      expect(globalThis.__c12_dotenv_vars__?.size ?? 0).toBe(before)
+    })
+
     it('a second call for another project drops what the first loaded from its files', async () => {
       writeFileSync(join(tmp, '.env.local'), 'NODE_ENV=production\nONEC_FIRST_ONLY=1\n')
       expect((await loadConfig({ cwd: tmp })).config.targets.x?.include).toEqual(['Catalog_P'])
@@ -382,7 +425,6 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
 
   it.each([
     ['true', true],
-    ['a bare string', "'Catalog_*'"],
     ['an object', "{ 0: 'Catalog_*' }"],
   ])('refuses include given as %s, naming the target', async (_label, include) => {
     writeFileSync(
@@ -409,6 +451,28 @@ describe('loadConfig — the config file, NODE_ENV from .env files, include (#33
     expect((err as InvalidArgumentError).argument).toBe('include')
     expect(err.message).toBe(
       `Target "trade": include[${index}] must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
+    )
+  })
+
+  it('takes a single glob given as a bare string as a list of one, as the name filter always did', async () => {
+    writeFileSync(join(tmp, '.1c-odatarc'), `${RC}targets.rc.include=Catalog_*\n`)
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { ts: { connection: ${VALID_CONN}, include: 'Document_*' } } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.targets.rc?.include).toEqual(['Catalog_*'])
+    expect(config.targets.ts?.include).toEqual(['Document_*'])
+  })
+
+  it('refuses a bare-string include with whitespace at an end', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { targets: { t: { connection: ${VALID_CONN}, include: ' ' } } }`,
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err.message).toBe(
+      'Target "t": include must be a non-empty string with no whitespace at its ends — an entity-type name or a glob',
     )
   })
 

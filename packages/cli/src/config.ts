@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
 import { assertRetryPolicy } from '@1c-odata/client/internal'
@@ -109,7 +109,7 @@ function validateTarget(name: string, target: CodegenTarget): void {
   }
   try {
     validateConnection(target.connection)
-    assertInclude(target.include)
+    checkInclude(target)
     assertRetryPolicy(target.fetchRetry, 'fetchRetry')
   } catch (e) {
     if (e instanceof InvalidArgumentError) {
@@ -127,26 +127,34 @@ function validateTarget(name: string, target: CodegenTarget): void {
  * included: no whitelist, the whole base. Anything else from an rc file or
  * untyped JS would reach the name filter: `include: true` has no `.length`,
  * so the filter took it for no whitelist and generated the whole base (#334).
- * A single glob as a bare string is refused too — the type is a list, and an
- * rc file writes one as `targets.<name>.include[]=Catalog_*`. A name with
- * whitespace at an end matches no entity type, so it is refused as well.
+ * A single glob as a bare string — what `targets.<name>.include=Catalog_*`
+ * in an rc file gives — the filter always took as that glob, so it is kept,
+ * as a list of one. A name with whitespace at an end matches no entity
+ * type, so it is refused.
  */
-function assertInclude(include: unknown): void {
+function checkInclude(target: CodegenTarget): void {
+  const include: unknown = target.include
   if (include === undefined) return
+  if (typeof include === 'string') {
+    assertIncludeName(include, 'include')
+    target.include = [include]
+    return
+  }
   if (!Array.isArray(include)) {
     throw new InvalidArgumentError(
       'include must be a list of entity-type names or globs (e.g. ["Catalog_*"]; in .1c-odatarc: targets.<name>.include[]=Catalog_*)',
       { argument: 'include', received: include },
     )
   }
-  for (let i = 0; i < include.length; i++) {
-    const name: unknown = include[i]
-    if (typeof name !== 'string' || name === '' || name.trim() !== name) {
-      throw new InvalidArgumentError(
-        `include[${i}] must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
-        { argument: 'include', received: name },
-      )
-    }
+  for (let i = 0; i < include.length; i++) assertIncludeName(include[i], `include[${i}]`)
+}
+
+function assertIncludeName(name: unknown, label: string): void {
+  if (typeof name !== 'string' || name === '' || name.trim() !== name) {
+    throw new InvalidArgumentError(
+      `${label} must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
+      { argument: 'include', received: name },
+    )
   }
 }
 
@@ -211,7 +219,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * and before c12 reads `NODE_ENV`, so a `NODE_ENV` set there selects the
  * `$production` / `$env.<name>` layer. A variable already set in the process
  * environment wins over both files; `.env.local` wins over `.env`. A second
- * call drops what the first loaded from its files, unless changed since.
+ * call drops what the first loaded from its files, unless changed since;
+ * calls run one at a time.
  *
  * Validates that:
  *   - an explicit `configFile` exists — as written, or with an extension c12
@@ -221,7 +230,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *   - each `target.connection` passes `validateConnection` (baseUrl without
  *     userinfo, non-empty auth, valid IANA serverTimezone)
  *   - each `target.include` is a list of non-empty strings with no
- *     whitespace at their ends
+ *     whitespace at their ends (a single such string is taken as a list of one)
  *   - `fetchRetry`, config-level and per target, is `false` or a whole
  *     `RetryPolicy`
  *
@@ -229,7 +238,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * produces silent DateTime parse drift, so the library forces an explicit
  * choice rather than guessing.
  */
-export async function loadConfig(opts: { cwd: string; configFile?: string }): Promise<LoadResult> {
+export function loadConfig(opts: { cwd: string; configFile?: string }): Promise<LoadResult> {
+  // One call at a time: each loads its project's `.env` files into the one
+  // `process.env` the config file then reads, and drops the last call's.
+  const run = loading.then(() => load(opts))
+  loading = run.catch(() => {})
+  return run
+}
+
+let loading: Promise<unknown> = Promise.resolve()
+
+async function load(opts: { cwd: string; configFile?: string }): Promise<LoadResult> {
   // One absolute directory for every read below, whatever the process's cwd does meanwhile.
   const cwd = resolve(opts.cwd)
   // Before c12 is called, so a mistyped `--config` fails before anything —
@@ -247,12 +266,15 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
     cwd,
     name: '1c-odata',
     merger: mergeConfigLayers,
-    ...(configFile !== undefined ? { configFile } : {}),
+    // As given, not the path found: c12 also looks for a file of this name
+    // inside each directory an `extends` names, and an absolute one there
+    // would be the main file again.
+    ...(opts.configFile !== undefined ? { configFile: opts.configFile } : {}),
   })
   // c12 fills `configFile` with the path it looked for even when nothing is
   // there, and `_configFile` only with one it loaded.
   const loaded = result._configFile !== undefined ? resolve(result._configFile) : undefined
-  if (configFile !== undefined && loaded === undefined) {
+  if (configFile !== undefined && (loaded === undefined || !sameFile(loaded, configFile))) {
     throw new Error(`Config file not found: ${configFile}`)
   }
   const rcFile = resolve(cwd, '.1c-odatarc')
@@ -281,16 +303,14 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
 
 /**
  * The file an explicit `configFile` names, resolved against `cwd` — as
- * written, or with an extension c12 loads appended, as c12 completes it. c12
- * then gets that absolute path, so it never falls back to a file of the same
- * name under `.config/` (#334).
+ * written, or with an extension c12 loads appended, as c12 completes it.
+ * c12 must then load that very file, never one of the same name under
+ * `.config/` it falls back to (#334).
  */
 function resolveExplicitConfig(cwd: string, configFile: string): string {
   const path = resolve(cwd, configFile)
-  if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error(`Config file ${path} is a directory — name the config file in it`)
-  }
-  if (isFile(path)) {
+  const stat = statSync(path, { throwIfNoEntry: false })
+  if (stat?.isFile()) {
     if (extname(path) !== '') return path
     // c12 takes a path with no extension for a directory, and loads nothing from it.
     throw new Error(
@@ -299,11 +319,21 @@ function resolveExplicitConfig(cwd: string, configFile: string): string {
   }
   const found = SUPPORTED_EXTENSIONS.map((ext) => path + ext).find(isFile)
   if (found !== undefined) return found
+  if (stat?.isDirectory()) throw new Error(`Config file ${path} is a directory — name the config file in it`)
   throw new Error(`Config file not found: ${path}`)
 }
 
 function isFile(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isFile() === true
+}
+
+/** One file under two paths — c12 reports the one it loaded by its real path. */
+function sameFile(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a) === realpathSync.native(b)
+  } catch {
+    return false
+  }
 }
 
 /** What `applyDotenv` set in `process.env` on its last call, and to what. */
@@ -326,7 +356,11 @@ async function applyDotenv(cwd: string): Promise<void> {
   fromDotenv.clear()
   // A copy, so c12's loader keeps no record of it; the process's values stay
   // in it, for `${VAR}` in the files to read them.
-  const env = await loadDotenv({ cwd, fileName: ['.env', '.env.local'], env: { ...process.env }, interpolate: true })
+  const copy = { ...process.env }
+  const env = await loadDotenv({ cwd, fileName: ['.env', '.env.local'], env: copy, interpolate: true }).finally(() =>
+    // c12 records the keys it loaded per environment object, for good; this one is used once.
+    globalThis.__c12_dotenv_vars__?.delete(copy),
+  )
   for (const [key, value] of Object.entries(env)) {
     if (key.startsWith('_') || value === undefined || process.env[key] !== undefined) continue
     process.env[key] = value
