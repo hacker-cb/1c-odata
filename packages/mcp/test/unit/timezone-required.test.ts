@@ -237,6 +237,20 @@ describe('serverTimezone has no default (#254)', () => {
     expect(loadConfig(dir).connections.c?.serverTimezone).toBe('Europe/Moscow')
   })
 
+  // #345: an offset ignores daylight saving; the question asks again rather than failing after the last answer.
+  it('the interactive CLI add asks again on a fixed UTC offset, saying why', async () => {
+    const out: string[] = []
+    vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+      out.push(String(chunk))
+      return true
+    })
+    prompts.lines = [BASE_URL, 'u', '+03:00', 'Europe/Moscow', '']
+    await runAdd({ dataDir: dir, insecure: true, name: 'c' })
+    expect(prompts.asked.filter((q) => /timezone/i.test(q))).toHaveLength(2)
+    expect(out.join('')).toContain('"+03:00" is a fixed UTC offset, not an IANA timezone')
+    expect(loadConfig(dir).connections.c?.serverTimezone).toBe('Europe/Moscow')
+  })
+
   it('a blank zone for a new connection asks for a zone, offering nothing to keep', async () => {
     await expect(
       runAdd({ dataDir: dir, insecure: true, name: 'c', url: BASE_URL, login: 'u', timezone: ' ' }),
@@ -263,6 +277,17 @@ describe('serverTimezone has no default (#254)', () => {
       await runAdd({ dataDir: dir, insecure: true, name: 'c' })
       expect(prompts.asked.find((q) => /timezone/i.test(q))).toContain('Enter keeps Asia/Yekaterinburg')
       expect(loadConfig(dir).connections.c?.serverTimezone).toBe('Asia/Yekaterinburg')
+    })
+
+    // #345: Enter would keep an offset the connection is now refused with.
+    it('the interactive add offers no stored offset to keep', async () => {
+      store('+03:00')
+      prompts.lines = [BASE_URL, 'u', '', 'Europe/Moscow', '']
+      await runAdd({ dataDir: dir, insecure: true, name: 'c' })
+      const asked = prompts.asked.filter((q) => /timezone/i.test(q))
+      expect(asked[0]).not.toContain('Enter keeps')
+      expect(asked).toHaveLength(2)
+      expect(loadConfig(dir).connections.c?.serverTimezone).toBe('Europe/Moscow')
     })
 
     it('a kept zone written with spaces is stored trimmed', async () => {

@@ -71,6 +71,18 @@ describe('fetchMetadataXml', () => {
     expect((err as Error).message).not.toMatch(/leaked/)
   })
 
+  // #345: the header rule of the client's constructor — no `auth`, a bare { username, password }, a line break.
+  it.each([undefined, { username: 'u', password: 'p' }, { scheme: 'basic', header: 'Basic leaked\r\nX: 1' }])(
+    'refuses an auth that is no valid built header before any request — %j',
+    async (auth) => {
+      const err = await fetchMetadataXml({ baseUrl: 'http://example.test/odata', auth: auth as never }).catch(
+        (e: unknown) => e,
+      )
+      expect(err).toMatchObject({ name: 'InvalidArgumentError', argument: 'auth' })
+      expect((err as Error).message).not.toMatch(/leaked/)
+    },
+  )
+
   it.each([
     { auth: { username: 'u', password: 'p' }, serverTimezone: 'Europe/Moscow' },
     { serverTimezone: 'Europe/Moscow' },
@@ -291,6 +303,12 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
     [{ ...conn, auth: { password: 'p' } }, 'auth.username'],
     [{ ...conn, auth: { username: 'u' } }, 'auth.password'],
     [{ ...conn, baseUrl: 'http://u:p@example.test/odata' }, 'baseUrl'],
+    // #345: a typo in shape would be baked into the index, refused by parseMetadataIndex on its next load.
+    [{ ...conn, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
+    [{ ...conn, shape: { dateMode: 'Date' } }, 'shape.dateMode'],
+    [{ ...conn, shape: [] }, 'shape'],
+    // #345: Basic auth cannot carry a ':' in the user name.
+    [{ ...conn, auth: { username: 'dom:u', password: 'p' } }, 'auth.username'],
   ])('refuses %j → %s', async (bad, argument) => {
     await expect(fetchMetadataIndex(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
     expect(requests).toBe(0)
@@ -514,5 +532,42 @@ describe('fetchMetadataXml — retries (#304)', () => {
     // `ok` is a bare root, so the parse fails — past the download, which retried.
     await expect(fetchMetadataIndex(conn, { retry: on500 })).rejects.toBeInstanceOf(MetadataError)
     expect(s2.calls()).toBe(2)
+  })
+})
+
+// #345: the values checked are the values sent — each field of the connection read once.
+describe('fetchMetadataIndex — one reading of the connection', () => {
+  it('reads baseUrl, the credentials and shape once, and sends what it checked', async () => {
+    let authorization: string | null = null
+    server.use(
+      http.get('http://example.test/odata/$metadata', ({ request }) => {
+        authorization = request.headers.get('authorization')
+        return HttpResponse.text(
+          '<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0"><edmx:DataServices><Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm"><EntityContainer Name="StandardODATA"/></Schema></edmx:DataServices></edmx:Edmx>',
+          { headers: { 'Content-Type': 'application/xml' } },
+        )
+      }),
+    )
+    const reads = { baseUrl: 0, username: 0, password: 0, shape: 0 }
+    const conn = {
+      get baseUrl() {
+        return reads.baseUrl++ === 0 ? 'http://example.test/odata' : 'http://u:p@other.test/odata'
+      },
+      auth: {
+        get username() {
+          return reads.username++ === 0 ? 'u' : 'a:b'
+        },
+        get password() {
+          return reads.password++ === 0 ? 'p' : 'other'
+        },
+      },
+      get shape() {
+        return reads.shape++ === 0 ? { int64Mode: 'bigint' as const } : { int64Mode: 'BigInt' as never }
+      },
+    }
+    const index = await fetchMetadataIndex(conn as never)
+    expect(reads).toEqual({ baseUrl: 1, username: 1, password: 1, shape: 1 })
+    expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
+    expect(index.shape?.int64Mode).toBe('bigint')
   })
 })

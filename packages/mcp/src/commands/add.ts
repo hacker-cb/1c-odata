@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { InvalidArgumentError } from '@1c-odata/client'
+import { assertServerTimezone } from '@1c-odata/client/internal'
 import { assertValidConnectionName, configPath, loadConfig, type StoredConnection } from '../config.js'
 import {
   addTimezone,
@@ -105,13 +106,17 @@ async function gatherNonInteractive(opts: AddOptions): Promise<ResolvedFields> {
 /** How many blank or unknown answers the timezone question takes before giving up (stdin may have run dry). */
 const TIMEZONE_ATTEMPTS = 3
 
-/** Whether `zone` is an IANA timezone — the check `validateConnection` makes. */
-function isIanaTimezone(zone: string): boolean {
+/**
+ * What is wrong with `zone` as a server timezone — the rule `validateConnection` applies, a fixed UTC offset
+ * (`+03:00`) refused (#345) — or `undefined` where it is an IANA zone.
+ */
+function timezoneProblem(zone: string): string | undefined {
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: zone })
-    return true
-  } catch {
-    return false
+    assertServerTimezone(zone, 'timezone', `"${zone}"`)
+    return undefined
+  } catch (e) {
+    if (e instanceof InvalidArgumentError) return e.message
+    throw e
   }
 }
 
@@ -127,10 +132,14 @@ function storedZoneKept(name: string, existing: StoredConnection | undefined, ba
 /**
  * Ask for the server timezone — no default offered for a new connection or a
  * new base URL: a wrong one silently shifts every DateTime. An overwrite keeping
- * the base URL offers to keep the stored zone (`kept`). A blank or unknown zone
- * is asked again, before the answers that follow are spent.
+ * the base URL offers to keep the stored zone (`stored`), where it is still a
+ * valid one. A blank or unknown zone, or a fixed offset, is asked again, before
+ * the answers that follow are spent.
  */
-async function promptTimezone(kept?: string): Promise<string> {
+async function promptTimezone(stored?: string): Promise<string> {
+  // A stored zone the rule now refuses — an offset kept from before #345 — is not offered: Enter would keep it, and
+  // the add fail after every other answer was spent.
+  const kept = stored !== undefined && timezoneProblem(stored) === undefined ? stored : undefined
   const question =
     kept !== undefined
       ? `Server timezone (IANA; Enter keeps ${kept}): `
@@ -138,12 +147,9 @@ async function promptTimezone(kept?: string): Promise<string> {
   for (let attempt = 0; attempt < TIMEZONE_ATTEMPTS; attempt++) {
     const answer = (await promptLine(question)).trim()
     if (answer === '' && kept !== undefined) return kept
-    if (answer !== '' && isIanaTimezone(answer)) return answer
-    process.stdout.write(
-      answer === ''
-        ? 'A timezone is required — there is no default.\n'
-        : `"${answer}" is not an IANA timezone (e.g. Europe/Moscow, Asia/Yekaterinburg).\n`,
-    )
+    const problem = answer === '' ? 'A timezone is required — there is no default.' : timezoneProblem(answer)
+    if (problem === undefined) return answer
+    process.stdout.write(`${problem}\n`)
   }
   throw new InvalidArgumentError('Server timezone is required (an IANA zone, e.g. Europe/Moscow)', {
     argument: 'timezone',

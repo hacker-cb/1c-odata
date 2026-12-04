@@ -147,6 +147,10 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
     [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...conn, auth: undefined }, 'auth'],
+    // #345: a fixed offset, a ':' in the user name, a typo in shape.
+    [{ ...conn, serverTimezone: '+03:00' }, 'serverTimezone'],
+    [{ ...conn, auth: { username: 'dom:u', password: 'p' } }, 'auth.username'],
+    [{ ...conn, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
   ])('connection %j → %s (#333)', async (bad, argument) => {
     await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
   })
@@ -162,5 +166,30 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     stubMetadata()
     const client = await createDynamicClient({ ...conn, auth: { username: 'Admin', password: '' } })
     expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
+  })
+})
+
+// #345: the connection is read once — checked, then used for the download and the client both.
+describe('createDynamicClient — one reading of the connection', () => {
+  it('a connection changed during the download changes neither the index nor the client', async () => {
+    let authorization: string | null = null
+    server.use(
+      http.get('http://example.test/odata/$metadata', async () => {
+        live.baseUrl = 'http://other.test/odata'
+        live.auth.password = 'changed'
+        live.shape.int64Mode = 'string'
+        return HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
+      }),
+      http.get('http://example.test/odata/Catalog_X', ({ request }) => {
+        authorization = request.headers.get('authorization')
+        return HttpResponse.json({ value: [] })
+      }),
+    )
+    const live = { ...conn, auth: { ...conn.auth }, shape: { int64Mode: 'bigint' as 'bigint' | 'string' } }
+    const client = await createDynamicClient(live)
+    expect(client.baseUrl).toBe('http://example.test/odata')
+    expect(client.metadataIndex?.shape?.int64Mode).toBe('bigint')
+    await client.query('Catalog_X').get()
+    expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
   })
 })

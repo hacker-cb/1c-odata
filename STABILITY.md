@@ -54,7 +54,7 @@ NOT covered: internal errors of `@1c-odata/cli` (CLI output may change between v
 
 Guaranteed:
 
-- `Connection.serverTimezone` is required (`string`, no implicit default). Wrong timezone silently shifts DateTime parsing by hours; the library forces an explicit IANA choice.
+- `Connection.serverTimezone` is required (`string`, no implicit default). Wrong timezone silently shifts DateTime parsing by hours; the library forces an explicit IANA choice — a zone name; a fixed UTC offset (`+03:00`) is refused, as it ignores daylight saving.
 - `validateConnection(c: unknown): asserts c is Connection` throws `InvalidArgumentError` with structured `argument`/`received` fields. Use for tests and dynamic configs.
 - `connectionAuth(conn): AuthOptions` — single source of truth for `BasicAuth` construction from a Connection; both `clientOptionsFromConnection` and the CLI's `$metadata` download (`fetchMetadataXml`) route through it.
 
