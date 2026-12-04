@@ -325,8 +325,9 @@ describe('buildMetadataIndex — the row types of virtual tables (#300)', () => 
 // #318 — the dimensions of a virtual table's row, shaped as 1С declares them: the row (`<Reg>_Balance`, a
 // ComplexType) carries only `<X>_Key`; the navigations are on the register's `<Reg>_RecordType`. Beside them what
 // gets none: a `_Key` whose record type declares no navigation (`Партия`), a row property already named as the
-// navigation, an accounting register's Dr/Cr-split `Account`, and a row type two registers return with different
-// navigations.
+// navigation, and a row type two registers return with different navigations. An accounting register's dimension
+// split by side (#330): `Account` from the pair `AccountDr` / `AccountCr` with one target; none for a pair whose
+// sides lead apart (`Валюта`), for one side alone (`Подразделение`), nor for `BalancedAccount_Key`.
 const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 <edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
   <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
@@ -384,9 +385,15 @@ const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
         <Property Name="LineNumber" Type="Edm.Int64" Nullable="false"/>
         <Property Name="AccountDr_Key" Type="Edm.Guid" Nullable="true"/>
         <Property Name="AccountCr_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="ВалютаDr_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="ВалютаCr_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="ПодразделениеDr_Key" Type="Edm.Guid" Nullable="true"/>
         <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
         <NavigationProperty Name="AccountDr" Relationship="StandardODATA.Хоз_AccountDr" FromRole="Begin" ToRole="End"/>
         <NavigationProperty Name="AccountCr" Relationship="StandardODATA.Хоз_AccountCr" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="ВалютаDr" Relationship="StandardODATA.Хоз_ВалютаDr" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="ВалютаCr" Relationship="StandardODATA.Хоз_ВалютаCr" FromRole="Begin" ToRole="End"/>
+        <NavigationProperty Name="ПодразделениеDr" Relationship="StandardODATA.Хоз_ПодразделениеDr" FromRole="Begin" ToRole="End"/>
         <NavigationProperty Name="Склад" Relationship="StandardODATA.Хоз_Склад" FromRole="Begin" ToRole="End"/>
       </EntityType>
       <ComplexType Name="AccumulationRegister_Товары_Balance">
@@ -406,6 +413,9 @@ const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
       <ComplexType Name="AccountingRegister_Хоз_Balance">
         <Property Name="Account_Key" Type="Edm.Guid" Nullable="true"/>
         <Property Name="Склад_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Валюта_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="Подразделение_Key" Type="Edm.Guid" Nullable="true"/>
+        <Property Name="BalancedAccount_Key" Type="Edm.Guid" Nullable="true"/>
       </ComplexType>
       <Association Name="Товары_Номенклатура">
         <End Role="Begin" Type="StandardODATA.AccumulationRegister_Товары_RecordType" Multiplicity="*"/>
@@ -426,6 +436,18 @@ const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
       <Association Name="Хоз_AccountCr">
         <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
         <End Role="End" Type="StandardODATA.ChartOfAccounts_Хоз" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_ВалютаDr">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Номенклатура" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_ВалютаCr">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Другая" Multiplicity="0..1"/>
+      </Association>
+      <Association Name="Хоз_ПодразделениеDr">
+        <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
+        <End Role="End" Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"/>
       </Association>
       <Association Name="Хоз_Склад">
         <End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/>
@@ -482,8 +504,18 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
     expect(index.schemas.AccumulationRegister_Товары_Turnover?.navigation).toEqual({
       Склад: { type: 'Catalog_Склады' },
     })
-    // An accounting register declares `AccountDr` / `AccountCr`, never `Account`: `Account_Key` gets none.
-    expect(index.schemas.AccountingRegister_Хоз_Balance?.navigation).toEqual({ Склад: { type: 'Catalog_Склады' } })
+  })
+
+  it('gives an accounting register row `<X>` from its record type pair `<X>Dr` / `<X>Cr` with one target (#330)', () => {
+    // `Account` ← `AccountDr` / `AccountCr`, both to `ChartOfAccounts_Хоз`. `Валюта`: the sides lead apart — none.
+    // `Подразделение`: only `ПодразделениеDr` is declared — none. `BalancedAccount`: no pair of that name — none.
+    expect(index.schemas.AccountingRegister_Хоз_Balance?.navigation).toEqual({
+      Account: { type: 'ChartOfAccounts_Хоз' },
+      Склад: { type: 'Catalog_Склады' },
+    })
+    // Its own object, not the record type's `AccountDr`.
+    const account = index.schemas.AccountingRegister_Хоз_Balance?.navigation?.Account
+    expect(account).not.toBe(index.schemas.AccountingRegister_Хоз_RecordType?.navigation?.AccountDr)
   })
 
   it('gives none to a row type two registers return with different navigations', () => {

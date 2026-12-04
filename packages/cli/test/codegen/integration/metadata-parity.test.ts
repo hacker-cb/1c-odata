@@ -110,9 +110,11 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
       }
 
       // Virtual table rows (#318): a ComplexType row carries `<X>_Key` only; it gets the navigation `<X>` its
-      // register's `<type>_RecordType` declares — every such `_Key` of the snapshot, and nothing else. Measured:
-      // 1012 on УТ 11.5 (every `_Key` of every row), 412 on БП 3.0 (an accounting register's Dr/Cr-split
-      // `Account` / `Валюта` / … and a `_Key` whose record type has no navigation get none).
+      // register's `<type>_RecordType` declares, or the pair `<X>Dr` / `<X>Cr` it declares with one target (#330)
+      // — every such `_Key` of the snapshot, and nothing else. Measured: 1012 on УТ 11.5 (every `_Key` of every
+      // row), 421 on БП 3.0 (`Account` / `Валюта` / `Подразделение` of `Хозрасчетный`'s `_Balance`, `_Turnover`,
+      // `_BalanceAndTurnover` among them; `BalancedAccount`, `Type`, `ExtDimensionType…` and a `_Key` whose record
+      // type has no navigation get none).
       it('gives each virtual table row the navigations of its register record type', () => {
         const built = buildMetadataIndex(model)
         const complex = new Set(model.complexTypes.map((c) => c.name))
@@ -126,8 +128,11 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
             const navigation: Record<string, unknown> = {}
             for (const name of Object.keys(row)) {
               const base = name.endsWith('_Key') ? name.slice(0, -'_Key'.length) : undefined
-              if (base !== undefined && Object.hasOwn(declared, base) && !Object.hasOwn(row, base))
-                navigation[base] = declared[base]
+              if (base === undefined || Object.hasOwn(row, base)) continue
+              const [dr, cr] = [declared[`${base}Dr`], declared[`${base}Cr`]]
+              if (Object.hasOwn(declared, base)) navigation[base] = declared[base]
+              else if (dr !== undefined && cr !== undefined && JSON.stringify(dr) === JSON.stringify(cr))
+                navigation[base] = dr
             }
             const before = expected.get(type)
             expected.set(
@@ -144,18 +149,25 @@ describe('integration: __metadata.json ≡ buildMetadataIndex (single source of 
           recorded += Object.keys(actual ?? {}).length
         }
         // Pinned from the snapshots: the rule's own measure, not a copy of it.
-        expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 412)
+        expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 421)
         if (file === 'trade_v11.5.xml') {
           expect(built.schemas.AccumulationRegister_ТоварыНаСкладах_Balance?.navigation).toMatchObject({
             Номенклатура: { type: 'Catalog_Номенклатура' },
             Склад: { type: 'Catalog_Склады' },
           })
         } else {
-          // An accounting register: `Организация` is declared as is; the Dr/Cr-split `Account` / `Валюта` are not.
-          const navigation = built.schemas.AccountingRegister_Хозрасчетный_Balance?.navigation ?? {}
-          expect(navigation).toMatchObject({ Организация: { type: 'Catalog_Организации' } })
-          expect(navigation).not.toHaveProperty('Account')
-          expect(navigation).not.toHaveProperty('Валюта')
+          // An accounting register: `Организация` is declared as is; `Account` / `Валюта` / `Подразделение` come from
+          // their Dr/Cr pairs (#330) — checked live (GET only): БП 3.0 `Хозрасчетный/Balance()?$expand=Account,Валюта`
+          // sends both entities. `BalancedAccount` has no pair of its name and gets none, though 1С expands it too.
+          expect(built.schemas.AccountingRegister_Хозрасчетный_Balance?.navigation).toEqual({
+            Account: { type: 'ChartOfAccounts_Хозрасчетный' },
+            Организация: { type: 'Catalog_Организации' },
+            Валюта: { type: 'Catalog_Валюты' },
+            Подразделение: { type: 'Catalog_ПодразделенияОрганизаций' },
+          })
+          expect(built.schemas.AccountingRegister_Хозрасчетный_Turnover?.navigation).not.toHaveProperty(
+            'BalancedAccount',
+          )
         }
         // No other ComplexType gets one.
         for (const c of model.complexTypes) {

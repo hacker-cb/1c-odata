@@ -153,12 +153,19 @@ function buildFunctions(
  * record type `<type>_RecordType` — the EntityType 1С declares them on, linked
  * to the register by name as the closure links it — as `addNavigation`
  * recorded them. A row gets the navigation `<X>` of the record type where it
- * has a property `<X>_Key` and none named `<X>`; nothing is derived from a
- * name beyond that. So an accounting register's `Account_Key` / `Валюта_Key`
- * get none: its record type declares `AccountDr` / `AccountCr`, never
- * `Account`, and such an expanded entity reads schema-less. A row type two
- * registers return, whose registers would give it different navigations, gets
- * none (1С declares no such type).
+ * has a property `<X>_Key` and none named `<X>`. An accounting register's
+ * record type declares a dimension split by side — `AccountDr` / `AccountCr`,
+ * `ВалютаDr` / `ВалютаCr` — never `Account`, while its `_Balance` / `_Turnover`
+ * row holds the one `Account_Key` and 1С expands `Account` there (#330): such a
+ * row gets `<X>` where the record type declares both `<X>Dr` and `<X>Cr` and
+ * they lead to the same target. Nothing is derived from a name beyond those two
+ * forms — the name `<X>` is the row's own `<X>_Key`, the pair a declaration —
+ * so the `_Turnover` row's `BalancedAccount_Key` / `<X>Balanced_Key` and the
+ * subconto tables' `Type_Key` / `ExtDimensionType…_Key` get none (no record
+ * type declares `BalancedAccountDr`, nor a navigation to a subconto type), and
+ * those expanded entities read schema-less. A row type two registers return,
+ * whose registers would give it different navigations, gets none (1С declares
+ * no such type).
  */
 function rowNavigations(
   schemas: Record<string, EntitySchema>,
@@ -208,7 +215,11 @@ function addRowNavigation(
   }
 }
 
-/** The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>`. */
+/**
+ * The navigations of `declared` a row reaches: `<X>` where the row has `<X>_Key` and no property `<X>` — the
+ * record type's own `<X>`, or else its `<X>Dr` where it declares `<X>Cr` alike (an accounting register's
+ * dimension split by side, #330).
+ */
 function rowNavigation(
   row: EntitySchema,
   declared: Record<string, NavigationSchema>,
@@ -217,11 +228,19 @@ function rowNavigation(
   for (const name of Object.keys(row.properties)) {
     if (!name.endsWith('_Key')) continue
     const base = name.slice(0, -'_Key'.length)
-    if (Object.hasOwn(declared, base) && !Object.hasOwn(row.properties, base)) {
-      setOwn(navigation, base, declared[base] as NavigationSchema)
-    }
+    if (Object.hasOwn(row.properties, base)) continue
+    const found = Object.hasOwn(declared, base) ? declared[base] : sidedNavigation(declared, base)
+    if (found !== undefined) setOwn(navigation, base, found as NavigationSchema)
   }
   return navigation
+}
+
+/** `<base>Dr` of `declared` where `<base>Cr` is declared too and leads to the same target; otherwise none. */
+function sidedNavigation(declared: Record<string, NavigationSchema>, base: string): NavigationSchema | undefined {
+  const dr = Object.hasOwn(declared, `${base}Dr`) ? declared[`${base}Dr`] : undefined
+  const cr = Object.hasOwn(declared, `${base}Cr`) ? declared[`${base}Cr`] : undefined
+  if (dr === undefined || cr === undefined) return undefined
+  return JSON.stringify(dr) === JSON.stringify(cr) ? dr : undefined
 }
 
 /**
