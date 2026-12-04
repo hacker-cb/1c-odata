@@ -206,7 +206,8 @@ export function assertTargetNames(targets: unknown): asserts targets is Record<s
   for (const name of Object.keys(targets)) {
     const nfc = name.normalize('NFC')
     // `<name>.xml` is one path component: 255 bytes on ext4, NTFS and APFS alike (in UTF-8 on the first).
-    if (Buffer.byteLength(`${nfc}.xml`) > 255) {
+    // The paths are built from the name as written — measured as written, and in NFC, whichever is longer.
+    if (Math.max(Buffer.byteLength(name), Buffer.byteLength(nfc)) + '.xml'.length > 255) {
       throw new InvalidArgumentError(
         `Target name ${JSON.stringify(name)} is too long — metadata/<name>.xml must fit a file name of 255 bytes`,
         { argument: 'targets', received: name },

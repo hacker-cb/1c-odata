@@ -103,6 +103,11 @@ describe('assertTargetNames', () => {
     expect(() => assertTargetNames({ ['я'.repeat(125)]: { connection } })).not.toThrow()
   })
 
+  it('measures a decomposed name as written — the paths are built from it', () => {
+    const nfd = 'é'.repeat(100).normalize('NFD') // 300 bytes as written, 200 in NFC
+    expect(caught(() => assertTargetNames({ [nfd]: { connection } })).message).toMatch(/too long/)
+  })
+
   it.each([[[{ connection }]], [null], ['trade'], [new Map()], [Object.setPrototypeOf([{ connection }], null)]])(
     'refuses targets that are no plain object — %j',
     (t) => {
