@@ -14,7 +14,7 @@ import {
 } from '@1c-odata/metadata'
 import { buildNameFilter } from '../name-filter.js'
 import { normalizeModel } from '../normalize.js'
-import { emitComplexTypesFile } from './complex.js'
+import { emitComplexTypesFile, type RowNavigationField } from './complex.js'
 import { emitConnectionClientFile } from './connection-client.js'
 import { emitConstantFile } from './constant.js'
 import { emitEntityFile } from './entity.js'
@@ -144,8 +144,11 @@ export function generate(input: GenerateInput): GenerateResult {
     }
     files.set(`${folder}/${fileName}.ts`, body)
     populatedKinds.add(kind)
-    emittedEntities.add(e.name)
-    for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
+    // A header named `index` shares its path with the folder's re-export file, which overwrites it.
+    if (fileName !== 'index') {
+      emittedEntities.add(e.name)
+      for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
+    }
   }
 
   // Steps 4–7 are TypeScript emission — skipped entirely in metadata-only mode.
@@ -231,19 +234,23 @@ export function generate(input: GenerateInput): GenerateResult {
  * The navigation fields of each row type among `types` — a register's virtual table row (`<Reg>_Balance`, …): 1С
  * declares a ComplexType without navigation properties, and the index gives the row the navigations an `$expand`
  * of it follows (`EntitySchema.navigation`, #318 / #330), the source the runtime parses the expanded entity by
- * (#332). Only those whose target is an interface an entity file declares; none for a type the index gives none.
+ * (#332): every one, its target the interface an entity file declares — `undefined` where no entity file declares
+ * it, as an entity's navigation to an unresolved type — and `collection` as the index records it. None for a type
+ * the index gives none.
  */
 function rowNavigationFields(
   types: readonly EdmxComplexType[],
   index: MetadataIndex,
   emitted: ReadonlySet<string>,
-): Map<string, { name: string; target: string }[]> {
-  const fields = new Map<string, { name: string; target: string }[]>()
+): Map<string, RowNavigationField[]> {
+  const fields = new Map<string, RowNavigationField[]>()
   for (const ct of types) {
     const navigation = Object.hasOwn(index.schemas, ct.name) ? index.schemas[ct.name]?.navigation : undefined
-    const own = Object.entries(navigation ?? {})
-      .filter(([, nav]) => emitted.has(nav.type))
-      .map(([name, nav]) => ({ name, target: nav.type }))
+    const own = Object.entries(navigation ?? {}).map(([name, nav]) => ({
+      name,
+      target: emitted.has(nav.type) ? nav.type : undefined,
+      collection: nav.collection === true,
+    }))
     if (own.length > 0) fields.set(ct.name, own)
   }
   return fields

@@ -3,13 +3,23 @@ import type { EdmxComplexType } from '@1c-odata/metadata'
 import { compareCyrillic } from '../util.js'
 import { applyNullable, mapEdmxTypeToTs } from './type-mapper.js'
 
+/**
+ * One navigation field of a row type: `<name>?: <target> | null`, as an EntityType's navigation property —
+ * `<target>[]` for a `collection`, `unknown` without a `target` (no entity file declares that type).
+ */
+export interface RowNavigationField {
+  name: string
+  target: string | undefined
+  collection: boolean
+}
+
 export interface ComplexEmitInput {
   types: EdmxComplexType[]
   /**
    * Per type name, the navigation fields to declare after its properties — a register virtual table row's (#332),
-   * from the index's `EntitySchema.navigation`: `<name>?: <target> | null`, as an EntityType's navigation property.
+   * from the index's `EntitySchema.navigation`.
    */
-  navigation?: ReadonlyMap<string, readonly { name: string; target: string }[]>
+  navigation?: ReadonlyMap<string, readonly RowNavigationField[]>
   schemaNamespace: string
   int64Mode: Int64Mode
   dateMode: DateMode
@@ -64,8 +74,12 @@ export function emitComplexTypesFile(input: ComplexEmitInput): string {
     }
     // Always `| null`, as on an EntityType: for an empty reference 1С sends `null` under the expanded name.
     for (const nav of input.navigation?.get(ct.name) ?? []) {
+      if (nav.target === undefined) {
+        lines.push(`  ${nav.name}?: unknown`)
+        continue
+      }
       importsLocal.add(nav.target)
-      lines.push(`  ${nav.name}?: ${nav.target} | null`)
+      lines.push(`  ${nav.name}?: ${nav.collection ? `${nav.target}[]` : `${nav.target} | null`}`)
     }
     lines.push('}')
     blocks.push(lines.join('\n'))

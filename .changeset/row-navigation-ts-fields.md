@@ -6,4 +6,6 @@ The generated TypeScript type of a register's virtual table row declares the dim
 
 Now each such row type declares, after its properties, every navigation `__metadata.json` records for it (`EntitySchema.navigation` — the source the runtime parses the expanded entity by; one index, built once, feeds both files) as `<X>?: <Target> | null`, the target imported from the connection root `index.ts` as an entity file imports it. Nothing else changes: no field is renamed or removed, and a row property never shares a navigation's name (the index gives none where it would). Measured: 1012 fields on УТ 11.5 (+86 KB, ≈0.5 % of the generated files), 412 on БП 3.0 (+32 KB, ≈0.2 %); both compile under `tsc --noEmit`.
 
-**Migration:** regenerate (`1c-odata generate`). A row type's `keyof` now holds the navigation names too — `expand()` and `select()` accept them.
+A navigation whose target no entity file declares is `<X>?: unknown`, as on an entity.
+
+**Migration:** regenerate (`1c-odata generate`). A row type's `keyof` now holds the navigation names too — `expand()` and `select()` accept them. An interface of yours that extends a generated row type and declared the expanded dimension itself (`interface Row extends AccumulationRegister_X_Balance { Номенклатура?: Pick<Catalog_Номенклатура, 'Code'> | null }`) no longer compiles against the full target type: drop that field, or `Omit<…, 'Номенклатура'>` it from the base first.

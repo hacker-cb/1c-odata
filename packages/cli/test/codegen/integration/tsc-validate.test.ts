@@ -68,7 +68,6 @@ describe('integration: tsc --noEmit on emitted output', () => {
     '06-value-storage.xml',
     '07-composite-ref.xml',
     '08-constant.xml',
-    '10-register-row-navigation.xml',
   ]
   for (const fixture of syntheticFixtures) {
     it(`emitted output compiles — synthetic/${fixture}`, () => {
@@ -78,7 +77,8 @@ describe('integration: tsc --noEmit on emitted output', () => {
     }, 60_000)
   }
 
-  // #332: a typed `expand()` of a virtual table row's dimension compiles, and the expanded entity is typed.
+  // #332: the emitted files compile, and a typed `expand()` of a virtual table row's dimension with them — the
+  // expanded entity typed.
   it('a typed expand() of a register row dimension compiles — synthetic/10-register-row-navigation.xml', () => {
     const xml = readFileSync(join(fixturesDir, '10-register-row-navigation.xml'), 'utf8')
     const files = new Map(generate({ metadata: xml }).files)

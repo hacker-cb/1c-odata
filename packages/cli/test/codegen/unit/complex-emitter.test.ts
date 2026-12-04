@@ -76,8 +76,10 @@ describe('emitComplexTypesFile', () => {
         [
           'AccumulationRegister_X_Balance',
           [
-            { name: 'Склад', target: 'Catalog_Склады' },
-            { name: 'Номенклатура', target: 'Catalog_Номенклатура' },
+            { name: 'Склад', target: 'Catalog_Склады', collection: false },
+            { name: 'Номенклатура', target: 'Catalog_Номенклатура', collection: false },
+            { name: 'Партии', target: 'Catalog_Склады', collection: true },
+            { name: 'Прочее', target: undefined, collection: false },
           ],
         ],
       ]),
@@ -94,6 +96,8 @@ describe('emitComplexTypesFile', () => {
         '  Склад_Key?: Guid | null',
         '  Склад?: Catalog_Склады | null',
         '  Номенклатура?: Catalog_Номенклатура | null',
+        '  Партии?: Catalog_Склады[]',
+        '  Прочее?: unknown',
         '}',
         '',
         'export interface TypeDescription {',
