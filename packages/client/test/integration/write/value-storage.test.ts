@@ -33,34 +33,9 @@ for (const { fixture, profile } of activeFixtures()) {
       // it — is a visible warning and a skip, not a failure, until it is
       // known the stand accepts the record. Any other error — transport,
       // HTTP, a failed lookup — fails the test.
-      const refused = (what: string): never => {
-        const note = `[value-storage] ${fixture.id}: ${what.replace(/\s+/g, ' ')} — skipping`
-        console.warn(note)
-        const dir = process.env.RUNNER_TEMP
-        if (process.env.CI === 'true' && dir) appendFileSync(join(dir, WARNINGS_FILE), `${note}\n`)
-        return ctx.skip(note)
-      }
-
-      let refKey = await findOwnRecord(client, vs)
-      if (refKey === undefined) {
-        const owner = await findOwner(client, vs)
-        if (owner === undefined)
-          return refused(`no ${vs.owner.catalogName} record to own the test's ${vs.catalogName} record`)
-        try {
-          refKey = await createOwnRecord(client, vs, owner)
-        } catch (err) {
-          if (err instanceof BusinessError)
-            return refused(`1С refused creating the test's ${vs.catalogName} record: ${err.message}`)
-          throw err
-        }
-        // 1С may rewrite the name on write; then the next run would not find this record and create another.
-        if ((await findOwnRecord(client, vs)) !== refKey) {
-          const note = `[value-storage] ${fixture.id}: the ${vs.catalogName} record ${refKey} created for the test is not found by its marker ${MARKER} — the next run would create another`
-          console.warn(note)
-          const dir = process.env.RUNNER_TEMP
-          if (process.env.CI === 'true' && dir) appendFileSync(join(dir, WARNINGS_FILE), `${note}\n`)
-        }
-      }
+      const own = await ensureOwnRecord(client, vs, fixture.id)
+      if ('refused' in own) return ctx.skip(annotate(fixture.id, own.refused))
+      const refKey = own.refKey
 
       const text = `1c-odata ValueStorage round-trip ${new Date().toISOString()} ${Math.random()}`
       try {
@@ -72,9 +47,8 @@ for (const { fixture, profile } of activeFixtures()) {
             { timeout: 30_000 },
           )
       } catch (err) {
-        if (err instanceof BusinessError)
-          return refused(`1С refused writeStream on ${vs.catalogName}/${refKey}: ${err.message}`)
-        throw err
+        if (!(err instanceof BusinessError)) throw err
+        return ctx.skip(annotate(fixture.id, `1С refused writeStream on ${vs.catalogName}/${refKey}: ${err.message}`))
       }
 
       const back = await client.entity(vs.catalogName, refKey).readStream(vs.field, { timeout: 30_000 })
@@ -82,6 +56,50 @@ for (const { fixture, profile } of activeFixtures()) {
       // Up to six requests of 30 s each on the run that creates the record.
     }, 200_000)
   })
+}
+
+/**
+ * Warn, and in CI note it for the step after the tests to show as an
+ * annotation (ci.yml). Returns the line, for the skip.
+ */
+function annotate(fixtureId: string, what: string): string {
+  const note = `[value-storage] ${fixtureId}: ${what.replace(/\s+/g, ' ')}`
+  console.warn(note)
+  const dir = process.env.RUNNER_TEMP
+  if (process.env.CI === 'true' && dir) appendFileSync(join(dir, WARNINGS_FILE), `${note}\n`)
+  return note
+}
+
+/**
+ * The test's own record — found by its marker, else created under the first
+ * folder and kept. `refused` where the stand will not have one: no folder,
+ * or 1С's business logic refusing the record.
+ */
+async function ensureOwnRecord(
+  client: ReturnType<typeof makeClient>,
+  vs: ValueStorage,
+  fixtureId: string,
+): Promise<{ refKey: string } | { refused: string }> {
+  const found = await findOwnRecord(client, vs)
+  if (found !== undefined) return { refKey: found }
+  const owner = await findOwner(client, vs)
+  if (owner === undefined)
+    return { refused: `no ${vs.owner.catalogName} record to own the test's ${vs.catalogName} record` }
+  let refKey: string
+  try {
+    refKey = await createOwnRecord(client, vs, owner)
+  } catch (err) {
+    if (!(err instanceof BusinessError)) throw err
+    return { refused: `1С refused creating the test's ${vs.catalogName} record: ${err.message}` }
+  }
+  // 1С may rewrite the name on write; then the next run would not find this record and create another.
+  if ((await findOwnRecord(client, vs)) !== refKey) {
+    annotate(
+      fixtureId,
+      `the ${vs.catalogName} record ${refKey} created for the test is not found by its marker ${MARKER} — the next run would create another`,
+    )
+  }
+  return { refKey }
 }
 
 /** The record of `vs.catalogName` marked {@link MARKER} and not marked for deletion, if there is one. */
