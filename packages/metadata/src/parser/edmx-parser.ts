@@ -15,24 +15,27 @@ import type {
 } from './ast.js'
 
 /**
- * The `Name` of an element, or a `MetadataError` where it is missing or empty (#344). Read with `String()` instead, a
- * missing one became the name `"undefined"` — a declaration nothing in the EDMX named, and one that passed every
- * check on names after it.
+ * An attribute an element cannot do without — its `Name`, the type or role it refers to — or a `MetadataError` where
+ * it is missing or empty (#344). Read with `String()` instead, a missing one became the string `"undefined"`: a
+ * declaration or a reference nothing in the EDMX named, and one that passed every check on names after it.
+ * `parent` names the element it stands in, where that says where to look (`EntityType "X"` for a `PropertyRef`).
  */
-function requiredName(raw: Record<string, unknown>, element: string): string {
-  const name = raw['@_Name']
-  if (typeof name !== 'string' || name.length === 0) {
-    throw new MetadataError(`<${element}> missing or empty Name attribute`)
+function requiredAttr(raw: Record<string, unknown>, attr: string, element: string, parent?: string): string {
+  const value = raw[`@_${attr}`]
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new MetadataError(
+      `<${element}>${parent !== undefined ? ` in ${parent}` : ''} missing or empty ${attr} attribute`,
+    )
   }
-  return name
+  return value
+}
+
+function requiredName(raw: Record<string, unknown>, element: string, parent?: string): string {
+  return requiredAttr(raw, 'Name', element, parent)
 }
 
 function readProperty(raw: Record<string, unknown>): EdmxProperty {
-  const nameRaw = raw['@_Name']
-  if (typeof nameRaw !== 'string' || nameRaw.length === 0) {
-    throw new MetadataError('<Property> missing or empty Name attribute')
-  }
-  const name = nameRaw
+  const name = requiredName(raw, 'Property')
   const typeRaw = raw['@_Type']
   if (typeof typeRaw !== 'string' || typeRaw.length === 0) {
     throw new MetadataError(`<Property Name="${name}"> missing or empty Type attribute`)
@@ -50,9 +53,9 @@ function readProperty(raw: Record<string, unknown>): EdmxProperty {
 function readNavigationProperty(raw: Record<string, unknown>): EdmxNavigationProperty {
   return {
     name: requiredName(raw, 'NavigationProperty'),
-    relationship: String(raw['@_Relationship']),
-    fromRole: String(raw['@_FromRole']),
-    toRole: String(raw['@_ToRole']),
+    relationship: requiredAttr(raw, 'Relationship', 'NavigationProperty'),
+    fromRole: requiredAttr(raw, 'FromRole', 'NavigationProperty'),
+    toRole: requiredAttr(raw, 'ToRole', 'NavigationProperty'),
   }
 }
 
@@ -76,7 +79,7 @@ function readEntityType(raw: Record<string, unknown>): EdmxEntityType {
   const name = requiredName(raw, 'EntityType')
   const keyBlock = raw.Key as Record<string, unknown> | undefined
   const propRefs = (keyBlock?.PropertyRef as Record<string, unknown>[] | undefined) ?? []
-  const key = propRefs.map((p) => requiredName(p, `EntityType Name="${name}"> <Key> <PropertyRef`))
+  const key = propRefs.map((p) => requiredName(p, 'PropertyRef', `EntityType ${JSON.stringify(name)}`))
   const props = (raw.Property as Record<string, unknown>[] | undefined) ?? []
   const navs = (raw.NavigationProperty as Record<string, unknown>[] | undefined) ?? []
   return {
@@ -98,15 +101,12 @@ function readComplexType(raw: Record<string, unknown>): EdmxComplexType {
 function readEntitySet(raw: Record<string, unknown>): EdmxEntitySet {
   return {
     name: requiredName(raw, 'EntitySet'),
-    entityType: String(raw['@_EntityType']),
+    entityType: requiredAttr(raw, 'EntityType', 'EntitySet'),
   }
 }
 
 function readParameter(raw: Record<string, unknown>): EdmxParameter {
-  const nameRaw = raw['@_Name']
-  if (typeof nameRaw !== 'string' || nameRaw.length === 0) {
-    throw new MetadataError('<Parameter> missing or empty Name attribute')
-  }
+  const nameRaw = requiredName(raw, 'Parameter')
   const typeRaw = raw['@_Type']
   if (typeof typeRaw !== 'string' || typeRaw.length === 0) {
     throw new MetadataError(`<Parameter Name="${nameRaw}"> missing or empty Type attribute`)
@@ -166,12 +166,14 @@ function readFunctionImport(raw: Record<string, unknown>, schemaNs: string): Edm
 
 function readAssociation(raw: Record<string, unknown>): EdmxAssociation {
   const ends = (raw.End as Record<string, unknown>[] | undefined) ?? []
+  const name = requiredName(raw, 'Association')
+  const parent = `Association ${JSON.stringify(name)}`
   return {
-    name: requiredName(raw, 'Association'),
+    name,
     ends: ends.map((e) => ({
-      role: String(e['@_Role']),
-      type: String(e['@_Type']),
-      multiplicity: String(e['@_Multiplicity']),
+      role: requiredAttr(e, 'Role', 'End', parent),
+      type: requiredAttr(e, 'Type', 'End', parent),
+      multiplicity: requiredAttr(e, 'Multiplicity', 'End', parent),
     })),
   }
 }

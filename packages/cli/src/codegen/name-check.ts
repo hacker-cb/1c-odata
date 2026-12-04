@@ -12,16 +12,20 @@ function isIdentifier(name: string): boolean {
 }
 
 /**
- * Words TypeScript refuses as the name of a declaration (`export interface <name>`, `export const <name>`) — reserved,
- * strict-mode reserved, and the built-in type names — and `undefined`, which `parseEdmx` also makes of a missing
- * `Name`. Checked on the names that become declarations: entity, complex and enum types.
+ * Names a type of the model cannot take, being declared (`export interface <name>`, `export const <name>`) and
+ * imported under it (#344): what TypeScript refuses there — reserved and strict-mode reserved words, `eval` and
+ * `arguments` (an ES module is strict), the built-in type names — and the names generated files use for something
+ * else, which such a type would shadow or clash with: `Date` (an `Edm.DateTime` in `dateMode: 'date'`), `Guid`,
+ * `Entity`, `ValueStorage` (imported from `@1c-odata/client`), `Functions` (`function-imports.ts`). Checked on entity,
+ * complex and enum type names and on every reference that goes into an import as one name.
  */
 const RESERVED = new Set(
   (
     'break case catch class const continue debugger default delete do else enum export extends false finally for ' +
     'function if import in instanceof new null return super switch this throw true try typeof var void while with ' +
-    'implements interface let package private protected public static yield await ' +
-    'any bigint boolean never number object string symbol unknown undefined'
+    'implements interface let package private protected public static yield await eval arguments ' +
+    'any bigint boolean never number object string symbol unknown undefined ' +
+    'Date Guid Entity ValueStorage Functions'
   ).split(' '),
 )
 
@@ -61,11 +65,12 @@ export function assertIdentifierNames(model: EdmxModel): void {
   const singleType = (where: string, value: string | undefined): void => {
     if (value === undefined) return
     const local = value.startsWith(ns) ? value.slice(ns.length) : value
-    if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
+    if (RESERVED.has(local)) bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
+    else if (!isIdentifier(local)) bad.push(`${where} ${q(value)}`)
   }
   if (!isDotted(model.schemaNamespace)) bad.push(`Schema Namespace ${q(model.schemaNamespace)}`)
   const declaration = (where: string, value: string): void => {
-    if (RESERVED.has(value)) bad.push(`${where} ${q(value)} (a word TypeScript reserves)`)
+    if (RESERVED.has(value)) bad.push(`${where} ${q(value)} (a name a generated type cannot take)`)
     else name(where, value)
   }
   for (const e of model.entityTypes) {

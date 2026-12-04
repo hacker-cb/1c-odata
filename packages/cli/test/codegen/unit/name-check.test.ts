@@ -23,10 +23,16 @@ describe('generate — $metadata names must be 1С identifiers', () => {
     ['a letter-like digit TS does not take', 'Name="Catalog_Склады"', 'Name="Catalog_Склады²"'],
     ['a prototype key', 'Name="Code" Type="Edm.String"', 'Name="__proto__" Type="Edm.String"'],
     ['a TS reserved word as a type name', 'Name="Catalog_Склады"', 'Name="class"'],
+    ['strict-mode eval as a type name', 'Name="Catalog_Склады"', 'Name="eval"'],
     [
-      'a missing Name, which the parser makes "undefined"',
+      'a type shadowing the Date a DateTime maps to',
       'ComplexType Name="AccumulationRegister_Товары_Balance"',
-      'ComplexType',
+      'ComplexType Name="Date"',
+    ],
+    [
+      'a reserved word as a navigation target',
+      'Type="StandardODATA.Catalog_Склады" Multiplicity="0..1"',
+      'Type="StandardODATA.class" Multiplicity="0..1"',
     ],
     [
       'a navigation target in another namespace',

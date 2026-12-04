@@ -96,7 +96,7 @@ describe('writeFiles — every path stays under the root', () => {
     expect(existsSync(root)).toBe(false)
   })
 
-  it.each([['catalogs/CON.ts'], ['catalogs/nul.d.ts'], ['COM1/x.ts'], ['catalogs/AUX .ts']])(
+  it.each([['catalogs/CON.ts'], ['catalogs/nul.d.ts'], ['COM1/x.ts'], ['catalogs/AUX .ts'], ['catalogs/CONIN$.ts']])(
     'refuses %j, a Windows device name — nothing written',
     async (bad) => {
       const root = join(tmp, 'out')
@@ -119,13 +119,15 @@ describe('writeFiles — every path stays under the root', () => {
       new Map([
         ['catalogs/CONТрагенты.ts', 'a'],
         ['catalogs/Console.ts', 'b'],
+        ['catalogs/CON report.ts', 'c'],
       ]),
     )
     expect(readFileSync(join(tmp, 'catalogs/Console.ts'), 'utf8')).toBe('b')
   })
 
-  it('writes __metadata.json last, and not at all where another write failed', async () => {
+  it('writes __metadata.json last, and not at all where another write failed — the old one gone', async () => {
     const root = join(tmp, 'out')
+    await writeFiles(root, new Map([['__metadata.json', '{"fresh":"old"}']]))
     // `catalogs` exists as a file: every write under it fails.
     await writeFiles(root, new Map([['catalogs', 'not a directory']]))
     await expect(
