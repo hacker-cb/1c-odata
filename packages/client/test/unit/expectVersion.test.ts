@@ -335,3 +335,189 @@ describe('expectVersion — the guarded write is never retried', () => {
     expect(hits).toMatchObject({ GET: 2, PATCH: 1 })
   })
 })
+
+// #331: the requests a handle makes around its write carry what the write carries — its `withHeader()` headers —
+// and the version read asks for `DataVersion` alone.
+describe('expectVersion and writeStream — the handle headers and the version read', () => {
+  const key = '00000000-0000-0000-0000-00000000000a'
+  const entityUrl = /Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/
+  const element = `${baseUrl}/$metadata#Catalog_X/@Element`
+
+  it("the version read goes with the handle's headers and $select=DataVersion", async () => {
+    const seen: { method: string; auth: string | null; mode: string | null; search: string }[] = []
+    server.use(
+      http.get(entityUrl, ({ request }) => {
+        const url = new URL(request.url)
+        seen.push({
+          method: 'GET',
+          auth: request.headers.get('authorization'),
+          mode: request.headers.get('x-mode'),
+          search: decodeURIComponent(url.search),
+        })
+        return HttpResponse.json({ 'odata.metadata': element, DataVersion: 'v1' })
+      }),
+      http.patch(entityUrl, ({ request }) => {
+        seen.push({
+          method: 'PATCH',
+          auth: request.headers.get('authorization'),
+          mode: request.headers.get('x-mode'),
+          search: '',
+        })
+        return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const handle = c.entity('Catalog_X', key).withHeader('authorization', 'Bearer other').withHeader('X-Mode', 'first')
+    const pending = handle.patch({ Code: 'NEW' }, { expectVersion: 'v1' })
+    // A header set while the check is in flight reaches neither request: both go as the call found the handle.
+    handle.withHeader('X-Mode', 'second')
+    await pending
+    expect(seen).toEqual([
+      {
+        method: 'GET',
+        auth: 'Bearer other',
+        mode: 'first',
+        search: '?$format=application/json;odata=nometadata&$select=DataVersion',
+      },
+      { method: 'PATCH', auth: 'Bearer other', mode: 'first', search: '' },
+    ])
+  })
+
+  it.each([
+    ['put', (h: ReturnType<ODataV3Client['entity']>) => h.put({ Code: 'NEW' }, { expectVersion: 'v1' })],
+    ['delete', (h: ReturnType<ODataV3Client['entity']>) => h.delete({ expectVersion: 'v1' })],
+    [
+      'writeStream',
+      (h: ReturnType<ODataV3Client['entity']>) =>
+        h.writeStream('ФайлХранилище', { contentType: 'image/png', base64Data: 'aGVsbG8=' }, { expectVersion: 'v1' }),
+    ],
+  ])('%s: the version read carries the handle headers too', async (_name, call) => {
+    const gets: (string | null)[] = []
+    server.use(
+      http.get(entityUrl, ({ request }) => {
+        gets.push(request.headers.get('authorization'))
+        return HttpResponse.json({ 'odata.metadata': element, DataVersion: 'v1' })
+      }),
+      http.put(entityUrl, () => HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })),
+      http.patch(entityUrl, () => new HttpResponse(null, { status: 204 })),
+      http.delete(entityUrl, () => new HttpResponse(null, { status: 204 })),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await call(c.entity('Catalog_X', key).withHeader('Authorization', 'Bearer other'))
+    expect(gets).toEqual(['Bearer other'])
+  })
+
+  it("the version read keeps what the library manages on a read: the reply's Accept, no Content-Length", async () => {
+    const gets: { accept: string | null; length: string | null }[] = []
+    let patched = false
+    server.use(
+      http.get(entityUrl, ({ request }) => {
+        gets.push({ accept: request.headers.get('accept'), length: request.headers.get('content-length') })
+        return HttpResponse.json({ 'odata.metadata': element, DataVersion: 'v1' })
+      }),
+      http.patch(entityUrl, () => {
+        patched = true
+        return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    await c
+      .entity('Catalog_X', key)
+      .withHeader('Accept', 'application/atom+xml')
+      .withHeader('Content-Length', '5')
+      .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
+    expect(gets).toEqual([{ accept: 'application/json;odata=nometadata', length: null }])
+    expect(patched).toBe(true)
+  })
+
+  it('writeStream writes the content as it stood when called, whatever changes it during the check', async () => {
+    let body: unknown
+    server.use(
+      http.get(entityUrl, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return HttpResponse.json({ 'odata.metadata': element, DataVersion: 'v1' })
+      }),
+      http.patch(entityUrl, async ({ request }) => {
+        body = await request.json()
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const input = { contentType: 'image/png', base64Data: 'QQ==' }
+    const pending = c.entity('Catalog_X', key).writeStream('Файл', input, { expectVersion: 'v1' })
+    input.contentType = 'text/plain'
+    input.base64Data = 'Qg=='
+    await pending
+    expect(body).toEqual({ Файл_Type: 'image/png', Файл_Base64Data: 'QQ==' })
+  })
+
+  it("the write keeps the call's signal when the caller reuses the options object during the check", async () => {
+    const first = new AbortController()
+    const later = new AbortController()
+    server.use(
+      http.get(entityUrl, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return HttpResponse.json({ 'odata.metadata': element, DataVersion: 'v1' })
+      }),
+      // Aborted once the write is under way: a write bound to the later signal would wait the pause out and succeed.
+      http.patch(entityUrl, async () => {
+        first.abort()
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const opts: { expectVersion: string; signal: AbortSignal } = { expectVersion: 'v1', signal: first.signal }
+    const pending = c.entity('Catalog_X', key).patch({ Code: 'NEW' }, opts)
+    opts.signal = later.signal
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('a DataVersion that is not a string counts as none: ConcurrencyError without actualVersion', async () => {
+    server.use(http.get(entityUrl, () => HttpResponse.json({ 'odata.metadata': element, DataVersion: null })))
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const err = await c
+      .entity('Catalog_X', key)
+      .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect(err).toBeInstanceOf(ConcurrencyError)
+    expect((err as ConcurrencyError).expectedVersion).toBe('v1')
+    expect((err as ConcurrencyError).actualVersion).toBeUndefined()
+  })
+
+  it('a type without DataVersion: 1С refuses the $select, the call fails with HTTPError 400 before the write', async () => {
+    let patched = false
+    // Matched on the set's prefix: the Cyrillic tail goes URL-encoded.
+    const registerUrl = /InformationRegister_/
+    server.use(
+      // As 1С answers (checked live, УТ 11.5): 400 to the `$select`, the record itself to a GET without it.
+      http.get(registerUrl, ({ request }) =>
+        new URL(request.url).searchParams.get('$select') === 'DataVersion'
+          ? HttpResponse.json(
+              { 'odata.error': { code: '6', message: { lang: 'ru', value: 'Сегмент пути DataVersion не найден!' } } },
+              { status: 400 },
+            )
+          : HttpResponse.json({ Валюта_Key: key, Курс: 1 }),
+      ),
+      http.patch(registerUrl, () => {
+        patched = true
+        return HttpResponse.json({})
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const err = await c
+      .entity('InformationRegister_Курсы', { Валюта_Key: key })
+      .patch({ Курс: 2 }, { expectVersion: 'v1' })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      )
+    expect(err).toBeInstanceOf(HTTPError)
+    expect(err).not.toBeInstanceOf(ConcurrencyError)
+    expect((err as HTTPError).status).toBe(400)
+    expect(patched).toBe(false)
+  })
+})

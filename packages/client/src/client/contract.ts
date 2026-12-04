@@ -15,7 +15,12 @@ import type { RequestOptions } from './options.js'
 export interface TransportClient {
   readonly baseUrl: string
   readonly serverTimezone: string
-  transportGet(url: string, callOpts: RequestOptions): Promise<{ body: string; status: number }>
+  transportGet(
+    url: string,
+    callOpts: RequestOptions,
+    accept?: string,
+    extraHeaders?: Record<string, string>,
+  ): Promise<{ body: string; status: number }>
   transportPatch(
     url: string,
     body: unknown,

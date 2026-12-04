@@ -38,7 +38,7 @@ export class V3EntitySetHandle<T> {
    * body, except an explicit `Content-Length: 0` on a body-less write.
    */
   withHeader(name: string, value: string): this {
-    this.extraHeaders[name] = value
+    setHeader(this.extraHeaders, name, value)
     return this
   }
 
@@ -90,7 +90,10 @@ export class V3EntityHandle<T> {
 
   /**
    * Chainable: add a header to subsequent mutations on this handle. Headers
-   * persist across mutations on the same handle.
+   * persist across mutations on the same handle, and go with all of a
+   * mutation's requests — `writeStream()`'s PATCH, and the `DataVersion` read
+   * an `expectVersion` makes before the write (the headers as they stood when
+   * the mutation was called). `get()` and `readStream()` do not send them.
    *
    * Merge semantics match `V3EntitySetHandle.withHeader`: case-insensitive
    * override against `baseHeaders` (e.g. `.withHeader('authorization', ...)`
@@ -100,7 +103,7 @@ export class V3EntityHandle<T> {
    * wins against any `withHeader` attempt on write operations.
    */
   withHeader(name: string, value: string): this {
-    this.extraHeaders[name] = value
+    setHeader(this.extraHeaders, name, value)
     return this
   }
 
@@ -117,10 +120,13 @@ export class V3EntityHandle<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -129,10 +135,13 @@ export class V3EntityHandle<T> {
     const key = this.keyNow()
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const format = entityFormat(this.client, this.entitySet)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
-    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
 
@@ -140,9 +149,12 @@ export class V3EntityHandle<T> {
   async delete(opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
-    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, this.extraHeaders)
+    const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, headers)
     refuseErrorBody(raw.body, 'Expected a successful delete')
   }
 
@@ -165,9 +177,14 @@ export class V3EntityHandle<T> {
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
+    // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
+    const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
     const expected = opts.expectVersion
-    const writeOpts = expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts)
-    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts)
+    // One set of headers for the check and the write, as they stood when the call was made (#331).
+    const headers = { ...this.extraHeaders }
+    const writeOpts =
+      expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
+    return writeStream(this.client, this.entitySet, key, prop, content, writeOpts, headers)
   }
 }
 
@@ -220,4 +237,17 @@ export class V3DocumentHandle {
 function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
   const index = client.metadataIndex
   return readFormat(index, typeNameOfPath(index, entitySet))
+}
+
+/**
+ * Set `name` in a handle's headers, dropping any entry of the same name in another case first: the merge keeps the
+ * one met last in insertion order, and an assignment to a key already there keeps its place — so after
+ * `Authorization`, `authorization`, `Authorization` the second would otherwise still win.
+ */
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  const lower = name.toLowerCase()
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key]
+  }
+  headers[name] = value
 }
