@@ -1,4 +1,11 @@
-import { BasicAuth, HTTPError, NetworkError, type RequestEvent, TimeoutError } from '@1c-odata/client'
+import {
+  BasicAuth,
+  HTTPError,
+  InvalidArgumentError,
+  NetworkError,
+  type RequestEvent,
+  TimeoutError,
+} from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MAX_TIMER_MS } from '../../src/http/timer.js'
@@ -1273,7 +1280,7 @@ describe('transport — a timeout past what a timer keeps (#232)', () => {
   })
 
   for (const [name, call] of calls) {
-    for (const timeout of [MAX_TIMER_MS + 1, 3e9, Number.POSITIVE_INFINITY]) {
+    for (const timeout of [MAX_TIMER_MS + 1, 3e9]) {
       it(`${name}: timeout ${timeout} is capped at 2³¹−1 ms rather than firing at once`, async () => {
         slowish()
         const spy = vi.spyOn(globalThis, 'setTimeout')
@@ -1282,13 +1289,11 @@ describe('transport — a timeout past what a timer keeps (#232)', () => {
       })
     }
 
-    for (const timeout of [0, -1, Number.NaN]) {
-      it(`${name}: timeout ${timeout} disables the timeout, as it did before`, async () => {
-        slowish()
-        // A timer started with it would fire after 1 ms, before the 50 ms response.
-        expect(await call(timeout)).toBe(200)
-      })
-    }
+    it(`${name}: timeout 0 disables the timeout`, async () => {
+      slowish()
+      // A timer started with it would fire after 1 ms, before the 50 ms response.
+      expect(await call(0)).toBe(200)
+    })
   }
 
   it('a throwing getter on the event beforeRequest returns ends the call and clears the capped timer', async () => {
@@ -1300,7 +1305,7 @@ describe('transport — a timeout past what a timer keeps (#232)', () => {
       const err = await request(
         target,
         {
-          timeout: Number.POSITIVE_INFINITY,
+          timeout: 3e9,
           hooks: {
             beforeRequest: (req) => {
               hookSignal = req.signal
@@ -1327,7 +1332,7 @@ describe('transport — a timeout past what a timer keeps (#232)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const pending = request(target, {
-        timeout: Number.POSITIVE_INFINITY,
+        timeout: 3e9,
         hooks: { beforeRequest: () => new Promise<void>(() => {}) },
       }).catch((e: unknown) => e)
       await vi.advanceTimersByTimeAsync(MAX_TIMER_MS)
@@ -1925,4 +1930,49 @@ describe('transport — the request is read once, right after beforeRequest (#25
     expect((err as TimeoutError).request).toEqual({ method: 'GET', url: `${base}/X` })
     expect(onError).toHaveBeenCalledOnce()
   })
+})
+
+describe('transport — a timeout that is not a finite non-negative number is refused (#352)', () => {
+  const target = { method: 'GET' as const, url: `${base}/Never`, headers: { Authorization: auth.header } }
+  const bad: unknown[] = [
+    Number.NaN,
+    -1,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '30s',
+    '30000',
+    null,
+    true,
+    {},
+  ]
+
+  for (const [name, call] of [
+    ['request', request],
+    ['requestStream', requestStream],
+  ] as const) {
+    for (const timeout of bad) {
+      it(`${name}: ${String(timeout)} (${typeof timeout}) is an InvalidArgumentError before any request or hook`, async () => {
+        let sent = false
+        let hooked = false
+        server.use(
+          http.get(`${base}/Never`, () => {
+            sent = true
+            return HttpResponse.json({ value: [] })
+          }),
+        )
+        const beforeRequest = (r: RequestEvent) => {
+          hooked = true
+          return r
+        }
+        const err = await call(target, { timeout: timeout as number, hooks: { beforeRequest } }).catch(
+          (e: unknown) => e,
+        )
+        expect(err).toBeInstanceOf(InvalidArgumentError)
+        expect((err as InvalidArgumentError).argument).toBe('timeout')
+        expect((err as InvalidArgumentError).received).toBe(timeout)
+        expect(sent).toBe(false)
+        expect(hooked).toBe(false)
+      })
+    }
+  }
 })

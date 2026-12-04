@@ -170,6 +170,66 @@ export default defineCodegenConfig({
     expect((err as InvalidArgumentError).argument).toBe('fetchRetry.maxRetries')
   })
 
+  for (const [label, literal] of [
+    ['a string', `'30s'`],
+    ['null', 'null'],
+    ['NaN', 'Number.NaN'],
+    ['a negative number', '-1'],
+    ['Infinity', 'Infinity'],
+  ] as const) {
+    // A top-level `null` in a config file is a key left unset — the layers merge as `defu` does (#321).
+    if (label !== 'null') {
+      it(`rejects ${label} as config-level fetchTimeout (#352)`, async () => {
+        writeFileSync(
+          join(tmp, '1c-odata.config.ts'),
+          `export default { fetchTimeout: ${literal}, targets: { x: { connection: ${VALID_CONN} } } }`,
+        )
+        const err = await rejection(loadConfig({ cwd: tmp }))
+        expect(err).toBeInstanceOf(InvalidArgumentError)
+        expect((err as InvalidArgumentError).argument).toBe('fetchTimeout')
+      })
+    }
+
+    it(`rejects ${label} as per-target fetchTimeout, naming the target (#352)`, async () => {
+      writeFileSync(
+        join(tmp, '1c-odata.config.ts'),
+        `export default { fetchTimeout: 5000, targets: { trade: { connection: ${VALID_CONN}, fetchTimeout: ${literal} } } }`,
+      )
+      const err = await rejection(loadConfig({ cwd: tmp }))
+      expect(err).toBeInstanceOf(InvalidArgumentError)
+      expect((err as InvalidArgumentError).message).toMatch(/^Target "trade": fetchTimeout must be/)
+      expect((err as InvalidArgumentError).argument).toBe('fetchTimeout')
+    })
+  }
+
+  it('rejects a non-numeric fetchTimeout from a .1c-odatarc, where it arrives as a string (#352)', async () => {
+    writeFileSync(
+      join(tmp, '.1c-odatarc'),
+      [
+        'targets.x.connection.baseUrl=http://example.test/odata',
+        'targets.x.connection.auth.username=u',
+        'targets.x.connection.auth.password=p',
+        'targets.x.connection.serverTimezone=Europe/Moscow',
+        'fetchTimeout=30s',
+        '',
+      ].join('\n'),
+    )
+    const err = await rejection(loadConfig({ cwd: tmp }))
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('fetchTimeout')
+    expect((err as InvalidArgumentError).received).toBe('30s')
+  })
+
+  it('accepts fetchTimeout 0 and a positive number at both levels (#352)', async () => {
+    writeFileSync(
+      join(tmp, '1c-odata.config.ts'),
+      `export default { fetchTimeout: 0, targets: { x: { connection: ${VALID_CONN}, fetchTimeout: 60_000 } } }`,
+    )
+    const { config } = await loadConfig({ cwd: tmp })
+    expect(config.fetchTimeout).toBe(0)
+    expect(config.targets.x?.fetchTimeout).toBe(60_000)
+  })
+
   it('accepts fetchRetry: false and a policy (#310)', async () => {
     writeFileSync(
       join(tmp, '1c-odata.config.ts'),

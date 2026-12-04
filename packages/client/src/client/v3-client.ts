@@ -17,7 +17,7 @@ import {
   transformDatesToWire,
   transformDateValuesUntyped,
 } from '../write-transform.js'
-import { assertRetryPolicy, type ClientOptions, type RequestOptions } from './options.js'
+import { assertRetryPolicy, assertTimeout, type ClientOptions, type RequestOptions } from './options.js'
 import { createFunctionsProxy } from './v3-functions-proxy.js'
 import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handles.js'
 import { V3QueryBuilder } from './v3-query.js'
@@ -142,6 +142,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // policy fails at construction: a `maxRetries: NaN` would retry a
     // persistent 503 forever, `retry: true` fail with a TypeError (#308).
     assertRetryPolicy(opts.retry, 'opts.retry')
+    // Checked at each request too (`prepareRequest`): a `'30s'`, `null`, `NaN`
+    // or negative timeout was taken for "no timeout" and a call to a base that
+    // stopped answering hung for good (#352).
+    assertTimeout(opts.timeout, 'opts.timeout')
     if (opts.validateOnWrite && opts.metadataIndex === undefined) {
       throw new InvalidArgumentError(
         'validateOnWrite requires metadataIndex (loadMetadataIndex from generated __metadata.json, or fetchMetadataIndex from @1c-odata/metadata)',
@@ -511,11 +515,19 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * The transport options of one call: the client's defaults, overridden by
    * the call's own — except the signal. The call's `signal` travels with the
    * request itself and the client's stays here, so the transport combines both
-   * (`AbortSignal.any`): either one aborts the call.
+   * (`AbortSignal.any`): either one aborts the call. A `timeout` or `retry`
+   * the call holds as `undefined` (untyped code: `{ timeout: opts.timeout }`)
+   * leaves the client's in place — a spread would put `undefined` over it,
+   * and the call would run with no timeout and no retries (#352).
    */
   private callTransportOpts(callOpts: RequestOptions) {
-    const { signal: _callSignal, ...overrides } = callOpts
-    return { ...this.transportOpts(), ...overrides }
+    const { signal: _callSignal, timeout, retry, ...overrides } = callOpts
+    return {
+      ...this.transportOpts(),
+      ...overrides,
+      ...(timeout !== undefined ? { timeout } : {}),
+      ...(retry !== undefined ? { retry } : {}),
+    }
   }
 
   protected transportOpts() {

@@ -12,6 +12,7 @@ import {
   assertAuthHeader,
   assertConnection,
   assertServiceRoot,
+  assertTimeout,
   pinConnection,
   requestWithRetry,
 } from '@1c-odata/client/internal'
@@ -65,7 +66,12 @@ export interface FetchMetadataXmlOptions {
   baseUrl: string
   /** Materialised auth (use `connectionAuth(conn)` for Connection-driven flows). */
   auth: AuthOptions
-  /** Download timeout (ms). Default: 120 000 — `$metadata` is 10+ MB on real bases. */
+  /**
+   * Download timeout (ms). Default: 120 000 — `$metadata` is 10+ MB on real
+   * bases. `0` = no timeout. Anything but a finite non-negative number —
+   * `null`, a string, `NaN`, a negative number, `Infinity` — is an
+   * `InvalidArgumentError` (`argument: 'timeout'`) before the download.
+   */
   timeout?: number
   /**
    * Abort the download externally (combined with the timeout signal). It also
@@ -102,6 +108,9 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   assertServiceRoot(baseUrl, 'baseUrl')
   // A built header, as the client's constructor takes it (#345).
   const authorization = assertAuthHeader(opts.auth, 'auth')
+  // `=== undefined`, not `??`: a `null` is refused, not taken for the default (#352).
+  const timeout = opts.timeout
+  assertTimeout(timeout, 'timeout')
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -118,7 +127,7 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
     // `=== undefined`, not `??`: a `null` from untyped code reaches the policy
     // check and is refused, as it is on the client, instead of meaning the default.
     {
-      timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
+      timeout: timeout === undefined ? DEFAULT_FETCH_TIMEOUT : timeout,
       retry: retry === undefined ? DEFAULT_METADATA_RETRY_POLICY : retry,
     },
   )
@@ -171,7 +180,7 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
  * @public
  */
 export interface FetchMetadataIndexOptions {
-  /** Download timeout (ms). Default: 120 000. */
+  /** Download timeout (ms). Default: 120 000. What it takes: `FetchMetadataXmlOptions.timeout`. */
   timeout?: number
   /** Abort the download externally, a pause between retries included. */
   signal?: AbortSignal
@@ -214,10 +223,14 @@ export async function fetchMetadataIndex(
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
   const { baseUrl, shape } = pinned
+  // Before the download, as `fetchMetadataXml` checks it — a `null` here would
+  // otherwise be taken for the default by `??` and never reach that check (#352).
+  const timeout = opts.timeout
+  assertTimeout(timeout, 'timeout')
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(pinned),
-    timeout: opts.timeout ?? DEFAULT_FETCH_TIMEOUT,
+    timeout: timeout === undefined ? DEFAULT_FETCH_TIMEOUT : timeout,
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })

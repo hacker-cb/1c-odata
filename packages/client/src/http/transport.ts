@@ -1,4 +1,4 @@
-import type { RequestOptions } from '../client/options.js'
+import { assertTimeout, type RequestOptions } from '../client/options.js'
 import { NetworkError, type ODataError, type RequestContext, TimeoutError } from '../errors.js'
 import type { RequestEvent, RequestHooks, ResponseEvent } from '../hooks/types.js'
 import { mapResponseToError } from './error-mapping.js'
@@ -117,10 +117,12 @@ async function prepareRequest(
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   let timeoutSignal: AbortController | undefined
   let timeoutMs: number | undefined
-  // Read once. Only a positive number starts the timer: 0, a negative or NaN
-  // disables it. One past what `setTimeout` keeps (Infinity included) is capped
-  // at that limit rather than firing at once; the TimeoutError reports the cap.
+  // Read once, and checked: anything but `undefined` or a finite non-negative
+  // number is refused rather than taken for "no timeout" (#352). A positive one
+  // starts the timer, `0` disables it. One past what `setTimeout` keeps is
+  // capped at that limit rather than firing at once; the TimeoutError reports the cap.
   const timeout = callOpts.timeout
+  assertTimeout(timeout, 'timeout')
   if (timeout && timeout > 0) {
     timeoutMs = timerDelay(timeout)
     timeoutSignal = new AbortController()
