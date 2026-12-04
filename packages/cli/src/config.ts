@@ -4,6 +4,7 @@ import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnec
 import { assertConnection, assertRetryPolicy, assertTimeout } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
 import { normalizeInclude } from './codegen/name-filter.js'
+import { WINDOWS_DEVICE } from './writer.js'
 
 /**
  * A single codegen target — a {@link Connection} plus build-only options. The
@@ -175,13 +176,6 @@ function withTargetName<T>(name: string, check: () => T): T {
 }
 
 /**
- * Names Windows reserves for devices, whatever follows the first dot —
- * `con.trade` is the console too. The device list of `writer.ts`'s
- * `WINDOWS_DEVICE`, which a target's own files are written past.
- */
-const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i
-
-/**
  * Refuse a `targets` that is not a map of usable names (#346). Each name
  * becomes a file and a directory — `<metadataDir>/<name>.xml`,
  * `<generatedDir>/<name>/` — so:
@@ -223,7 +217,8 @@ export function assertTargetNames(targets: unknown): asserts targets is Record<s
       nfc.startsWith('.') ||
       nfc.endsWith('.') ||
       nfc.includes('..') ||
-      WINDOWS_RESERVED.test(nfc)
+      // `writer.ts`'s rule, which a target's own files are written past: `con.trade` is the console too.
+      WINDOWS_DEVICE.test(nfc)
     ) {
       throw new InvalidArgumentError(
         `Target name ${JSON.stringify(name)} is not a file name — it names metadata/<name>.xml and generated/<name>/: letters, digits, _ . - only, no . at either end, no .., not a Windows device name (con, nul, com1, …)`,
