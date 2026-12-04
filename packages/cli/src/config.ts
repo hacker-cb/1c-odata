@@ -120,6 +120,58 @@ function validateTarget(name: string, target: CodegenTarget): void {
 }
 
 /**
+ * Merge config layers — `$production` / `$env.<name>` under `NODE_ENV`,
+ * `extends`, the rc file — the highest first, as c12 hands them (#321). Plain
+ * objects merge key by key; anything else — an array (`include`,
+ * `fetchRetry.retryableStatuses`) included — is taken whole from the highest
+ * layer that sets it, so an override replaces a list and `[]` empties it.
+ * c12's default (`defu`) concatenates arrays instead. A `null` or `undefined`
+ * leaves the lower layer's value, as under `defu`.
+ *
+ * One list is still joined, as c12 joins it: the top-level `extends` where
+ * both layers give a list — c12 reads it off the merged config to load the
+ * layers below, so a `$production` with an `extends: [...]` of its own adds to
+ * the base config's; a single path over another replaces it, as under `defu`.
+ */
+function mergeConfigLayers<T>(...layers: Array<T | null | undefined>): T {
+  // Highest first, as `defu` takes them: what is merged so far lands over each next layer down.
+  return layers.reduce<Record<string, unknown>>((merged, layer) => mergeOver(layer, merged, true), {}) as T
+}
+
+/**
+ * `upper` over `lower`, key by key, as `defu` merges — `lower` copied whole,
+ * each set key of `upper` over it, two plain objects merged deeper — except
+ * that a list of `upper` replaces `lower`'s. A `lower` that is no plain
+ * object counts as `{}`; `top` — the config's own level.
+ */
+function mergeOver(lower: unknown, upper: Record<string, unknown>, top = false): Record<string, unknown> {
+  const out: Record<string, unknown> = isPlainObject(lower) ? { ...lower } : {}
+  for (const key of Object.keys(upper)) {
+    // Assigning `__proto__` would set the prototype; any other key, `constructor` too, is a plain own key.
+    if (key === '__proto__') continue
+    const value = upper[key]
+    if (value === null || value === undefined) continue
+    const below = out[key]
+    if (top && key === 'extends' && Array.isArray(value) && Array.isArray(below)) {
+      out[key] = [...value, ...below]
+    } else {
+      out[key] = isPlainObject(value) && isPlainObject(below) ? mergeOver(below, value) : value
+    }
+  }
+  return out
+}
+
+/**
+ * A `{…}` literal or an `Object.create(null)` — a module namespace among the
+ * latter, as under `defu` — not an array or a class instance.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
  * Load `1c-odata.config.ts` from the project root using c12.
  *
  * Auto-sources `.env` then `.env.local` (relative to `cwd`) before evaluating
@@ -148,6 +200,7 @@ export async function loadConfig(opts: { cwd: string; configFile?: string }): Pr
     cwd: opts.cwd,
     name: '1c-odata',
     dotenv: { fileName: ['.env', '.env.local'] },
+    merger: mergeConfigLayers,
     ...(opts.configFile !== undefined ? { configFile: opts.configFile } : {}),
   })
   if (!result.configFile) {

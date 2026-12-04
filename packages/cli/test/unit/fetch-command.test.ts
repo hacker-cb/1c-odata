@@ -141,6 +141,64 @@ describe('runFetch', () => {
     ).rejects.toThrow(/target "x".*500/i)
   })
 
+  it('prefixes the target even where the quoted body holds its name in quotes', async () => {
+    // A 503 problem+json quotes `"status"`: the prefix is decided by a record, not by searching the message.
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.json(
+          { status: 503, title: 'Unavailable' },
+          {
+            status: 503,
+            headers: { 'content-type': 'application/problem+json' },
+          },
+        ),
+      ),
+    )
+    const err = await rejection(
+      runFetch({
+        cwd: tmp,
+        config: {
+          fetchRetry: false,
+          targets: {
+            status: {
+              connection: {
+                baseUrl: 'http://example.test/odata',
+                auth: { username: 'u', password: 'p' },
+                serverTimezone: 'Europe/Moscow',
+              },
+            },
+          },
+        },
+      }),
+    )
+    expect(err).toBeInstanceOf(HTTPError)
+    const prefix = 'fetch failed for target "status": '
+    expect(err.message.startsWith(`${prefix}HTTP 503`)).toBe(true)
+    // The case of the finding: the message past the prefix quotes the body, `"status"` included.
+    expect(err.message.slice(prefix.length)).toContain('"status"')
+  })
+
+  it('a non-EDMX body holding the target name in quotes still gets the prefix', async () => {
+    server.use(http.get('http://example.test/odata/$metadata', () => HttpResponse.text('<html>"trade" portal</html>')))
+    const err = await rejection(
+      runFetch({
+        cwd: tmp,
+        config: {
+          targets: {
+            trade: {
+              connection: {
+                baseUrl: 'http://example.test/odata',
+                auth: { username: 'u', password: 'p' },
+                serverTimezone: 'Europe/Moscow',
+              },
+            },
+          },
+        },
+      }),
+    )
+    expect(err.message).toMatch(/^fetch failed for target "trade": Expected an EDMX/)
+  })
+
   it('attempts every target even when one fails (best-effort)', async () => {
     // x fails (500), y succeeds. Best-effort: y must still be written even
     // though x failed, and the thrown error names the failing target.
