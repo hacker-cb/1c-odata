@@ -4,7 +4,7 @@ import type { TransportClient } from './client/contract.js'
 import type { MutationOptions, RequestOptions } from './client/options.js'
 import { ConcurrencyError } from './errors.js'
 import { parseV3Single } from './parser.js'
-import { buildV3KeyUrl, type EntityKey, qp } from './url-builder.js'
+import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
 
 /**
  * Pre-mutation concurrency guard. Issues a GET against the entity, compares
@@ -36,7 +36,7 @@ export async function assertExpectedVersion(
   opts: RequestOptions,
   extraHeaders: Record<string, string> = {},
 ): Promise<void> {
-  const url = `${buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone)}&${qp('$select', 'DataVersion')}`
+  const url = buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone, undefined, ['DataVersion'])
   const raw = await client.transportGet(url, opts, undefined, extraHeaders)
   const fresh = parseV3Single<{ DataVersion?: unknown }>(raw.body, { serverTimezone: client.serverTimezone })
   const actual = typeof fresh.DataVersion === 'string' ? fresh.DataVersion : undefined
@@ -76,10 +76,11 @@ export async function guardWrite(
   opts: MutationOptions,
   extraHeaders: Record<string, string> = {},
 ): Promise<RequestOptions> {
-  await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders)
   // What the write took before, less its retry: the call's own fields, and its signal read by name as the
-  // transport reads it (an accessor on a prototype included).
+  // transport reads it (an accessor on a prototype included) — read before the check, so an options object the
+  // caller reuses for another call while it runs cannot hand this write that call's signal.
   const { expectVersion: _expected, ...own } = opts
   const signal = opts.signal
+  await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders)
   return { ...own, ...(signal !== undefined ? { signal } : {}), retry: false }
 }

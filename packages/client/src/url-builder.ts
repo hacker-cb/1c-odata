@@ -138,8 +138,9 @@ export function buildV3CollectionUrl(
 }
 
 /**
- * Build a V3 keyed URL: `<base>/<EntitySet>(<key>)?$format=...`. A `Date` in a
- * composite key is written in `serverTimezone`.
+ * Build a V3 keyed URL: `<base>/<EntitySet>(<key>)?$format=...`, with a
+ * `$select` of `select` where it names any property (the `expectVersion` read,
+ * #331). A `Date` in a composite key is written in `serverTimezone`.
  */
 export function buildV3KeyUrl(
   base: string,
@@ -147,11 +148,12 @@ export function buildV3KeyUrl(
   key: EntityKey,
   serverTimezone: string,
   format = NOMETADATA_JSON,
+  select: readonly string[] = [],
 ): string {
   const keyExpr = formatKey(key, serverTimezone)
   const path = `${base}/${encodeSegment(entitySet)}(${keyExpr})`
-  const formatParam = qp('$format', format)
-  return `${path}?${formatParam}`
+  const params = [qp('$format', format), ...(select.length > 0 ? [qp('$select', select.join(','))] : [])]
+  return `${path}?${params.join('&')}`
 }
 
 /**

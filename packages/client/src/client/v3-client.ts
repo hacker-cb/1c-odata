@@ -306,11 +306,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /**
    * Raw GET via transport. Used by V3QueryBuilder/V3EntityHandle.
    *
-   * `extraHeaders` (a handle's `.withHeader(...)`, carried by the read an
-   * `expectVersion` write makes first — #331) merge as on a write: case-
-   * insensitively over `baseHeaders`, and under the `Accept` `readFormat` asked
-   * for where it is not the default. Without them the GET sends
-   * {@link readHeaders} exactly as before.
+   * `extraHeaders` are a handle's `.withHeader(...)`, carried by the read an
+   * `expectVersion` write makes first (#331) — see {@link readHeaders}.
    *
    * @internal
    */
@@ -320,19 +317,11 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     accept = NOMETADATA_JSON,
     extraHeaders: Record<string, string> = {},
   ) {
-    const headers =
-      Object.keys(extraHeaders).length === 0
-        ? this.readHeaders(accept)
-        : mergeHeadersCaseInsensitive(
-            this.baseHeaders(),
-            extraHeaders,
-            accept !== NOMETADATA_JSON ? { Accept: accept } : {},
-          )
     return requestWithRetry(
       {
         method: 'GET',
         url,
-        headers,
+        headers: this.readHeaders(accept, extraHeaders),
         ...(callOpts.signal !== undefined ? { signal: callOpts.signal } : {}),
       },
       this.callTransportOpts(callOpts),
@@ -505,11 +494,22 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * The headers of a GET: {@link baseHeaders}, its `Accept` replaced —
    * case-insensitively — only where `readFormat` asked for another format than
    * the default; a default read sends `baseHeaders()` exactly as it did.
+   * `extraHeaders` (a handle's `withHeader()` ones) merge case-insensitively
+   * over them, as on a write, but under what the library manages on a read:
+   * the `Accept` of the format the reply is parsed in, and no `Content-Length`
+   * on a request without a body (one undici may refuse).
    */
-  private readHeaders(accept: string): Record<string, string> {
-    return accept === NOMETADATA_JSON
-      ? this.baseHeaders()
-      : mergeHeadersCaseInsensitive(this.baseHeaders(), { Accept: accept })
+  private readHeaders(accept: string, extraHeaders: Record<string, string> = {}): Record<string, string> {
+    if (Object.keys(extraHeaders).length === 0) {
+      return accept === NOMETADATA_JSON
+        ? this.baseHeaders()
+        : mergeHeadersCaseInsensitive(this.baseHeaders(), { Accept: accept })
+    }
+    const headers = mergeHeadersCaseInsensitive(this.baseHeaders(), extraHeaders, { Accept: accept })
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'content-length') delete headers[key]
+    }
+    return headers
   }
 
   protected baseHeaders(): Record<string, string> {

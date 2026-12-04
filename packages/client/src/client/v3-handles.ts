@@ -177,12 +177,14 @@ export class V3EntityHandle<T> {
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     const key = this.keyNow()
+    // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
+    const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
-    return writeStream(this.client, this.entitySet, key, prop, input, writeOpts, headers)
+    return writeStream(this.client, this.entitySet, key, prop, content, writeOpts, headers)
   }
 }
 
