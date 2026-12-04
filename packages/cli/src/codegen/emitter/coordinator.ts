@@ -9,9 +9,11 @@ import {
   KIND_TO_FOLDER,
   type Kind,
   linkTabularParts,
+  MetadataError,
   parseEdmx,
   tailName,
 } from '@1c-odata/metadata'
+import { assertIdentifierNames } from '../name-check.js'
 import { buildNameFilter } from '../name-filter.js'
 import { normalizeModel } from '../normalize.js'
 import { emitComplexTypesFile, type RowNavigationField } from './complex.js'
@@ -72,6 +74,8 @@ export function generate(input: GenerateInput): GenerateResult {
   if (typeof input.metadata !== 'string') throw new TypeError('metadata must be a string')
 
   const model = parseEdmx(input.metadata)
+  // Names go into file paths and TS source as they are: refuse any that is not a 1С identifier (#338).
+  assertIdentifierNames(model)
   const filter = buildNameFilter({
     ...(input.include !== undefined ? { include: input.include } : {}),
   })
@@ -123,6 +127,13 @@ export function generate(input: GenerateInput): GenerateResult {
     if (input.metadataOnly === true) continue
     const folder = KIND_TO_FOLDER[kind]
     const fileName = tailName(e.name)
+    // `<kind>/index.ts` is the folder's re-export file: an entity of that name (in any case — one file on macOS and
+    // Windows) would be overwritten by it, silently. 1С names none so; refuse rather than lose it.
+    if (fileName.toLowerCase() === 'index') {
+      throw new MetadataError(
+        `${e.name}: its file would be ${folder}/${fileName}.ts, the folder's index — refusing to generate`,
+      )
+    }
     let body: string
     if (kind === 'constant') {
       body = emitConstantFile({
@@ -144,11 +155,8 @@ export function generate(input: GenerateInput): GenerateResult {
     }
     files.set(`${folder}/${fileName}.ts`, body)
     populatedKinds.add(kind)
-    // A header named `index` shares its path with the folder's re-export file, which overwrites it.
-    if (fileName !== 'index') {
-      emittedEntities.add(e.name)
-      for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
-    }
+    emittedEntities.add(e.name)
+    for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
   }
 
   // Steps 4–7 are TypeScript emission — skipped entirely in metadata-only mode.

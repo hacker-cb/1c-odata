@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -44,5 +44,60 @@ describe('writeFiles (Map -> dir)', () => {
     expect(readFileSync(join(tmp, 'documents/РТУ.ts'), 'utf8')).toBe('b')
     expect(readFileSync(join(tmp, 'index.ts'), 'utf8')).toBe('c')
     expect(readFileSync(join(tmp, '__metadata.json'), 'utf8')).toBe('{}')
+  })
+})
+
+// #338: a path that resolves outside the root refuses the whole map before anything is written.
+describe('writeFiles — every path stays under the root', () => {
+  it.each([['../escape.ts'], ['catalogs/../../escape.ts'], ['/tmp/abs.ts'], ['.'], ['']])(
+    'refuses %j and writes nothing',
+    async (bad) => {
+      const root = join(tmp, 'out')
+      const files = new Map<string, string>([
+        ['catalogs/Валюты.ts', 'a'],
+        [bad, 'x'],
+      ])
+      await expect(writeFiles(root, files)).rejects.toThrow(/outside .* nothing written/)
+      expect(existsSync(root)).toBe(false)
+      expect(existsSync(join(tmp, 'escape.ts'))).toBe(false)
+    },
+  )
+
+  it('refuses a path with a NUL byte, and two paths that differ by case alone — nothing written', async () => {
+    const root = join(tmp, 'out')
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['a.ts', 'a'],
+          ['b\u0000.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/a NUL byte in the path — nothing written/)
+    // `Й` and `И` + U+0306: one name to a normalization-insensitive file system.
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['catalogs/Й.ts', 'a'],
+          ['catalogs/И\u0306.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/case-insensitive file system — nothing written/)
+    await expect(
+      writeFiles(
+        root,
+        new Map([
+          ['catalogs/Index.ts', 'a'],
+          ['catalogs/index.ts', 'b'],
+        ]),
+      ),
+    ).rejects.toThrow(/case-insensitive file system — nothing written/)
+    expect(existsSync(root)).toBe(false)
+  })
+
+  it('keeps a name that only starts with two dots', async () => {
+    await writeFiles(tmp, new Map([['..x.ts', 'a']]))
+    expect(readFileSync(join(tmp, '..x.ts'), 'utf8')).toBe('a')
   })
 })
