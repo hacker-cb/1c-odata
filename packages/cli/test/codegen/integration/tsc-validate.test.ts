@@ -68,6 +68,7 @@ describe('integration: tsc --noEmit on emitted output', () => {
     '06-value-storage.xml',
     '07-composite-ref.xml',
     '08-constant.xml',
+    '10-register-row-navigation.xml',
   ]
   for (const fixture of syntheticFixtures) {
     it(`emitted output compiles — synthetic/${fixture}`, () => {
@@ -76,6 +77,28 @@ describe('integration: tsc --noEmit on emitted output', () => {
       tscValidateGenerated(join(tmpRoot, fixture.replace(/\.xml$/, '')), result.files)
     }, 60_000)
   }
+
+  // #332: a typed `expand()` of a virtual table row's dimension compiles, and the expanded entity is typed.
+  it('a typed expand() of a register row dimension compiles — synthetic/10-register-row-navigation.xml', () => {
+    const xml = readFileSync(join(fixturesDir, '10-register-row-navigation.xml'), 'utf8')
+    const files = new Map(generate({ metadata: xml }).files)
+    files.set(
+      'usage.ts',
+      [
+        "import type { ODataV3Client } from '@1c-odata/client'",
+        "import type { AccumulationRegister_Товары_Balance } from './index.js'",
+        'export async function codes(client: ODataV3Client): Promise<(string | null | undefined)[]> {',
+        '  const { value } = await client',
+        "    .query<AccumulationRegister_Товары_Balance>('AccumulationRegister_Товары/Balance()')",
+        "    .expand('Номенклатура', 'Склад')",
+        '    .get()',
+        '  return value.map((row) => row.Номенклатура?.Code)',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    tscValidateGenerated(join(tmpRoot, '10-register-row-navigation-usage'), files)
+  }, 60_000)
 
   /**
    * Real-world EDMX from УТ 11.5 (Trade Management representative).

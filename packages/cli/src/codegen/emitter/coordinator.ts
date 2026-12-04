@@ -1,5 +1,6 @@
-import { type DataShape, DEFAULT_SHAPE } from '@1c-odata/client'
+import { type DataShape, DEFAULT_SHAPE, type MetadataIndex } from '@1c-odata/client'
 import {
+  buildMetadataIndex,
   classifyEntity,
   computeClosure,
   type EdmxComplexType,
@@ -90,10 +91,26 @@ export function generate(input: GenerateInput): GenerateResult {
   const { headerToTabulars, tabularToHeader } = linkTabularParts(kept)
   const keptByName = new Map(kept.map((e) => [e.name, e]))
 
+  // The runtime index — built once, for `__metadata.json` and for the navigation fields of the virtual table row
+  // types in `complex-types.ts` (#332), so the two say the same. Shape: the resolved values, never a conditional
+  // spread — without them a user with no explicit shape gets an index lacking the field, the runtime parser sees
+  // undefined and converts nothing, while the generated TS says 'number' (default applied here): the type contract
+  // broken. Narrowed to the SAME closure as the emitted `.ts` ONLY for an `include` run: with no include the filter
+  // matches everything, so the narrowed index is byte-identical to the unfiltered build — skip the filter to avoid a
+  // redundant full-model closure walk on the common path.
+  const shape: DataShape = {
+    int64Mode: opts.int64Mode,
+    dateMode: opts.dateMode,
+  }
+  const indexFilter = input.include !== undefined && input.include.length > 0 ? filter : undefined
+  const index = buildMetadataIndex(model, { shape, ...(indexFilter !== undefined ? { filter: indexFilter } : {}) })
+
   // 3. Emit each header entity (or constant) → one file.
   // In metadata-only mode the loop still runs for headerCountsByKind (the
   // counts feed __metadata.json's debug section), but emits nothing.
   const populatedKinds = new Set<Kind>()
+  // Every interface an entity file declares — its header and tabular parts — that a row's navigation may point at.
+  const emittedEntities = new Set<string>()
   const headerCountsByKind: Record<Kind, number> = Object.fromEntries(KIND_ORDER.map((k) => [k, 0])) as Record<
     Kind,
     number
@@ -127,6 +144,8 @@ export function generate(input: GenerateInput): GenerateResult {
     }
     files.set(`${folder}/${fileName}.ts`, body)
     populatedKinds.add(kind)
+    emittedEntities.add(e.name)
+    for (const t of headerToTabulars.get(e.name) ?? []) if (keptByName.has(t)) emittedEntities.add(t)
   }
 
   // Steps 4–7 are TypeScript emission — skipped entirely in metadata-only mode.
@@ -155,6 +174,7 @@ export function generate(input: GenerateInput): GenerateResult {
         'complex-types.ts',
         emitComplexTypesFile({
           types: standaloneComplex,
+          navigation: rowNavigationFields(standaloneComplex, index, emittedEntities),
           schemaNamespace: model.schemaNamespace,
           int64Mode: opts.int64Mode,
           dateMode: opts.dateMode,
@@ -202,22 +222,31 @@ export function generate(input: GenerateInput): GenerateResult {
   }
 
   // 8. __metadata.json — emitted in BOTH modes.
-  // __metadata.json shape — ALWAYS persist resolved values, not conditional spread.
-  // Without this: user without explicit shape → metadataIndex.shape lacks the field →
-  // runtime parser sees undefined → no conversion → wire string returned, while
-  // generated TS says 'number' (default applied at codegen). Type contract broken.
-  const shape: DataShape = {
-    int64Mode: opts.int64Mode,
-    dateMode: opts.dateMode,
-  }
-  // Narrow the runtime index to the SAME closure as the emitted `.ts` ONLY for
-  // an `include` run. With no include the filter matches everything, so the
-  // narrowed index is byte-identical to the unfiltered build — skip the filter
-  // to avoid a redundant full-model closure walk on the common path.
-  const indexFilter = input.include !== undefined && input.include.length > 0 ? filter : undefined
-  files.set('__metadata.json', normalizeModel(model, headerCountsByKind, closure, indexFilter, shape, input.inputs))
+  files.set('__metadata.json', normalizeModel(model, index, headerCountsByKind, closure, input.inputs))
 
   return { files }
+}
+
+/**
+ * The navigation fields of each row type among `types` — a register's virtual table row (`<Reg>_Balance`, …): 1С
+ * declares a ComplexType without navigation properties, and the index gives the row the navigations an `$expand`
+ * of it follows (`EntitySchema.navigation`, #318 / #330), the source the runtime parses the expanded entity by
+ * (#332). Only those whose target is an interface an entity file declares; none for a type the index gives none.
+ */
+function rowNavigationFields(
+  types: readonly EdmxComplexType[],
+  index: MetadataIndex,
+  emitted: ReadonlySet<string>,
+): Map<string, { name: string; target: string }[]> {
+  const fields = new Map<string, { name: string; target: string }[]>()
+  for (const ct of types) {
+    const navigation = Object.hasOwn(index.schemas, ct.name) ? index.schemas[ct.name]?.navigation : undefined
+    const own = Object.entries(navigation ?? {})
+      .filter(([, nav]) => emitted.has(nav.type))
+      .map(([name, nav]) => ({ name, target: nav.type }))
+    if (own.length > 0) fields.set(ct.name, own)
+  }
+  return fields
 }
 
 /**

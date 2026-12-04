@@ -81,4 +81,25 @@ describe('integration: synthetic XML fixtures', () => {
     // EnumType is NOT emitted (unbound enum emission deferred to Phase 7 — see spec §5.3)
     expect(ct).not.toContain('ВидНоменклатуры')
   })
+
+  // #332: a register's virtual table row declares the navigations the index gives it (#318) — what an `$expand` of
+  // the row brings — as an EntityType declares its navigation properties; with or without `include`.
+  it.each([[undefined], [['AccumulationRegister_Товары']]])(
+    '10-register-row-navigation — the row type declares its navigations (include %j)',
+    (include) => {
+      const xml = readFileSync(join(fixturesDir, '10-register-row-navigation.xml'), 'utf8')
+      const result = generate({ metadata: xml, ...(include !== undefined ? { include } : {}) })
+      const ct = result.files.get('complex-types.ts')!
+      expect(ct).toContain("import type { Catalog_Номенклатура, Catalog_Склады } from './index.js'")
+      expect(ct).toContain('  Номенклатура?: Catalog_Номенклатура | null\n  Склад?: Catalog_Склады | null\n}')
+      // `Партия_Key`: the record type declares no `Партия` — no field.
+      expect(ct).not.toContain('Партия?:')
+      // The same navigations as `__metadata.json` records for the row.
+      const index = JSON.parse(result.files.get('__metadata.json')!)
+      expect(Object.keys(index.schemas.AccumulationRegister_Товары_Balance.navigation)).toEqual([
+        'Номенклатура',
+        'Склад',
+      ])
+    },
+  )
 })

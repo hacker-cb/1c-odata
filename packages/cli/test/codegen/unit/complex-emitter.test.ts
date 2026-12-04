@@ -63,6 +63,47 @@ describe('emitComplexTypesFile', () => {
     expect(out).toContain('WrapperList: XGuid[]')
   })
 
+  it('declares a row type its navigation fields after the properties, targets imported from the index (#332)', () => {
+    const out = emitComplexTypesFile({
+      types: [
+        {
+          name: 'AccumulationRegister_X_Balance',
+          properties: [{ name: 'Склад_Key', type: 'Edm.Guid', nullable: true }],
+        },
+        types[0] as EdmxComplexType,
+      ],
+      navigation: new Map([
+        [
+          'AccumulationRegister_X_Balance',
+          [
+            { name: 'Склад', target: 'Catalog_Склады' },
+            { name: 'Номенклатура', target: 'Catalog_Номенклатура' },
+          ],
+        ],
+      ]),
+      schemaNamespace: 'StandardODATA',
+      int64Mode: 'string',
+      dateMode: 'date',
+    })
+    expect(out).toBe(
+      [
+        "import type { Guid } from '@1c-odata/client'",
+        "import type { Catalog_Номенклатура, Catalog_Склады } from './index.js'",
+        '',
+        'export interface AccumulationRegister_X_Balance {',
+        '  Склад_Key?: Guid | null',
+        '  Склад?: Catalog_Склады | null',
+        '  Номенклатура?: Catalog_Номенклатура | null',
+        '}',
+        '',
+        'export interface TypeDescription {',
+        '  Types: string[]',
+        '}',
+        '',
+      ].join('\n'),
+    )
+  })
+
   it('emits nullable ComplexType property as `name?: T | null` (C7 fix — consistency with entity emitter)', () => {
     const out = emitComplexTypesFile({
       types: [
