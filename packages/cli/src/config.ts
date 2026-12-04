@@ -3,6 +3,7 @@ import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { type Connection, InvalidArgumentError, type RetryPolicy, validateConnection } from '@1c-odata/client'
 import { assertRetryPolicy } from '@1c-odata/client/internal'
 import { loadConfig as c12Load, loadDotenv, SUPPORTED_EXTENSIONS } from 'c12'
+import { normalizeInclude } from './codegen/name-filter.js'
 
 /**
  * A single codegen target — a {@link Connection} plus build-only options. The
@@ -56,7 +57,14 @@ export interface CodegenConfig {
    * times it; `false` makes a single attempt. Checked by `loadConfig`.
    */
   fetchRetry?: RetryPolicy | false
-  /** Map of target name → codegen target. */
+  /**
+   * Map of target name → codegen target — a plain object, not an array. A
+   * name is a file name: `metadata/<name>.xml`, `generated/<name>/`. So it is
+   * letters, digits, `_`, `.` and `-` only, neither beginning nor ending with
+   * a `.` nor holding `..`, and not a name Windows reserves (`con`, `nul`,
+   * `com1`, …); two names may not differ only in case or Unicode form.
+   * Checked by `loadConfig`, `runFetch` and `runGenerate`.
+   */
   targets: Record<string, CodegenTarget>
 }
 
@@ -107,10 +115,22 @@ function validateTarget(name: string, target: CodegenTarget): void {
   if (!target || typeof target !== 'object' || target.connection === undefined) {
     throw new InvalidArgumentError(`Target "${name}" must declare a "connection"`, { argument: 'connection' })
   }
-  try {
+  withTargetName(name, () => {
     validateConnection(target.connection)
-    checkInclude(target)
+    // A single glob as a bare string is handed on as a list of one (#334).
+    const include = normalizeInclude(target.include)
+    if (include !== undefined) target.include = include
     assertRetryPolicy(target.fetchRetry, 'fetchRetry')
+  })
+}
+
+/**
+ * Run `check`, re-throwing its `InvalidArgumentError` prefixed with the
+ * target's name — `argument` and `received` kept, the original as `cause`.
+ */
+function withTargetName<T>(name: string, check: () => T): T {
+  try {
+    return check()
   } catch (e) {
     if (e instanceof InvalidArgumentError) {
       const opts: ConstructorParameters<typeof InvalidArgumentError>[1] = { cause: e }
@@ -123,38 +143,65 @@ function validateTarget(name: string, target: CodegenTarget): void {
 }
 
 /**
- * `include` is absent or a list of entity-type names or globs — `[]`
- * included: no whitelist, the whole base. Anything else from an rc file or
- * untyped JS would reach the name filter: `include: true` has no `.length`,
- * so the filter took it for no whitelist and generated the whole base (#334).
- * A single glob as a bare string — what `targets.<name>.include=Catalog_*`
- * in an rc file gives — the filter always took as that glob, so it is kept,
- * as a list of one. A name with whitespace at an end matches no entity
- * type, so it is refused.
+ * A target's `include` checked and normalized by the rule `loadConfig`
+ * applies, the error naming the target — for `runGenerate`, whose config may
+ * come from code rather than `loadConfig` (#346). The target is not changed.
  */
-function checkInclude(target: CodegenTarget): void {
-  const include: unknown = target.include
-  if (include === undefined) return
-  if (typeof include === 'string') {
-    assertIncludeName(include, 'include')
-    target.include = [include]
-    return
-  }
-  if (!Array.isArray(include)) {
-    throw new InvalidArgumentError(
-      'include must be a list of entity-type names or globs (e.g. ["Catalog_*"]; in .1c-odatarc: targets.<name>.include[]=Catalog_*)',
-      { argument: 'include', received: include },
-    )
-  }
-  for (let i = 0; i < include.length; i++) assertIncludeName(include[i], `include[${i}]`)
+export function targetInclude(name: string, target: CodegenTarget): string[] | undefined {
+  return withTargetName(name, () => normalizeInclude(target.include))
 }
 
-function assertIncludeName(name: unknown, label: string): void {
-  if (typeof name !== 'string' || name === '' || name.trim() !== name) {
+/** Names Windows reserves for devices, whatever the extension: `con.xml` is the console. */
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i
+
+/**
+ * Refuse a `targets` that is not a map of usable names (#346). Each name
+ * becomes a file and a directory — `<metadataDir>/<name>.xml`,
+ * `<generatedDir>/<name>/` — so:
+ * - `targets` is a plain object: an array (a JSON config's `[{ connection }]`)
+ *   made targets `0`, `1`;
+ * - a name is letters, digits, `_`, `.` and `-` — no path separator, so
+ *   `archive/../trade` cannot write `metadata/trade.xml` over the target
+ *   `trade`; not `.`-led or `.`-ended (`.` is the directory itself, and
+ *   Windows drops a final dot) and no `..`; not a device name Windows
+ *   reserves;
+ * - no two names are one file on a case-insensitive file system (macOS,
+ *   Windows) — compared in Unicode NFC, lower-cased.
+ *
+ * Throws an `InvalidArgumentError` (`argument: 'targets'`) naming the target.
+ */
+export function assertTargetNames(targets: unknown): asserts targets is Record<string, CodegenTarget> {
+  if (!isPlainObject(targets)) {
     throw new InvalidArgumentError(
-      `${label} must be a non-empty string with no whitespace at its ends — an entity-type name or a glob`,
-      { argument: 'include', received: name },
+      Array.isArray(targets)
+        ? 'targets must be an object mapping a target name to its target ({ trade: { connection } }), not an array'
+        : 'targets must be an object mapping a target name to its target ({ trade: { connection } })',
+      { argument: 'targets' },
     )
+  }
+  const seen = new Map<string, string>()
+  for (const name of Object.keys(targets)) {
+    if (
+      !/^[\p{L}\p{N}_.-]+$/u.test(name) ||
+      name.startsWith('.') ||
+      name.endsWith('.') ||
+      name.includes('..') ||
+      WINDOWS_RESERVED.test(name)
+    ) {
+      throw new InvalidArgumentError(
+        `Target name ${JSON.stringify(name)} is not a file name — it names metadata/<name>.xml and generated/<name>/: letters, digits, _ . - only, no . at either end, no .., not a Windows device name (con, nul, com1, …)`,
+        { argument: 'targets', received: name },
+      )
+    }
+    const key = name.normalize('NFC').toLowerCase()
+    const other = seen.get(key)
+    if (other !== undefined) {
+      throw new InvalidArgumentError(
+        `Target names ${JSON.stringify(other)} and ${JSON.stringify(name)} differ only in case or Unicode form — on macOS and Windows they are one file`,
+        { argument: 'targets', received: name },
+      )
+    }
+    seen.set(key, name)
   }
 }
 
@@ -226,7 +273,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *   - an explicit `configFile` exists — as written, or with an extension c12
  *     loads appended; without one, a config file or a `.1c-odatarc` supplies
  *     the targets
- *   - `targets` is a non-empty object
+ *   - `targets` is a non-empty object — not an array — and each target name
+ *     is a file name (see `CodegenConfig.targets`)
  *   - each `target.connection` passes `validateConnection` (baseUrl without
  *     userinfo, non-empty auth, valid IANA serverTimezone)
  *   - each `target.include` is a list of non-empty strings with no
@@ -287,6 +335,7 @@ async function load(opts: { cwd: string; configFile?: string }): Promise<LoadRes
         : `No 1c-odata.config.{ts,js,mjs} found in ${cwd}`,
     )
   }
+  assertTargetNames(config.targets)
   assertRetryPolicy(config.fetchRetry, 'fetchRetry')
   // Validate each target's connection — per-target so CLI output names the
   // bad record (see validateTarget).

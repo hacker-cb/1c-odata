@@ -1,0 +1,155 @@
+// #346: what a codegen run takes as input is checked on every path — loadConfig, runFetch / runGenerate
+// from code, generate() from @1c-odata/cli/codegen.
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { InvalidArgumentError } from '@1c-odata/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { generate } from '../../src/codegen/index.js'
+import { buildNameFilter } from '../../src/codegen/name-filter.js'
+import { runFetch } from '../../src/commands/fetch.js'
+import { runGenerate } from '../../src/commands/generate.js'
+import { assertTargetNames, type CodegenTarget } from '../../src/config.js'
+import { writeOneFile } from '../../src/writer.js'
+
+const connection = {
+  baseUrl: 'http://example.test/odata',
+  auth: { username: 'u', password: 'p' },
+  serverTimezone: 'Europe/Moscow',
+}
+
+const MIN_EDMX = `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema Namespace="StandardODATA" xmlns="http://schemas.microsoft.com/ado/2009/11/edm">
+      <EntityType Name="Catalog_Валюты">
+        <Key><PropertyRef Name="Ref_Key"/></Key>
+        <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
+      </EntityType>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+
+function caught(fn: () => unknown): InvalidArgumentError {
+  try {
+    fn()
+  } catch (e) {
+    if (e instanceof InvalidArgumentError) return e
+    throw e
+  }
+  throw new Error('expected an InvalidArgumentError')
+}
+
+describe('assertTargetNames', () => {
+  it.each([
+    'archive/../trade',
+    'a/b',
+    'a\\b',
+    '..',
+    '.',
+    '.hidden',
+    'trade.',
+    'a..b',
+    'tr ade',
+    '',
+    'con',
+    'NUL',
+    'Com1',
+    'lpt9',
+  ])('refuses the name %j', (name) => {
+    const e = caught(() => assertTargetNames({ [name]: { connection } }))
+    expect(e.argument).toBe('targets')
+    expect(e.received).toBe(name)
+  })
+
+  it.each(['trade', 'trade_v11.5', 'bp_v3.0', 'Торговля', 'бух-3', 'default', 'console', 'com10', 'v1.2.3'])(
+    'takes the name %j',
+    (name) => {
+      expect(() => assertTargetNames({ [name]: { connection } })).not.toThrow()
+    },
+  )
+
+  it('refuses two names one file on a case-insensitive file system — case, or NFC vs NFD', () => {
+    expect(caught(() => assertTargetNames({ Trade: { connection }, trade: { connection } })).received).toBe('trade')
+    const nfc = 'й'
+    const nfd = 'й'.normalize('NFD')
+    expect(nfd).not.toBe(nfc)
+    expect(caught(() => assertTargetNames({ [nfc]: { connection }, [nfd]: { connection } })).received).toBe(nfd)
+  })
+
+  it.each([[[{ connection }]], [null], ['trade'], [new Map()]])(
+    'refuses targets that are no plain object — %j',
+    (t) => {
+      expect(caught(() => assertTargetNames(t)).argument).toBe('targets')
+    },
+  )
+})
+
+describe('runFetch / runGenerate with a config from code', () => {
+  let tmp: string
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), '1c-odata-targets-'))
+  })
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true })
+  })
+
+  it('runFetch refuses a path-like target name before any download', async () => {
+    const targets = { 'x/../y': { connection } } as Record<string, CodegenTarget>
+    await expect(runFetch({ cwd: tmp, config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'targets',
+    })
+  })
+
+  it('runGenerate refuses an array of targets', async () => {
+    const targets = [{ connection }] as unknown as Record<string, CodegenTarget>
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'targets',
+    })
+  })
+
+  it('runGenerate refuses include: true, naming the target, and writes nothing', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    const targets = { x: { connection, include: true } } as unknown as Record<string, CodegenTarget>
+    const err = await runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } }).catch((e) => e)
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect(err.argument).toBe('include')
+    expect(err.message).toMatch(/^Target "x": include must be a list/)
+    expect(existsSync(join(tmp, 'generated'))).toBe(false)
+  })
+
+  it('runGenerate refuses a bad include even where a fresh cache would skip the target', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    await runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets: { x: { connection } } } })
+    const targets = { x: { connection, include: [''] } } as unknown as Record<string, CodegenTarget>
+    await expect(runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets } })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'include',
+    })
+  })
+
+  it('runGenerate takes a bare glob as a list of one, without changing the config', async () => {
+    await writeOneFile(join(tmp, 'metadata/x.xml'), MIN_EDMX)
+    const target = { connection, include: 'Catalog_*' } as unknown as CodegenTarget
+    await runGenerate({ cwd: tmp, cliVersion: '0.0.0-test', config: { targets: { x: target } } })
+    expect(existsSync(join(tmp, 'generated/x/catalogs/Валюты.ts'))).toBe(true)
+    expect(target.include).toBe('Catalog_*')
+  })
+})
+
+describe('generate() / buildNameFilter — include from code', () => {
+  it.each([[true], [{}], [[1]], [['Catalog_*', ' Document_*']], [['']]])('refuses include %j', (include) => {
+    expect(caught(() => generate({ metadata: MIN_EDMX, include: include as unknown as string[] })).argument).toBe(
+      'include',
+    )
+    expect(caught(() => buildNameFilter({ include: include as unknown as string[] })).argument).toBe('include')
+  })
+
+  it('takes a bare glob as that glob', () => {
+    const f = buildNameFilter({ include: 'Catalog_*' as unknown as string[] })
+    expect(f('Catalog_Валюты')).toBe(true)
+    expect(f('Document_X')).toBe(false)
+  })
+})
