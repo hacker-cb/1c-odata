@@ -3,6 +3,7 @@
 import {
   BasicAuth,
   clientOptionsFromConnection,
+  connectionAuth,
   InvalidArgumentError,
   ODataV3Client,
   parseConnectionUrl,
@@ -126,5 +127,73 @@ describe('parseConnectionUrl — a ":" in the user name', () => {
 
   it('takes %3A in the password', () => {
     expect(parseConnectionUrl('http://u:a%3Ab@example.test/odata').auth).toEqual({ username: 'u', password: 'a:b' })
+  })
+})
+
+describe('ODataV3Client constructor — what it keeps is what it checked', () => {
+  it('refuses an auth that is no built header — a bare { username, password }', () => {
+    const e = caught(
+      () =>
+        new ODataV3Client({
+          baseUrl,
+          auth: { username: 'u', password: 'p' } as never,
+          serverTimezone: 'Europe/Moscow',
+        }),
+    )
+    expect(e.argument).toBe('opts.auth')
+    expect(e.message).toMatch(/BasicAuth\(\{ username, password \}\)/)
+  })
+
+  it('reads serverTimezone and shape once', () => {
+    let tzReads = 0
+    let shapeReads = 0
+    const opts = {
+      baseUrl,
+      auth,
+      get serverTimezone() {
+        return tzReads++ === 0 ? 'Europe/Moscow' : 'Mars/Phobos'
+      },
+      get shape() {
+        return shapeReads++ === 0 ? { int64Mode: 'bigint' as const } : { int64Mode: 'BigInt' as never }
+      },
+    }
+    const client = new ODataV3Client(opts)
+    expect(client.serverTimezone).toBe('Europe/Moscow')
+    expect(client.shape).toEqual({ int64Mode: 'bigint' })
+  })
+
+  it('takes a null shape as none', () => {
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', shape: null as never })
+    expect(client.shape).toBeUndefined()
+  })
+})
+
+describe('BasicAuth / connectionAuth — the argument named', () => {
+  it.each([
+    [{ password: 'p' }, 'username'],
+    [{ username: 'u' }, 'password'],
+  ])('BasicAuth refuses %j — a value that is no string would be encoded as "undefined"', (creds, argument) => {
+    expect(caught(() => BasicAuth(creds as never)).argument).toBe(argument)
+  })
+
+  it('connectionAuth names the Connection field, auth.username', () => {
+    expect(caught(() => connectionAuth({ auth: { username: 'a:b', password: 'p' } })).argument).toBe('auth.username')
+  })
+
+  it('BasicAuth encodes the user name it checked', () => {
+    let reads = 0
+    const creds = {
+      get username() {
+        return reads++ === 0 ? 'u' : 'a:b'
+      },
+      password: 'p',
+    }
+    expect(BasicAuth(creds).header).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
+  })
+
+  it('parseConnectionUrl names the URL user name', () => {
+    expect(caught(() => parseConnectionUrl('http://a%3Ab:p@example.test/odata')).message).toMatch(
+      /^URL user name must not contain ":"/,
+    )
   })
 })

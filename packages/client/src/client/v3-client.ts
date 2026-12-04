@@ -1,12 +1,6 @@
 // packages/client/src/client/v3-client.ts
 
-import {
-  assertNoCredentials,
-  assertServerTimezone,
-  assertServiceRoot,
-  assertShape,
-  type DataShape,
-} from '../connection.js'
+import { assertServerTimezone, assertServiceRoot, assertShape, type DataShape } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import { requestWithRetry } from '../http/retry.js'
@@ -128,20 +122,24 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
 
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
-    const baseUrl = opts.baseUrl
+    const { baseUrl, auth, serverTimezone, shape } = opts
     // The rules `validateConnection` applies to a Connection, from the same
     // helpers, so a client built directly passes no less: a non-empty http(s)
-    // URL with no whitespace at its ends, query or fragment — each would send
-    // every request elsewhere (#309, #320) —, no credentials in it (#345),
-    // an IANA zone and not a fixed offset (#345), a valid `shape` (#345).
-    // `auth` arrives as a built header: `BasicAuth` refuses a `:` in the name.
+    // URL with no whitespace at its ends, query, fragment — each would send
+    // every request elsewhere (#309, #320) — or credentials (#345), an IANA
+    // zone and not a fixed offset (#345), a valid `shape` (#345).
     assertServiceRoot(baseUrl, 'opts.baseUrl')
-    assertNoCredentials(baseUrl, 'opts.baseUrl', 'ClientOptions.baseUrl')
-    if (!opts.auth) {
-      throw new InvalidArgumentError('ClientOptions.auth is required', { argument: 'opts.auth' })
+    // `auth` arrives as a built header — `BasicAuth` refuses a `:` in the name.
+    // A bare `{ username, password }` (a `parseConnectionUrl` result) would send
+    // `Authorization: undefined`.
+    if (!auth || typeof auth.header !== 'string') {
+      throw new InvalidArgumentError(
+        'ClientOptions.auth is required — a built header: BasicAuth({ username, password }), or clientOptionsFromConnection(conn)',
+        { argument: 'opts.auth' },
+      )
     }
-    assertServerTimezone(opts.serverTimezone, 'opts.serverTimezone', 'ClientOptions.serverTimezone')
-    assertShape(opts.shape, 'opts.shape', 'ODataV3ClientOptions.shape')
+    assertServerTimezone(serverTimezone, 'opts.serverTimezone', 'ClientOptions.serverTimezone')
+    assertShape(shape, 'opts.shape', 'ODataV3ClientOptions.shape')
     // Checked here as well as at each request (`requestWithRetry`), so a bad
     // policy fails at construction: a `maxRetries: NaN` would retry a
     // persistent 503 forever, `retry: true` fail with a TypeError (#308).
@@ -154,8 +152,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         },
       )
     }
-    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl) }
-    this.v3Opts = opts
+    this.opts = { ...opts, baseUrl: normalizeBaseUrl(baseUrl), auth, serverTimezone }
+    // `null` is no shape, as `assertShape` takes it.
+    const { shape: _given, ...rest } = opts
+    this.v3Opts = shape != null ? { ...rest, shape } : rest
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }
 

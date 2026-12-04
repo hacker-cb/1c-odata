@@ -7,7 +7,7 @@ import {
   type NavigationSchema,
   type PropertySchema,
 } from '@1c-odata/client'
-import { setOwn } from '@1c-odata/client/internal'
+import { assertShape, setOwn } from '@1c-odata/client/internal'
 import { computeClosure } from './analysis/closure.js'
 import { detectValueStorage } from './analysis/value-storage.js'
 import type { EdmxModel } from './parser/ast.js'
@@ -298,7 +298,10 @@ export interface BuildMetadataIndexOptions {
    * 'date' }` defaults and ALWAYS persisted in the returned index — the
    * runtime parser reads `metadataIndex.shape` to decide conversions, so an
    * absent field would silently mean "no conversion" instead of "documented
-   * default".
+   * default". Checked as `validateConnection` checks a connection's `shape`:
+   * a value off its list (`int64Mode: 'BigInt'`) throws an
+   * `InvalidArgumentError` (`argument: 'shape.int64Mode'`) rather than being
+   * baked into an index `parseMetadataIndex` refuses (#345).
    */
   shape?: DataShape
   /**
@@ -329,9 +332,12 @@ export interface BuildMetadataIndexOptions {
  * @public
  */
 export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
+  // Read once: the shape checked is the shape persisted.
+  const given = opts.shape
+  assertShape(given, 'shape', 'BuildMetadataIndexOptions.shape')
   const shape: DataShape = {
-    int64Mode: opts.shape?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
-    dateMode: opts.shape?.dateMode ?? DEFAULT_SHAPE.dateMode,
+    int64Mode: given?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
+    dateMode: given?.dateMode ?? DEFAULT_SHAPE.dateMode,
   }
   let keep: ((typeName: string) => boolean) | undefined
   if (opts.filter !== undefined) {

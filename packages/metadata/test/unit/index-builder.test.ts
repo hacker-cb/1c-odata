@@ -1,4 +1,4 @@
-import { BasicAuth, ODataV3Client, parseMetadataIndex } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError, ODataV3Client, parseMetadataIndex } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -617,6 +617,35 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
       const item = value[0]?.Номенклатура as Record<string, unknown>
       expect(item.Код).toBe(5) // Edm.Int64 per `int64Mode: 'number'` — schema-less it stayed the string "5"
       expect(item.Создан).toBeInstanceOf(Date)
+    })
+  })
+})
+
+// #345: a shape off its list was baked into an index parseMetadataIndex then refused.
+describe('buildMetadataIndex — shape', () => {
+  it.each([
+    [{ int64Mode: 'BigInt' }, 'shape.int64Mode'],
+    [{ dateMode: 'Date' }, 'shape.dateMode'],
+    ['bigint', 'shape'],
+  ])('refuses %j', (shape, argument) => {
+    let err: unknown
+    try {
+      buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: shape as never })
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe(argument)
+  })
+
+  it('takes a valid shape, and null as none', () => {
+    expect(buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: { int64Mode: 'bigint' } }).shape).toEqual({
+      int64Mode: 'bigint',
+      dateMode: 'date',
+    })
+    expect(buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: null as never }).shape).toEqual({
+      int64Mode: 'number',
+      dateMode: 'date',
     })
   })
 })

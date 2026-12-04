@@ -164,7 +164,10 @@ export function defineConnection<const C extends Connection>(c: C): C {
  *   and the request goes elsewhere. Checked on the raw string — an empty `?`
  *   or `#` included, which a parsed `URL` drops;
  * - not a URL, or a scheme other than `http:` / `https:` — 1С serves OData
- *   over HTTP, and an `ftp:` root would fail only at the first request.
+ *   over HTTP, and an `ftp:` root would fail only at the first request;
+ * - userinfo (`http://user:pass@host/…`): the credentials go in `auth`,
+ *   never in the root that is kept and logged (#345). `userinfo: 'allow'`
+ *   lets them through for `parseConnectionUrl`, which splits them off.
  *
  * Throws an `InvalidArgumentError` naming `argument`; the message carries no
  * part of the URL — a query may hold a token, a URL credentials. `hint` is
@@ -177,7 +180,7 @@ export function defineConnection<const C extends Connection>(c: C): C {
 export function assertServiceRoot(
   url: unknown,
   argument: string,
-  opts: { edgeWhitespace?: 'refuse' | 'allow'; hint?: string } = {},
+  opts: { edgeWhitespace?: 'refuse' | 'allow'; userinfo?: 'refuse' | 'allow'; hint?: string } = {},
 ): asserts url is string {
   const hint = opts.hint ?? ''
   if (typeof url !== 'string' || url === '') {
@@ -202,18 +205,24 @@ export function assertServiceRoot(
       { argument },
     )
   }
-  let protocol: string
+  let parsed: URL
   try {
-    protocol = new URL(url).protocol
+    parsed = new URL(url)
   } catch {
     // `cause` deliberately omitted: Node's ERR_INVALID_URL carries the raw
     // input on `.input`, which would leak credentials via util.inspect.
     throw new InvalidArgumentError(`${argument} is not a valid URL${hint}`, { argument })
   }
-  if (protocol !== 'http:' && protocol !== 'https:') {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new InvalidArgumentError(`${argument} must be an http: or https: URL — 1С serves OData over HTTP`, {
       argument,
     })
+  }
+  if (opts.userinfo !== 'allow' && (parsed.username !== '' || parsed.password !== '')) {
+    throw new InvalidArgumentError(
+      `${argument} must NOT contain credentials — split them off with parseConnectionUrl(), or pass them as auth`,
+      { argument },
+    )
   }
 }
 
@@ -280,7 +289,7 @@ export function parseConnectionUrl(url: string): {
   // Whitespace at the ends is allowed here alone: the parser drops it, and the
   // root is rebuilt from the parsed parts — a URL read from a file or an env
   // var with its trailing newline still makes a clean `baseUrl`.
-  assertServiceRoot(url, 'url', { edgeWhitespace: 'allow', hint: ENCODE_CREDENTIALS_HINT })
+  assertServiceRoot(url, 'url', { edgeWhitespace: 'allow', userinfo: 'allow', hint: ENCODE_CREDENTIALS_HINT })
   if (parsed.username === '' || parsed.password === '') {
     throw new InvalidArgumentError('URL must contain credentials in user:password@host form', {
       argument: 'url',
@@ -301,7 +310,7 @@ export function parseConnectionUrl(url: string): {
     )
   }
   // A `%3A` in the user name decodes to a `:` Basic auth cannot carry.
-  assertBasicUsername(username, 'url')
+  assertBasicUsername(username, 'url', 'URL user name')
   const pathname = normalizeBaseUrl(parsed.pathname)
   const baseUrl = `${parsed.protocol}//${parsed.host}${pathname}`
   return { baseUrl, auth: { username, password } }
@@ -346,9 +355,8 @@ export function assertConnection(
   }
   const conn = c as Partial<Connection>
 
-  // A non-empty http(s) URL with no whitespace at its ends, query or fragment (#309, #320).
+  // A non-empty http(s) URL with no whitespace at its ends, query, fragment (#309, #320) or credentials.
   assertServiceRoot(conn.baseUrl, 'baseUrl')
-  assertNoCredentials(conn.baseUrl, 'baseUrl', 'Connection.baseUrl')
 
   if (!conn.auth || typeof conn.auth !== 'object') {
     throw new InvalidArgumentError('Connection.auth is required', { argument: 'auth' })
@@ -377,34 +385,17 @@ export function assertConnection(
 }
 
 /**
- * Refuse a service root carrying userinfo (`http://user:pass@host/…`): the
- * credentials go in `auth`, never in the URL that is kept and logged. `url`
- * is a root {@link assertServiceRoot} accepted. The message carries no part
- * of the URL.
- *
- * Not public API: the rule `validateConnection` and the `ODataV3Client`
- * constructor share.
- */
-export function assertNoCredentials(url: string, argument: string, label: string): void {
-  const parsed = new URL(url)
-  if (parsed.username || parsed.password) {
-    throw new InvalidArgumentError(
-      `${label} must NOT contain credentials — use parseConnectionUrl() or set auth explicitly`,
-      { argument },
-    )
-  }
-}
-
-/**
  * Refuse what is not an IANA timezone name: a missing or non-string value, a
  * name `Intl` does not know, and a fixed UTC offset (`'+03:00'`, `'+0300'`,
  * `'-05'`) — Node's `Intl` takes those as zones, but an offset ignores
  * daylight saving, so a base in a zone with DST would read its summer
  * `Edm.DateTime` values an hour off, without an error. A zone that never
- * changes its offset has an IANA name for it (`'Etc/GMT-3'`), accepted.
+ * changes its offset has an IANA name for it (`'Asia/Kolkata'`, or for a
+ * whole hour `'Etc/GMT-3'`), accepted.
  *
- * Not public API: the rule `validateConnection` and the `ODataV3Client`
- * constructor share.
+ * Not public API: reached through the `/internal` subpath of this package —
+ * the rule `validateConnection`, the `ODataV3Client` constructor and the MCP
+ * server's timezone question share.
  */
 export function assertServerTimezone(tz: unknown, argument: string, label: string): asserts tz is string {
   if (!tz || typeof tz !== 'string') {
@@ -425,26 +416,29 @@ export function assertServerTimezone(tz: unknown, argument: string, label: strin
   // `Intl` resolves an offset to its `±HH:MM` form, and every zone name to a name.
   if (resolved.startsWith('+') || resolved.startsWith('-')) {
     throw new InvalidArgumentError(
-      `${label} is a fixed UTC offset, not an IANA timezone — an offset ignores daylight saving. Name the zone of the 1С server (e.g. "Europe/Moscow"); for a zone that never changes its offset, its Etc name ("Etc/GMT-3" is UTC+3 — the sign inverted)`,
+      `${label} is a fixed UTC offset, not an IANA timezone — an offset ignores daylight saving. Name the zone of the 1С server (e.g. "Europe/Moscow"); a zone that never changes its offset has a name too ("Asia/Kolkata" for +05:30, or for a whole hour its Etc name: "Etc/GMT-3" is UTC+3 — the sign inverted)`,
       { argument, received: tz },
     )
   }
 }
 
 /**
- * Refuse a `shape` that is not a {@link DataShape}: set, it must be a plain
- * object, its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
+ * Refuse a `shape` that is not a {@link DataShape}: set — `null` counts as
+ * unset, as every reader of it takes it (`shape ?? index.shape`) — it must be
+ * a plain object (a `{…}` literal or `Object.create(null)`), its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
  * `dateMode` one of `'date' | 'string'` where set — the rule
  * `parseMetadataIndex` applies to an index's `shape`. A typo (`'BigInt'`)
  * would otherwise leave Int64 a string with no error, and the index built
  * with it be refused on its next load.
  *
- * Not public API: the rule `validateConnection` and the `ODataV3Client`
- * constructor share.
+ * Not public API: reached through the `/internal` subpath of this package —
+ * the rule `validateConnection`, the `ODataV3Client` constructor and
+ * `buildMetadataIndex` share.
  */
 export function assertShape(shape: unknown, argument: string, label: string): void {
-  if (shape === undefined) return
-  if (shape === null || typeof shape !== 'object' || Array.isArray(shape)) {
+  if (shape === undefined || shape === null) return
+  const proto = typeof shape === 'object' ? Object.getPrototypeOf(shape) : undefined
+  if (proto !== Object.prototype && proto !== null) {
     throw new InvalidArgumentError(`${label} must be an object ({ int64Mode?, dateMode? })`, {
       argument,
       received: shape,
@@ -472,5 +466,7 @@ export function assertShape(shape: unknown, argument: string, label: string): vo
  * @public
  */
 export function connectionAuth(conn: Pick<Connection, 'auth'>): AuthOptions {
+  // Named as the Connection's field, not as `BasicAuth`'s argument.
+  assertBasicUsername(conn.auth.username, 'auth.username')
   return BasicAuth({ username: conn.auth.username, password: conn.auth.password })
 }

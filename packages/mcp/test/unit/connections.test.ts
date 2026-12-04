@@ -296,6 +296,21 @@ describe('setConnectionLabel', () => {
 })
 
 describe('updateConnectionCredentials', () => {
+  // #345: Basic auth splits user:password at the first ':' — such a login would fail every call once saved.
+  it('refuses a login with a ":" before saving anything', async () => {
+    await upsertConnection({ ...base, dataDir: dir, name: 'trade', password: 'pw' })
+    await expect(
+      updateConnectionCredentials({
+        expected: { baseUrl: base.baseUrl, login: 'u' },
+        dataDir: dir,
+        name: 'trade',
+        login: 'dom:user',
+        insecure: true,
+      }),
+    ).rejects.toMatchObject({ name: 'InvalidArgumentError', argument: 'login' })
+    expect(loadConfig(dir).connections.trade?.login).toBe('u')
+  })
+
   it('updates the login only, keeping the stored password', async () => {
     await upsertConnection({ ...base, dataDir: dir, name: 'trade', password: 'pw' })
     const result = await updateConnectionCredentials({

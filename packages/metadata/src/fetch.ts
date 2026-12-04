@@ -3,7 +3,6 @@ import {
   type Connection,
   connectionAuth,
   DEFAULT_RETRY_POLICY,
-  InvalidArgumentError,
   MetadataError,
   type MetadataIndex,
   normalizeBaseUrl,
@@ -90,15 +89,11 @@ export interface FetchMetadataXmlOptions {
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   // `$metadata` is appended to the root as written: a query or fragment would come before it (#309), whitespace
   // at an end change the address, and an `undefined` from untyped code fail as a bare TypeError (#320).
-  // Read once: the value checked is the value requested.
+  // Read once: the value checked is the value requested. Credentials in the
+  // root are refused there too, as the README promises: Node's fetch would
+  // refuse the URL itself, and the error would carry it whole (#333).
   const baseUrl = opts.baseUrl
   assertServiceRoot(baseUrl, 'baseUrl')
-  // Credentials in the root are refused, as the README promises: Node's fetch
-  // would refuse the URL itself, and the error would carry it whole (#333).
-  const parsed = new URL(baseUrl)
-  if (parsed.username !== '' || parsed.password !== '') {
-    throw new InvalidArgumentError('baseUrl must NOT contain credentials — pass them as auth', { argument: 'baseUrl' })
-  }
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -207,7 +202,8 @@ export async function fetchMetadataIndex(
   // baked into the index (#345). `serverTimezone` is not used
   // here, so not checked: a call without it, to cache the index, still works.
   assertConnection(conn, { allowEmptyPassword: true, checkTimezone: false })
-  const baseUrl = conn.baseUrl
+  // Read once, before the download: the shape checked is the shape baked in.
+  const { baseUrl, shape } = conn
   const xml = await fetchMetadataXml({
     baseUrl,
     auth: connectionAuth(conn),
@@ -217,7 +213,7 @@ export async function fetchMetadataIndex(
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
   return buildMetadataIndex(model, {
-    ...(conn.shape !== undefined ? { shape: conn.shape } : {}),
+    ...(shape != null ? { shape } : {}),
     ...(opts.filter !== undefined ? { filter: opts.filter } : {}),
   })
 }

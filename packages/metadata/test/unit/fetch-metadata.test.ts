@@ -294,7 +294,7 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
     // #345: a typo in shape would be baked into the index, refused by parseMetadataIndex on its next load.
     [{ ...conn, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
     [{ ...conn, shape: { dateMode: 'Date' } }, 'shape.dateMode'],
-    [{ ...conn, shape: null }, 'shape'],
+    [{ ...conn, shape: [] }, 'shape'],
     // #345: Basic auth cannot carry a ':' in the user name.
     [{ ...conn, auth: { username: 'dom:u', password: 'p' } }, 'auth.username'],
   ])('refuses %j → %s', async (bad, argument) => {

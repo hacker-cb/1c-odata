@@ -5,7 +5,7 @@ import {
   MetadataError,
   validateConnection,
 } from '@1c-odata/client'
-import { request } from '@1c-odata/client/internal'
+import { assertBasicUsername, request } from '@1c-odata/client/internal'
 import { fetchMetadataXml } from '@1c-odata/metadata'
 import { assertValidConnectionName, loadConfig, type StoredConnection, saveConfig, targetBaseUrl } from './config.js'
 import { DEFAULT_METADATA_TIMEOUT_MS, DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
@@ -785,6 +785,9 @@ export async function updateConnectionCredentials(input: UpdateCredentialsInput)
   if (input.login !== undefined && login === '') {
     throw new InvalidArgumentError('login must not be empty', { argument: 'login' })
   }
+  // The rule `validateConnection` applies at every use (#345): a login with a `:` saved here — without a
+  // verification, or past one — would make the connection fail at every call.
+  assertBasicUsername(login, 'login')
   if (input.password !== undefined && input.password === '') {
     throw new InvalidArgumentError('password must not be empty', { argument: 'password' })
   }
