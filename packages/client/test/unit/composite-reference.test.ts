@@ -241,10 +241,8 @@ describe('parser — <P>_Expanded read with the type its row names (#302)', () =
         { Контрагент_Type: '' },
         'Field value[0].Контрагент_Expanded: the row names no entity type for it in Контрагент_Type (got string "")',
       ],
-      [
-        { Контрагент_Type: 5 },
-        'Field value[0].Контрагент_Expanded: the row names no entity type for it in Контрагент_Type (got number 5)',
-      ],
+      // `<P>_Type` is itself an Edm.String: a number there fails by its own type first (#368).
+      [{ Контрагент_Type: 5 }, 'Field value[0].Контрагент_Type: expected a value of Edm.String, got number 5'],
       [
         { Контрагент_Type: 'Collection(StandardODATA.Catalog_Контрагенты)' },
         'Field value[0].Контрагент_Expanded: the row names no entity type for it in Контрагент_Type (got string "Collection(StandardODATA.Catalog_Контрагенты)")',

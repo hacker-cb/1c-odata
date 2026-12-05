@@ -48,7 +48,7 @@ describe('V3EntityHandle expectVersion option', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'v1',
           Code: 'OLD',
         }),
@@ -57,7 +57,7 @@ describe('V3EntityHandle expectVersion option', () => {
         patchHit = true
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'v2',
           Code: 'NEW',
         })
@@ -81,7 +81,7 @@ describe('V3EntityHandle expectVersion option', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'v3',
           Code: 'OLD',
         }),
@@ -112,7 +112,7 @@ describe('V3EntityHandle expectVersion option', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'vSERVER',
           Code: 'OLD',
         }),
@@ -129,7 +129,10 @@ describe('V3EntityHandle expectVersion option', () => {
           'Catalog_X',
           '00000000-0000-0000-0000-00000000000a',
         )
-        .put({ Ref_Key: 'g', DataVersion: 'vSERVER', Code: 'NEW' }, { expectVersion: 'vCLIENT' }),
+        .put(
+          { Ref_Key: '00000000-0000-0000-0000-0000000000a1', DataVersion: 'vSERVER', Code: 'NEW' },
+          { expectVersion: 'vCLIENT' },
+        ),
     ).rejects.toBeInstanceOf(ConcurrencyError)
     expect(putHit).toBe(false)
   })
@@ -140,7 +143,7 @@ describe('V3EntityHandle expectVersion option', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'vSERVER',
         }),
       ),
@@ -162,7 +165,7 @@ describe('V3EntityHandle expectVersion option', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DataVersion: 'vSERVER',
         }),
       ),

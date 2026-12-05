@@ -84,8 +84,11 @@ describe('filter DSL types — nullable fields get their operators (#230)', () =
     expectTypeOf<FieldExprMap<Doc>['Комментарий']>().not.toHaveProperty('add')
     expectTypeOf<FieldExprMap<Doc>['Сумма']>().not.toHaveProperty('startsWith')
     expectTypeOf<FieldExprMap<Doc>['Сумма']['gt']>().parameter(0).not.toEqualTypeOf<string>()
-    // @ts-expect-error — a number field compares with numbers, not strings
-    const bad = (f: FieldExprMap<Doc>) => f.Сумма.gt('1')
+    // A number field compares with numbers — and with decimal text, written exactly (#368) — not with any string.
+    const exact = (f: FieldExprMap<Doc>) => f.Сумма.gt('12345678901234567.89')
+    expect(exact).toBeTypeOf('function')
+    // @ts-expect-error — no decimal text
+    const bad = (f: FieldExprMap<Doc>) => f.Сумма.gt('one')
     expect(bad).toBeTypeOf('function')
   })
 })

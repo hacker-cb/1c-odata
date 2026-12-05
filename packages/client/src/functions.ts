@@ -1,6 +1,7 @@
 // packages/client/src/functions.ts
 import { InvalidArgumentError } from './errors.js'
-import { encodeComponent, encodeName, formatScalarLiteral, GUID_RE } from './url-builder.js'
+import { GUID_RE } from './scalars.js'
+import { encodeComponent, encodeName, formatScalarLiteral } from './url-builder.js'
 
 /**
  * Empty placeholder type — used as the default `TFunctions` for `ODataV3Client`

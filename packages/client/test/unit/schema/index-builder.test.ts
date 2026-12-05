@@ -1,4 +1,4 @@
-import { BasicAuth, InvalidArgumentError, ODataV3Client, parseMetadataIndex } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError, ODataV3Client, OneCDateTime, parseMetadataIndex } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -592,7 +592,7 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
         .get()
       const item = value[0]?.Номенклатура as Record<string, unknown>
       expect(item.Код).toBe(5) // Edm.Int64 per `int64Mode: 'number'` — schema-less it stayed the string "5"
-      expect(item.Создан).toBeInstanceOf(Date)
+      expect(OneCDateTime.isOneCDateTime(item.Создан)).toBe(true)
     })
   })
 })

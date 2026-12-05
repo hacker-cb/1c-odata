@@ -13,9 +13,9 @@ describe('clientOptionsFromConnection — shape propagation', () => {
   it('forwards Connection.shape into options.shape', () => {
     const opts = clientOptionsFromConnection({
       ...baseConn,
-      shape: { int64Mode: 'string', dateMode: 'string' },
+      shape: { int64Mode: 'string', decimalMode: 'string' },
     })
-    expect(opts.shape).toEqual({ int64Mode: 'string', dateMode: 'string' })
+    expect(opts.shape).toEqual({ int64Mode: 'string', decimalMode: 'string' })
   })
 
   it('does NOT add shape field when Connection.shape is undefined', () => {
@@ -41,7 +41,7 @@ describe("parser — the shape is the client's, the index holds none (#367)", ()
       serverTimezone: 'Europe/Moscow',
       typeHint: 'X',
       metadataIndex,
-      shape: { int64Mode: 'string', dateMode: 'date' },
+      shape: { int64Mode: 'string', decimalMode: 'number' },
     })
     expect(result.BigNum).toBe('12345')
     expect(

@@ -10,71 +10,74 @@ import { normalizeBaseUrl } from './url-builder.js'
  */
 export type Int64Mode = 'number' | 'bigint' | 'string'
 
-/**
- * TS representation for `Edm.DateTime`. See {@link DataShape.dateMode} for the
- * per-mode semantics.
- *
- * @public
- */
-export type DateMode = 'date' | 'string'
-
 /** Whether `v` is an {@link Int64Mode} — the one rule for a connection's and a client's `shape`. */
 export function isInt64Mode(v: unknown): v is Int64Mode {
   return v === 'number' || v === 'bigint' || v === 'string'
 }
 
-/** Whether `v` is a {@link DateMode} — the one rule for a connection's and a client's `shape`. */
-export function isDateMode(v: unknown): v is DateMode {
-  return v === 'date' || v === 'string'
+/**
+ * TS representation for the fractional types (`Edm.Double`, `Edm.Single`,
+ * `Edm.Decimal`). See {@link DataShape.decimalMode} for the per-mode semantics.
+ *
+ * @public
+ */
+export type DecimalMode = 'number' | 'string'
+
+/** Whether `v` is a {@link DecimalMode} — the one rule for a connection's and a client's `shape`. */
+export function isDecimalMode(v: unknown): v is DecimalMode {
+  return v === 'number' || v === 'string'
 }
 
 /**
- * Data-shape contract — how `Edm.*` types and 1С composites map onto JS values.
- * A setting of the client (`ODataV3ClientOptions.shape`, `Connection.shape`), never
- * of the schema: one `MetadataIndex` serves clients with different shapes.
+ * Data-shape contract — how numbers map onto JS values. A setting of the
+ * client (`ODataV3ClientOptions.shape`, `Connection.shape`), never of the
+ * schema: one `MetadataIndex` serves clients with different shapes. A 1С date
+ * is always a `OneCDateTime` — there is no date mode.
  *
  * @public
  */
 export interface DataShape {
   /**
-   * TS representation for Edm.Int64 (1С wire form is always string).
-   * Default: 'number' — JS-natural arithmetic, fits 99.99% of 1С Int64 values
-   *          (safe integer range is ±2^53; typical 1С Int64 fields like LineNumber
-   *          are small counters well within range).
-   * 'bigint' — precision-correct via native bigint. Use when values may exceed 2^53.
-   *          The client serializes bigint write payloads as the wire string form
-   *          automatically — read → write round-trips work out of the box.
-   * 'string' — wire passthrough; no automatic conversion, user-managed.
-   * In 'number' and 'bigint' a wire value that is neither null, a decimal
-   * integer string within the 64-bit range nor a safe-integer JSON number
-   * (`12x`, `1.5`, `''`, a JSON `1.5`) fails the read with a `ParseError`
-   * naming the field.
+   * TS representation for `Edm.Int64` (1С sends it as a decimal string).
+   * - `'number'` (default) — a `number`; a value past ±(2^53 − 1), which a
+   *   `number` cannot hold exactly, fails the read with a `ParseError` naming
+   *   the field — never a silently rounded one.
+   * - `'bigint'` — a `bigint`, exact over the whole 64-bit range.
+   * - `'string'` — exactly the text 1С sent.
+   * Writes take a `number` (a safe integer), a `bigint` or a decimal integer
+   * string in every mode. A wire value that is neither null, a decimal integer
+   * string within the 64-bit range nor a safe-integer JSON number (`12x`,
+   * `1.5`, `''`) fails the read with a `ParseError`.
    */
   int64Mode?: Int64Mode
   /**
-   * TS representation for Edm.DateTime.
-   * Default: 'date' — library auto-converts wire ↔ Date using serverTimezone,
-   *          sentinel "0001-01-01T00:00:00" ↔ null both directions.
-   * 'string' — full passthrough; user manages conversion via parseInZone/formatInZone.
-   *          In this mode parser and write path do NOT touch Edm.DateTime fields.
-   *          Sentinel visible as literal ONEC_EMPTY_DATE string.
-   *          FILTER CAVEAT: DateOps mixin doesn't apply to string-typed DateTime fields —
-   *          use raw(`<field> gt datetime'<iso>'`) escape hatch for date comparisons.
+   * TS representation for `Edm.Double`, `Edm.Single` and `Edm.Decimal` (1С
+   * sends its fractional numbers as `Edm.Double`).
+   * - `'number'` (default) — a `number`, checked against the text 1С sent: a
+   *   value whose decimal value a `number` does not hold exactly
+   *   (`12345678901234567.89`) fails the read with a `ParseError`; `1.10` and
+   *   `1E2` read as `1.1` and `100`.
+   * - `'string'` — exactly the text 1С sent, never normalized.
+   * Writes take a finite `number` or a decimal string in every mode — the
+   * string sent as written, with no loss.
    */
-  dateMode?: DateMode
+  decimalMode?: DecimalMode
 }
 
 /**
  * The resolved `DataShape` defaults — the `int64Mode: 'number'` /
- * `dateMode: 'date'` choices a client with no `shape` (or one without a key)
- * reads and writes by.
+ * `decimalMode: 'number'` choices a client with no `shape` (or one without a
+ * key) reads and writes by.
  *
  * Frozen and `readonly`: it's a public export, so a consumer mutating it would
  * otherwise silently retune the library's default conversions process-wide.
  *
  * @public
  */
-export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({ int64Mode: 'number', dateMode: 'date' })
+export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({
+  int64Mode: 'number',
+  decimalMode: 'number',
+})
 
 /**
  * Runtime connection descriptor — the clean value-object passed to
@@ -112,11 +115,11 @@ export interface Connection {
    */
   serverTimezone: string
   /**
-   * Data-mapping contract for this base — how `Edm.*` types and 1С composites
-   * map onto JS values. The single home for `shape` across all paths:
-   * `clientOptionsFromConnection` forwards it to the client (the index holds
-   * none). `int64Mode` and `dateMode` are checked against their values — a
-   * typo (`'BigInt'`) is refused.
+   * Data-mapping contract for this base — how numbers map onto JS values. The
+   * single home for `shape` across all paths: `clientOptionsFromConnection`
+   * forwards it to the client (the index holds none). `int64Mode` and
+   * `decimalMode` are checked against their values — a typo (`'BigInt'`) is
+   * refused, and so is the `dateMode` 0.14 removed.
    */
   shape?: DataShape
 }
@@ -322,7 +325,7 @@ export function parseConnectionUrl(url: string): {
  * service root without userinfo, whitespace at its ends, query or fragment;
  * `auth.username` — a non-empty string with no `:`; `auth.password` — a
  * non-empty string; `shape`, when set — a plain object whose `int64Mode` /
- * `dateMode`, when set, are among their values; `serverTimezone` — an IANA
+ * `decimalMode`, when set, are among their values (no `dateMode`, removed in 0.14); `serverTimezone` — an IANA
  * zone name (`'Europe/Moscow'`, `'UTC'`, `'Etc/GMT-3'`), a fixed offset
  * (`'+03:00'`) refused.
  *
@@ -385,7 +388,8 @@ export function assertConnection(
  * A connection's values, each read once, in a new object the caller owns: a
  * getter or a change made while a call awaits cannot make the values checked
  * differ from the values used (#345). `auth` is copied as `{ username,
- * password }`, `shape` as `{ int64Mode, dateMode }` (those set); a value of
+ * password }`, `shape` as `{ int64Mode, decimalMode, dateMode }` (those set — `dateMode` for
+ * {@link assertConnection} to refuse); a value of
  * the wrong kind is kept as given, for {@link assertConnection} to name. A
  * non-object is returned as is, for the same reason.
  *
@@ -403,9 +407,10 @@ export function pinConnection(c: unknown): unknown {
     pinned.auth = auth
   }
   if (shape && typeof shape === 'object' && !Array.isArray(shape)) {
-    const { int64Mode, dateMode } = shape as Record<string, unknown>
+    const { int64Mode, decimalMode, dateMode } = shape as Record<string, unknown>
     pinned.shape = {
       ...(int64Mode !== undefined ? { int64Mode } : {}),
+      ...(decimalMode !== undefined ? { decimalMode } : {}),
       ...(dateMode !== undefined ? { dateMode } : {}),
     }
   } else if (shape !== undefined) {
@@ -456,11 +461,9 @@ export function assertServerTimezone(tz: unknown, argument: string, label: strin
  * Refuse a `shape` that is not a {@link DataShape}: set — `null` counts as
  * unset, as every reader of it takes it (`shape ?? index.shape`) — it must be
  * an object, not an array, its `int64Mode` one of `'number' | 'bigint' | 'string'` and its
- * `dateMode` one of `'date' | 'string'` where set — the rule
- * `parseMetadataIndex` applies to an index's `shape`. A typo (`'BigInt'`)
- * would otherwise leave Int64 a string with no error, and the index built
- * with it be refused on its next load. Returns what it checked — `int64Mode`
- * and `dateMode`, each read once — or `undefined` for no shape: the caller
+ * `decimalMode` one of `'number' | 'string'` where set, and no `dateMode` (removed in
+ * 0.14). A typo (`'BigInt'`) would otherwise leave Int64 a string with no error.
+ * Returns what it checked — `int64Mode` and `decimalMode`, each read once — or `undefined` for no shape: the caller
  * keeps that, not the object it passed.
  *
  * Not public API: reached through the `/internal` subpath of this package —
@@ -470,28 +473,35 @@ export function assertServerTimezone(tz: unknown, argument: string, label: strin
 export function assertShape(shape: unknown, argument: string, label: string): DataShape | undefined {
   if (shape === undefined || shape === null) return undefined
   if (typeof shape !== 'object' || Array.isArray(shape)) {
-    throw new InvalidArgumentError(`${label} must be an object ({ int64Mode?, dateMode? })`, {
+    throw new InvalidArgumentError(`${label} must be an object ({ int64Mode?, decimalMode? })`, {
       argument,
       received: shape,
     })
   }
   // Read once: the snapshot returned is what was checked.
-  const { int64Mode, dateMode } = shape as Record<string, unknown>
+  const { int64Mode, decimalMode, dateMode } = shape as Record<string, unknown>
+  // 0.14 removed it — a 1С date is a OneCDateTime in every client: refused rather than ignored.
+  if (dateMode !== undefined) {
+    throw new InvalidArgumentError(
+      `${label}.dateMode was removed in 0.14: a 1С date reads as a OneCDateTime (toJSON() the wire text, toDate() the instant) — drop the option`,
+      { argument: `${argument}.dateMode`, received: dateMode },
+    )
+  }
   if (int64Mode !== undefined && !isInt64Mode(int64Mode)) {
     throw new InvalidArgumentError(`${label}.int64Mode must be 'number', 'bigint' or 'string'`, {
       argument: `${argument}.int64Mode`,
       received: int64Mode,
     })
   }
-  if (dateMode !== undefined && !isDateMode(dateMode)) {
-    throw new InvalidArgumentError(`${label}.dateMode must be 'date' or 'string'`, {
-      argument: `${argument}.dateMode`,
-      received: dateMode,
+  if (decimalMode !== undefined && !isDecimalMode(decimalMode)) {
+    throw new InvalidArgumentError(`${label}.decimalMode must be 'number' or 'string'`, {
+      argument: `${argument}.decimalMode`,
+      received: decimalMode,
     })
   }
   return {
     ...(int64Mode !== undefined ? { int64Mode } : {}),
-    ...(dateMode !== undefined ? { dateMode } : {}),
+    ...(decimalMode !== undefined ? { decimalMode } : {}),
   }
 }
 

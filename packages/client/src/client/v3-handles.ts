@@ -1,12 +1,16 @@
 // packages/client/src/client/v3-handles.ts
 
 import { guardWrite } from '../concurrency.js'
+import { scalarOf } from '../edm.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
+import { OneCDateTime } from '../one-c-datetime.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
+import { dateTime } from '../scalars.js'
+import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
+import type { EntitySchema } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
 import type { ODataV3Client } from './v3-client.js'
@@ -71,6 +75,11 @@ export class V3EntityHandle<T> {
     private readonly key: EntityKey,
   ) {}
 
+  /** The schema of the set the key addresses — its fields' types write a composite key. */
+  private keySchema(): EntitySchema {
+    return requireSetSchema(this.client.metadataIndex, this.entitySet).schema
+  }
+
   /**
    * The key as it stands at the start of ONE call. A composite key is the
    * caller's object, read live so a reused handle follows it; within a call the
@@ -80,13 +89,16 @@ export class V3EntityHandle<T> {
   private keyNow(): EntityKey {
     const key = this.key
     if (typeof key !== 'object' || key === null || Array.isArray(key)) return key
-    // A Date value is itself mutable: copy it too, or a setTime() in between would still split the two requests.
+    // A value that is itself mutable is fixed too — a Date copied, a Number / String / Boolean object read once
+    // into the primitive it holds — or a change in between would still split the two requests.
     return Object.fromEntries(
       Object.entries(key).map(([k, v]) => {
         const instant = dateTime(v)
-        return [k, instant === undefined ? v : new Date(instant)]
+        if (instant !== undefined) return [k, new Date(instant)]
+        // A OneCDateTime read through its wire text, once: a proxy over one cannot move it in between.
+        return [k, OneCDateTime.isOneCDateTime(v) ? OneCDateTime.parse(String(v)) : scalarOf(v)]
       }),
-    )
+    ) as EntityKey
   }
 
   /**
@@ -111,7 +123,14 @@ export class V3EntityHandle<T> {
   async get(opts: RequestOptions = {}): Promise<T> {
     const key = this.keyNow()
     const format = entityFormat(this.client, this.entitySet)
-    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
+    const url = buildV3KeyUrl(
+      this.client.baseUrl,
+      this.entitySet,
+      key,
+      this.client.serverTimezone,
+      this.keySchema(),
+      format,
+    )
     const raw = await this.client.transportGet(url, opts, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
@@ -123,10 +142,19 @@ export class V3EntityHandle<T> {
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
+    // The URL is built before the check, from the one key and schema of this call: the write goes where the
+    // check looked.
+    const format = entityFormat(this.client, this.entitySet)
+    const url = buildV3KeyUrl(
+      this.client.baseUrl,
+      this.entitySet,
+      key,
+      this.client.serverTimezone,
+      this.keySchema(),
+      format,
+    )
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
-    const format = entityFormat(this.client, this.entitySet)
-    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
     const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
@@ -138,10 +166,19 @@ export class V3EntityHandle<T> {
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
+    // The URL is built before the check, from the one key and schema of this call: the write goes where the
+    // check looked.
+    const format = entityFormat(this.client, this.entitySet)
+    const url = buildV3KeyUrl(
+      this.client.baseUrl,
+      this.entitySet,
+      key,
+      this.client.serverTimezone,
+      this.keySchema(),
+      format,
+    )
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
-    const format = entityFormat(this.client, this.entitySet)
-    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, format)
     const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
     return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
   }
@@ -153,9 +190,9 @@ export class V3EntityHandle<T> {
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
+    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, this.keySchema())
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
-    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone)
     const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, headers)
     refuseErrorBody(raw.body, 'Expected a successful delete')
   }

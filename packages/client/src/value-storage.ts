@@ -1,7 +1,9 @@
 import type { TransportClient } from './client/contract.js'
 import type { RequestOptions } from './client/options.js'
 import { refuseErrorBody } from './parser.js'
+import { requireSetSchema } from './query/schema-check.js'
 import { buildV3KeyUrl, type EntityKey, encodeName, encodeSegment, formatKey } from './url-builder.js'
+import type { EntitySchema } from './validate.js'
 
 export interface ReadStreamResult {
   /** `Content-Type` header value, or `null` if the server omitted it. */
@@ -17,8 +19,15 @@ export interface ReadStreamResult {
  * (`buildV3KeyUrl` always appends `?$format=...`, which would be wrong here
  * AND would also corrupt the `/<prop>/$value` suffix order.)
  */
-function buildValueUrl(base: string, entitySet: string, key: EntityKey, prop: string, serverTimezone: string): string {
-  const keyExpr = formatKey(key, serverTimezone)
+function buildValueUrl(
+  base: string,
+  entitySet: string,
+  key: EntityKey,
+  prop: string,
+  serverTimezone: string,
+  keySchema: EntitySchema,
+): string {
+  const keyExpr = formatKey(key, serverTimezone, keySchema)
   return `${base}/${encodeSegment(entitySet)}(${keyExpr})/${encodeName(prop, 'ValueStorage property')}/$value`
 }
 
@@ -44,7 +53,14 @@ export async function readStream(
   prop: string,
   opts: RequestOptions = {},
 ): Promise<ReadStreamResult> {
-  const url = buildValueUrl(client.baseUrl, entitySet, key, prop, client.serverTimezone)
+  const url = buildValueUrl(
+    client.baseUrl,
+    entitySet,
+    key,
+    prop,
+    client.serverTimezone,
+    requireSetSchema(client.metadataIndex, entitySet).schema,
+  )
   const resp = await client.transportStream(url, opts)
   return {
     contentType: resp.headers.get('content-type'),
@@ -81,7 +97,13 @@ export async function writeStream(
   opts: RequestOptions = {},
   extraHeaders: Record<string, string> = {},
 ): Promise<void> {
-  const url = buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone)
+  const url = buildV3KeyUrl(
+    client.baseUrl,
+    entitySet,
+    key,
+    client.serverTimezone,
+    requireSetSchema(client.metadataIndex, entitySet).schema,
+  )
   const body: Record<string, string> = {
     [`${prop}_Type`]: input.contentType,
     [`${prop}_Base64Data`]: input.base64Data,

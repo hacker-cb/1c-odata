@@ -1,9 +1,13 @@
 // packages/client/src/url-builder.ts
 
+import { literalOfType } from './edm.js'
 import { InvalidArgumentError } from './errors.js'
 import { formatNumberLiteral } from './format-number.js'
+import { OneCDateTime } from './one-c-datetime.js'
 import type { QueryBuilder } from './query/builder.js'
+import { dateTime, GUID_RE, isDate } from './scalars.js'
 import { formatInZone } from './timezone.js'
+import type { EntitySchema } from './validate.js'
 
 /** The JSON the client reads by default: no annotations at all. */
 export const NOMETADATA_JSON = 'application/json;odata=nometadata'
@@ -18,23 +22,18 @@ export const MINIMALMETADATA_JSON = 'application/json;odata=minimalmetadata'
 /**
  * An entity key: a `Ref_Key` GUID string, or a composite key — an object of
  * key field → value for entities with several key fields (registers, tabular
- * rows). A composite value is written by its JS type, as the 1С docs show it:
- * a GUID string as `guid'…'`, any other string as a quoted literal, a `number`
- * or `bigint` bare (`LineNumber=1`), a `boolean` as `true` / `false`, a `Date`
- * as `datetime'…'` in the connection's `serverTimezone`
+ * rows). A composite value is written by the type the set's schema declares
+ * for its field: an `Edm.Guid` field's GUID string as `guid'…'`, any other
+ * string as a quoted literal (`Recorder='…'` — 1С takes it, checked live), a
+ * number bare (`LineNumber=1`), a `boolean` as `true` / `false`, a date-time
+ * field's `OneCDateTime` / wire text / `Date` as `datetime'…'`
  * (`Period=datetime'2025-01-01T00:00:00'`) — so a value read back from a
- * record keys it as it came. Those that do not: the empty date, read as
- * `null` (pass `ONEC_EMPTY_DATE`); an `Edm.Int64` past 2^53 read as a
- * `number` (read it with `int64Mode: 'bigint'` or `'string'`); a wall-clock
- * time a daylight-saving switch skips, which a `Date` cannot hold (read it
- * with `dateMode: 'string'`).
+ * record keys it as it came. The one that does not: the empty date, read as
+ * `null` (pass `ONEC_EMPTY_DATE`).
  *
  * @public
  */
-export type EntityKey = string | Record<string, string | number | bigint | boolean | Date>
-
-/** A GUID in the 8-4-4-4-12 hex form — the only string key 1С entities take (`Ref_Key`). @internal */
-export const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export type EntityKey = string | Record<string, string | number | bigint | boolean | Date | OneCDateTime>
 
 /** A 1С metadata name — an entity set, a function, a key field: letters (Cyrillic included), digits, `_`. @internal */
 export const NAME_RE = /^[\p{L}\p{N}_]+$/u
@@ -139,17 +138,19 @@ export function buildV3CollectionUrl(
 /**
  * Build a V3 keyed URL: `<base>/<EntitySet>(<key>)?$format=...`, with a
  * `$select` of `select` where it names any property (the `expectVersion` read,
- * #331). A `Date` in a composite key is written in `serverTimezone`.
+ * #331). A composite key is written by the types `keySchema` — the set's —
+ * declares for its fields.
  */
 export function buildV3KeyUrl(
   base: string,
   entitySet: string,
   key: EntityKey,
   serverTimezone: string,
+  keySchema: EntitySchema,
   format = NOMETADATA_JSON,
   select: readonly string[] = [],
 ): string {
-  const keyExpr = formatKey(key, serverTimezone)
+  const keyExpr = formatKey(key, serverTimezone, keySchema)
   const path = `${base}/${encodeSegment(entitySet)}(${keyExpr})`
   const params = [qp('$format', format), ...(select.length > 0 ? [qp('$select', select.join(','))] : [])]
   return `${path}?${params.join('&')}`
@@ -245,13 +246,17 @@ export function normalizeBaseUrl(url: string): string {
  * Format a key as it appears inside `(...)`:
  *   string → `guid'...'` — must be a GUID (a 1С `Ref_Key`)
  *   object → `field1=guid'...',field2='string',LineNumber=1,Period=datetime'...'`
- *            — field names must be 1С names; values by JS type (see `EntityKey`),
- *            a `Date` in `serverTimezone`
+ *            — each field one `keySchema` declares, its value written as that
+ *            type takes it (`edm.ts` `literalOfType`): an `Edm.Guid` field's
+ *            GUID string `guid'…'`, an `Edm.DateTime`'s `OneCDateTime` / wire
+ *            text / `Date` (its clock in `serverTimezone`) `datetime'…'`, a
+ *            number bare, a string quoted; a field the schema does not declare,
+ *            or a value of another kind, is an `InvalidArgumentError`
  * Anything else is an `InvalidArgumentError`: a key goes into the URL path, so a
  * caller-supplied string (an MCP `get_entity` argument, say) with `'`, `)` or
  * `/` must not rewrite the path the request — with its credentials — reaches.
  */
-export function formatKey(key: EntityKey, serverTimezone: string): string {
+export function formatKey(key: EntityKey, serverTimezone: string, keySchema: EntitySchema): string {
   if (typeof key === 'string') {
     if (!GUID_RE.test(key)) {
       throw new InvalidArgumentError('Entity key must be a GUID (8-4-4-4-12 hex form) or a composite-key object', {
@@ -279,13 +284,32 @@ export function formatKey(key: EntityKey, serverTimezone: string): string {
           },
         )
       }
-      return `${k}=${formatKeyValue(k, v, serverTimezone)}`
+      return `${k}=${formatKeyValue(k, v, serverTimezone, keySchema)}`
     })
     .join(',')
 }
 
-/** One composite-key value as its OData literal, by JS type. */
-function formatKeyValue(field: string, v: unknown, serverTimezone: string): string {
+/** One composite-key value as its OData literal, by the type `keySchema` declares for `field`. */
+function formatKeyValue(field: string, v: unknown, serverTimezone: string, keySchema: EntitySchema): string {
+  const type = Object.hasOwn(keySchema.properties, field) ? keySchema.properties[field]?.type : undefined
+  if (type === undefined) {
+    throw new InvalidArgumentError(`Composite-key field ${field} is not a field of the entity in the schema`, {
+      argument: 'key',
+      received: field,
+    })
+  }
+  if (v === null || v === undefined) {
+    throw new InvalidArgumentError(`Composite-key field ${field} has no value`, { argument: 'key', received: v })
+  }
+  // Every refusal names the key field, led as a key's (`argument: 'key'`, as every key error).
+  const typed = literalOfType(v, type, serverTimezone, 'key', `Composite-key field ${field}`)
+  // A string literal goes into the URL path: its inner text (`'` already doubled) encoded, the quotes raw.
+  if (typed !== undefined) return typed.startsWith("'") ? `'${encodeComponent(typed.slice(1, -1), 'key')}'` : typed
+  return formatUntypedKeyValue(field, v, serverTimezone)
+}
+
+/** A composite-key value of a type outside the type contract (an enumeration's member), by its JS type. */
+function formatUntypedKeyValue(field: string, v: unknown, serverTimezone: string): string {
   // Not the shared quoted literal: a GUID string keys as `guid'…'`, and the rest is URL-encoded here.
   if (typeof v === 'string') return formatKeyString(v)
   // Digits, `.` and `-` only — URL-safe by construction.
@@ -340,42 +364,12 @@ export function formatScalarLiteral(v: unknown, serverTimezone: string, argument
   if (typeof v === 'number') return formatNumberLiteral(v, argument)
   if (typeof v === 'bigint') return String(v)
   if (isDate(v)) return `datetime'${formatInZone(v, serverTimezone)}'`
+  if (OneCDateTime.isOneCDateTime(v)) return `datetime'${v.toString()}'`
   return undefined
 }
 
-/**
- * The time value of a `Date` — any realm's (`node:vm`), read by
- * `Date.prototype.getTime` itself, so a subclass overriding `getTime` cannot
- * move it — or `undefined` for anything that is not a `Date`.
- *
- * @internal
- */
-export function dateTime(v: unknown): number | undefined {
-  // Only an object can be a Date: no exception thrown and caught per primitive.
-  if (typeof v !== 'object' || v === null) return undefined
-  try {
-    return Date.prototype.getTime.call(v)
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Whether `v` is to be written as a date: a `Date` of any realm (`node:vm`),
- * where `instanceof Date` answers `false` for another realm's — or anything
- * `instanceof Date` (a `Proxy` over a `Date`), which `formatInZone` then
- * refuses with an `InvalidArgumentError` rather than let it pass as an object.
- *
- * @internal
- */
-export function isDate(v: unknown): v is Date {
-  return v instanceof Date || dateTime(v) !== undefined
-}
-
 function formatKeyString(v: string): string {
-  // GUID-shaped: quote as guid. Hex+hyphens only — URL-safe by construction.
-  if (GUID_RE.test(v)) return `guid'${v}'`
-  // Otherwise treat as string literal. Two-step encoding: OData apostrophe
+  // A string literal — never a GUID read off its look (the schema types a GUID field, `formatKeyValue`). Two-step encoding: OData apostrophe
   // doubling first (so a literal `'` inside the value survives parsing), then
   // URL-encode the inner content. `encodeURIComponent` percent-encodes the
   // problematic chars (&, ?, #, space, +, %) and leaves `'`, `(`, `)`, `*`,

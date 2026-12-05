@@ -4,9 +4,10 @@ import { HttpResponse, http } from 'msw'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildFunctionUrl } from '../../src/functions.js'
 import { compileFilter } from '../../src/query/filter-internal.js'
-import { formatScalarLiteral, isDate } from '../../src/url-builder.js'
+import { isDate } from '../../src/scalars.js'
+import { formatScalarLiteral } from '../../src/url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../../src/validate.js'
-import { transformDatesToWire } from '../../src/write-transform.js'
+import { transformToWire } from '../../src/write-transform.js'
 import { createMswServer } from '../fixtures/msw-server.js'
 import { testIndex } from '../fixtures/schema.js'
 
@@ -74,7 +75,7 @@ describe('a Date of another realm (node:vm) (#205)', () => {
   }
 
   it('write with a schema: naive ISO in the server timezone, a tabular row too', () => {
-    expect(transformDatesToWire({ Rows: [{ Date: foreign() }] }, schema, TZ, index, 'date')).toEqual({
+    expect(transformToWire({ Rows: [{ Date: foreign() }] }, schema, TZ, index)).toEqual({
       Rows: [{ Date: WALL }],
     })
   })
@@ -83,17 +84,17 @@ describe('a Date of another realm (node:vm) (#205)', () => {
     const body = runInNewContext(
       '({ Date: new Date(Date.UTC(2025, 0, 15, 7, 30)), Rows: [{ Date: new Date(Date.UTC(2025, 0, 15, 7, 30)) }] })',
     )
-    expect(transformDatesToWire(body, schema, TZ, index, 'date')).toEqual({ Date: WALL, Rows: [{ Date: WALL }] })
+    expect(transformToWire(body, schema, TZ, index)).toEqual({ Date: WALL, Rows: [{ Date: WALL }] })
   })
 
   it('a Proxy over a Date is still refused as a date, not passed on as an object', () => {
     const proxied = new Proxy(new Date(), {})
     expect(() => formatScalarLiteral(proxied, TZ, 'x')).toThrow(InvalidArgumentError)
-    expect(() => transformDatesToWire({ Date: proxied }, schema, TZ, index, 'date')).toThrow(InvalidArgumentError)
+    expect(() => transformToWire({ Date: proxied }, schema, TZ, index)).toThrow(InvalidArgumentError)
   })
 
   it('write with a schema: an Edm.DateTime field in the server timezone', () => {
-    expect(transformDatesToWire({ Date: foreign() }, schema, TZ, index, 'date').Date).toBe(WALL)
+    expect(transformToWire({ Date: foreign() }, schema, TZ, index).Date).toBe(WALL)
   })
 })
 

@@ -7,6 +7,7 @@ import {
   InvalidArgumentError,
   MetadataError,
   ODataV3Client,
+  OneCDateTime,
   ParseError,
   parseMetadataIndex,
 } from '@1c-odata/client'
@@ -160,7 +161,8 @@ describe('reading by the schema alone', () => {
     )
     expect(r.Комментарий).toBe('2026-01-01T00:00:00')
     expect(r.Новое).toBe('2026-01-01T00:00:00')
-    expect(r.Date).toBeInstanceOf(Date)
+    expect(OneCDateTime.isOneCDateTime(r.Date)).toBe(true)
+    expect(String(r.Date)).toBe('2026-01-01T00:00:00')
   })
 
   it('reads a collection of primitives by its item type', () => {
@@ -183,7 +185,7 @@ describe('reading by the schema alone', () => {
     )
     expect(r.Товары).toEqual([{ LineNumber: 1, Период: null }])
     expect(r.Контрагент).toEqual({ Ref_Key: G, Code: '1' })
-    expect((r.Основание_Expanded as { Date: unknown }).Date).toBeInstanceOf(Date)
+    expect(OneCDateTime.isOneCDateTime((r.Основание_Expanded as { Date: unknown }).Date)).toBe(true)
   })
 
   it.each([
@@ -278,7 +280,7 @@ describe('writing by the schema alone', () => {
       'an object in an Edm.* field',
       { Комментарий: { a: 1 } },
       'Комментарий',
-      /expected a value of Edm\.String, got an object/,
+      /Edm\.String takes a string, got an object/,
     ],
     ['a scalar for a tabular part', { Товары: 1 }, 'Товары', /expected a value of Collection\(/],
     ['an array for a complex value', { Описание: [] }, 'Описание', /got an array/],
@@ -319,7 +321,8 @@ describe('writing by the schema alone', () => {
     })
     expect(sent).toEqual({
       Date: '2026-01-01T00:00:00',
-      Товары: [{ LineNumber: 1, Период: '0001-01-01T00:00:00' }],
+      // Edm.Int64 goes as its decimal string.
+      Товары: [{ LineNumber: '1', Период: '0001-01-01T00:00:00' }],
       Описание: { Types: ['Edm.String'] },
     })
   })
@@ -743,5 +746,133 @@ describe('review r-a18f021a — the edges of the required schema', () => {
       expect(e).toBeInstanceOf(InvalidArgumentError)
       expect((e as Error).message).toMatch(/is a virtual table — read-only, with no entity to address by key/)
     }
+  })
+})
+
+describe('review r-834356e2 — reads, filters and keys by type', () => {
+  it("refuses a number at the root or as a row under decimalMode 'string'", () => {
+    const sopts = { ...opts, shape: { decimalMode: 'string' as const } }
+    expect(() => parseV3Single('1.10', sopts)).toThrow(/Expected object at root/)
+    expect(() => parseV3Collection('{"value":[1.10]}', sopts)).toThrow(/Expected an object at value\[0\]/)
+  })
+
+  it('writes a date-time operand of datedifference() and of a dateadd() comparison as datetime', () => {
+    type Filter = Parameters<ReturnType<ReturnType<typeof client>['query']>['filter']>[0]
+    type DateField = {
+      datedifference(other: unknown, unit: string): { eq(v: number): unknown }
+      dateadd(unit: string, amount: number): { gt(v: unknown): unknown }
+    }
+    const expr = (fn: (f: { Date: DateField }) => unknown) =>
+      (
+        client()
+          .query('Document_Y')
+          .filter(fn as unknown as Filter) as unknown as { state: { filter: { _expr: string } } }
+      ).state.filter._expr
+    expect(expr((f) => f.Date.datedifference('2025-01-01T00:00:00', 'day').eq(1))).toBe(
+      "datedifference(Date, datetime'2025-01-01T00:00:00', 'day') eq 1",
+    )
+    expect(expr((f) => f.Date.dateadd('day', 1).gt('2025-01-01T00:00:00'))).toBe(
+      "dateadd(Date, 'day', 1) gt datetime'2025-01-01T00:00:00'",
+    )
+  })
+
+  it('writes a field whose value serializes itself as what its toJSON returns', async () => {
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Document_Y`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await client()
+      .entity('Document_Y')
+      .create({ Комментарий: { toJSON: () => 'текст' } } as never)
+    expect(sent).toEqual({ Комментарий: 'текст' })
+  })
+})
+
+describe('review r-834356e2 — a key read once per call', () => {
+  it('aims the expectVersion read and the write at one key, a boxed value read once', async () => {
+    let reads = 0
+    class Shifting extends String {
+      override toString(): string {
+        reads++
+        return reads === 1 ? 'A' : 'B'
+      }
+    }
+    const urls: string[] = []
+    server.use(
+      http.get(/Catalog_X\(/, ({ request }) => {
+        urls.push(decodeURIComponent(new URL(request.url).pathname))
+        return HttpResponse.json({ DataVersion: 'v1' })
+      }),
+      http.patch(/Catalog_X\(/, ({ request }) => {
+        urls.push(decodeURIComponent(new URL(request.url).pathname))
+        return HttpResponse.json({ Ref_Key: G, Code: 'x' })
+      }),
+    )
+    await client()
+      .entity('Catalog_X', { Code: new Shifting('?') } as never)
+      .patch({ Description: 'x' } as never, { expectVersion: 'v1' })
+    expect(urls).toEqual(["/odata/Catalog_X(Code='A')", "/odata/Catalog_X(Code='A')"])
+    expect(reads).toBe(1)
+  })
+})
+
+describe('fix-reading r-30062315 — toJSON as JSON.stringify calls it', () => {
+  const post = async (body: unknown) => {
+    let sent: string | undefined
+    server.use(
+      http.post(`${TEST_BASE_URL}/Document_Y`, async ({ request }) => {
+        sent = await request.text()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await client()
+      .entity('Document_Y')
+      .create(body as never)
+    return sent
+  }
+
+  it('calls a toJSON once, with the key it sits under; one resolving to undefined leaves the field out', async () => {
+    const keys: string[] = []
+    let calls = 0
+    const row = {
+      LineNumber: 1,
+      toJSON(key: string) {
+        keys.push(key)
+        calls++
+        return this
+      },
+    }
+    const sent = await post({
+      Комментарий: { toJSON: (key: string) => (key === 'Комментарий' ? 'по ключу' : 'нет') },
+      Идентификатор: { toJSON: () => undefined },
+      Товары: [row],
+    })
+    expect(JSON.parse(sent ?? '')).toEqual({ Комментарий: 'по ключу', Товары: [{ LineNumber: '1' }] })
+    expect(calls).toBe(1)
+    expect(keys).toEqual(['0'])
+  })
+
+  it('sends no body where the body’s toJSON returns undefined', async () => {
+    const sent = await post({ toJSON: () => undefined })
+    expect(sent).toBe('')
+  })
+
+  it("compares a computed number with decimal text bare, and dateadd()'s result with a date expression", () => {
+    type Filter = Parameters<ReturnType<ReturnType<typeof client>['query']>['filter']>[0]
+    type F = Record<
+      string,
+      { year(): { gt(v: unknown): unknown }; dateadd(u: string, n: number): { eq(v: unknown): unknown } }
+    >
+    const expr = (fn: (f: F) => unknown) =>
+      (
+        client()
+          .query('Document_Y')
+          .filter(fn as unknown as Filter) as unknown as { state: { filter: { _expr: string } } }
+      ).state.filter._expr
+    expect(expr((f) => f.Date?.year().gt('2020'))).toBe('year(Date) gt 2020')
+    expect(expr((f) => f.Date?.dateadd('day', 1).eq(f.Date as unknown))).toBe("dateadd(Date, 'day', 1) eq Date")
   })
 })

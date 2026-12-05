@@ -184,10 +184,12 @@ are not expanded and stay a "not absolute" error.
   person's connection whose password is keyed to its server — see below). Safe to read / surface to an
   LLM. `shape` is written by hand (no command takes it); an overwrite (`add --force`, `add_connection` with
   `overwrite`) keeps it, as it keeps the label. The server reads `Edm.Int64` as its decimal string
-  (`int64Mode: 'string'`) unless the connection's `shape` sets `int64Mode` itself: a JSON number past 2^53
-  loses precision (`9007199254740993` would read as `…992`), and a tool's answer is JSON. A `shape` without
-  `int64Mode` (say `{ "dateMode": "string" }`) keeps the string; `"int64Mode": "number"` brings the rounding
-  back, `"bigint"` reaches the agent as the same decimal string.
+  (`int64Mode: 'string'`) unless the connection's `shape` sets `int64Mode` itself: a tool's answer is JSON,
+  and an agent reading it parses a number past 2^53 with a loss. A `shape` without `int64Mode` (say
+  `{ "decimalMode": "string" }`) keeps the string; `"int64Mode": "number"` refuses a value past 2^53 with an
+  error, `"bigint"` reaches the agent as the same decimal string. `"decimalMode": "string"` gives fractional
+  numbers as the exact text 1С sent. A 1С date reaches the agent as its wire text `YYYY-MM-DDTHH:mm:ss`, the
+  base's clock; a `dateMode` left in a stored `shape` (removed in 0.14) is ignored.
 - **Passwords** — stored in the OS keychain, or in `credentials.json` where it refuses; resolved in priority
   order **env → `credentials.json` (0600) → OS keychain**:
   - **`ONEC_<NAME>_PASSWORD`** always wins — use it for CI / secret managers / agent configs — except on a

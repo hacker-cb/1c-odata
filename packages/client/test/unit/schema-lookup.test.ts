@@ -23,7 +23,7 @@ import {
   typeNameOfSet,
 } from '../../src/schema-lookup.js'
 import type { MetadataIndex } from '../../src/validate.js'
-import { transformDatesToWire } from '../../src/write-transform.js'
+import { transformToWire } from '../../src/write-transform.js'
 
 const row = {
   properties: {
@@ -184,7 +184,7 @@ describe('an index that names an inherited key refuses, not with a TypeError (#3
 
   it('the write transform guesses no type for a nested value typed by an inherited key — the serializer refuses it', () => {
     const d = new Date(Date.UTC(2024, 0, 2, 3, 4, 5))
-    const out = transformDatesToWire(
+    const out = transformToWire(
       {
         Дата: d,
         Битые: [{ Дата: d, Код: 'x' }],
@@ -194,7 +194,6 @@ describe('an index that names an inherited key refuses, not with a TypeError (#3
       index.schemas.Catalog_X as (typeof index.schemas)[string],
       'Europe/Moscow',
       index,
-      'date',
     )
     // No schema for Битые / Вложенный: left as given, no Date found by value; the row type the index holds converts.
     expect(out).toEqual({

@@ -1,4 +1,4 @@
-import { ONEC_EMPTY_DATE } from '@1c-odata/client'
+import { ONEC_EMPTY_DATE, OneCDateTime } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { ParseError } from '../../src/errors.js'
 import { parseV3Collection, parseV3Count, parseV3Single } from '../../src/parser.js'
@@ -25,13 +25,20 @@ const GENERIC: MetadataIndex = testIndex({
 })
 const P = { serverTimezone: TZ, metadataIndex: GENERIC, typeHint: 'Catalog_X' }
 
+/** GUIDs for the keys of the rows below — an Edm.Guid is checked by its form (#368). */
+const GA = '00000000-0000-0000-0000-00000000000a'
+const GB = '00000000-0000-0000-0000-00000000000b'
+const GG = '00000000-0000-0000-0000-000000000001'
+const GK = '00000000-0000-0000-0000-00000000000c'
+const GO = '00000000-0000-0000-0000-00000000000d'
+
 describe('V3 parser', () => {
   it('parseV3Collection extracts value array', () => {
     const body = JSON.stringify({
       'odata.metadata': 'http://x/$metadata#Catalog_X',
       value: [
-        { Ref_Key: 'a', Code: '1' },
-        { Ref_Key: 'b', Code: '2' },
+        { Ref_Key: GA, Code: '1' },
+        { Ref_Key: GB, Code: '2' },
       ],
     })
     const r = parseV3Collection<{ Ref_Key: string; Code: string }>(body, P)
@@ -48,11 +55,11 @@ describe('V3 parser', () => {
   it('drops every <Nav>@navigationLinkUrl — a row, a single entity, an expanded entity (#289)', () => {
     const link = { 'Владелец@navigationLinkUrl': "Catalog_X(guid'g')/Владелец" }
     const r = parseV3Collection<Record<string, unknown>>(
-      JSON.stringify({ value: [{ Ref_Key: 'a', ...link, Владелец: { Ref_Key: 'b', ...link } }] }),
+      JSON.stringify({ value: [{ Ref_Key: GA, ...link, Владелец: { Ref_Key: GB, ...link } }] }),
       P,
     )
-    expect(r.value).toEqual([{ Ref_Key: 'a', Владелец: { Ref_Key: 'b' } }])
-    expect(parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: 'a', ...link }), P)).toEqual({ Ref_Key: 'a' })
+    expect(r.value).toEqual([{ Ref_Key: GA, Владелец: { Ref_Key: GB } }])
+    expect(parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: GA, ...link }), P)).toEqual({ Ref_Key: GA })
   })
 
   it('parseV3Collection converts string odata.count → number', () => {
@@ -68,28 +75,35 @@ describe('V3 parser', () => {
 
   it('parseV3Collection maps empty datetime "0001-01-01..." to null unconditionally', () => {
     const body = JSON.stringify({
-      value: [{ Ref_Key: 'a', СрокДоставки: '0001-01-01T00:00:00', ДатаПлатежа: '2025-03-15T00:00:00' }],
+      value: [{ Ref_Key: GA, СрокДоставки: '0001-01-01T00:00:00', ДатаПлатежа: '2025-03-15T00:00:00' }],
     })
-    const r = parseV3Collection<{ Ref_Key: string; СрокДоставки: Date | null; ДатаПлатежа: Date | null }>(body, P)
+    const r = parseV3Collection<{
+      Ref_Key: string
+      СрокДоставки: OneCDateTime | null
+      ДатаПлатежа: OneCDateTime | null
+    }>(body, P)
     expect(r.value[0]?.СрокДоставки).toBeNull()
-    expect(r.value[0]?.ДатаПлатежа).toBeInstanceOf(Date)
+    expect(OneCDateTime.isOneCDateTime(r.value[0]?.ДатаПлатежа)).toBe(true)
   })
 
-  it('parseV3Collection parses valid datetime via parseInZone', () => {
+  it('parseV3Collection reads a date-time as a OneCDateTime — the clock as sent, the instant via parseInZone', () => {
     const input = '2025-03-15T00:00:00'
     const body = JSON.stringify({ value: [{ ДатаПлатежа: input }] })
-    const r = parseV3Collection<{ ДатаПлатежа: Date }>(body, P)
-    expect(r.value[0]?.ДатаПлатежа).toEqual(parseInZone(input, TZ))
+    const r = parseV3Collection<{ ДатаПлатежа: OneCDateTime }>(body, P)
+    const d = r.value[0]?.ДатаПлатежа as OneCDateTime
+    expect(d.toString()).toBe(input)
+    expect(d.timeZone).toBe(TZ)
+    expect(d.toDate()).toEqual(parseInZone(input, TZ))
   })
 
   it('parseV3Single returns single entity (no value wrapper)', () => {
     const body = JSON.stringify({
       'odata.metadata': 'http://x/$metadata#Catalog_X/@Element',
-      Ref_Key: 'a',
+      Ref_Key: GA,
       Code: 'V1',
     })
     const r = parseV3Single<{ Ref_Key: string; Code: string }>(body, P)
-    expect(r.Ref_Key).toBe('a')
+    expect(r.Ref_Key).toBe(GA)
     expect(r.Code).toBe('V1')
   })
 
@@ -178,7 +192,7 @@ describe('schema-aware parsing', () => {
   it('converts Edm.Int64 to bigint when shape.int64Mode=bigint', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       LineNumber: '1234567890',
       Recorder: 'guid2',
       Recorder_Type: 'StandardODATA.Document_X',
@@ -195,7 +209,7 @@ describe('schema-aware parsing', () => {
   it('Edm.Int64 defaults to number when no shape supplied (matches DataShape JSDoc default)', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       LineNumber: '42',
       Recorder: 'guid2',
       Recorder_Type: 'StandardODATA.Document_X',
@@ -213,7 +227,7 @@ describe('schema-aware parsing', () => {
   it('Edm.Int64 stays wire string when shape.int64Mode=string is explicit', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       LineNumber: '1234567890',
       Recorder: 'guid2',
       Recorder_Type: 'StandardODATA.Document_X',
@@ -229,7 +243,7 @@ describe('schema-aware parsing', () => {
 
   describe('Edm.Int64 that is no decimal integer (#276)', () => {
     const single = (lineNumber: unknown, int64Mode: 'number' | 'bigint' | 'string') =>
-      parseV3Single<{ LineNumber: unknown }>(JSON.stringify({ Ref_Key: 'guid', LineNumber: lineNumber }), {
+      parseV3Single<{ LineNumber: unknown }>(JSON.stringify({ Ref_Key: GG, LineNumber: lineNumber }), {
         serverTimezone: 'UTC',
         typeHint: 'Catalog_X',
         metadataIndex,
@@ -238,7 +252,8 @@ describe('schema-aware parsing', () => {
 
     const bad = ['12x', '1.5', '', ' 12', '12 ', '0x1f', '0b101', '+5', '1e3', '--1', '-']
 
-    it.each(bad.flatMap((v) => (['number', 'bigint'] as const).map((mode) => [mode, v] as const)))(
+    // Every mode: `'string'` gives exactly the wire text of an Edm.Int64 — no text that is none (#368).
+    it.each(bad.flatMap((v) => (['number', 'bigint', 'string'] as const).map((mode) => [mode, v] as const)))(
       'int64Mode %s: %j is a ParseError naming the field and the value',
       (mode, v) => {
         let caught: unknown
@@ -254,8 +269,22 @@ describe('schema-aware parsing', () => {
       },
     )
 
-    it.each(bad)('int64Mode string: %j passes through untouched', (v) => {
-      expect(single(v, 'string').LineNumber).toBe(v)
+    it('int64Mode string: exactly the wire text — a sign and leading zeros kept, never normalized (#368)', () => {
+      expect(single('-0042', 'string').LineNumber).toBe('-0042')
+      expect(single('9223372036854775807', 'string').LineNumber).toBe('9223372036854775807')
+    })
+
+    it('int64Mode number: past ±(2^53 − 1) a ParseError, never a rounded number (#368)', () => {
+      expect(single('9007199254740991', 'number').LineNumber).toBe(9007199254740991)
+      expect(single('-9007199254740991', 'number').LineNumber).toBe(-9007199254740991)
+      for (const v of ['9007199254740992', '-9007199254740992', '9223372036854775807']) {
+        expect(() => single(v, 'number')).toThrow(
+          new ParseError(
+            `Edm.Int64 field LineNumber: ${v} is past ±(2^53 − 1), which a number does not hold exactly — read it with int64Mode 'bigint' or 'string'`,
+          ),
+        )
+        expect(single(v, 'bigint').LineNumber).toBe(BigInt(v))
+      }
     })
 
     it('a negative or zero-padded integer still converts in both modes', () => {
@@ -300,7 +329,8 @@ describe('schema-aware parsing', () => {
         }).LineNumber
       expect(Object.is(negZero('number'), 0)).toBe(true)
       expect(negZero('bigint')).toBe(0n)
-      expect(single(42, 'string').LineNumber).toBe(42)
+      // `'string'` is the text: a JSON number's own, as sent.
+      expect(single(42, 'string').LineNumber).toBe('42')
     })
 
     it.each([
@@ -308,13 +338,12 @@ describe('schema-aware parsing', () => {
       [9007199254740992, 'number 9007199254740992'],
       [1e300, 'number 1e+300'],
       [true, 'boolean true'],
-    ])('a JSON %j — no string, no safe integer — is a ParseError in both converting modes', (v, shown) => {
-      for (const mode of ['number', 'bigint'] as const) {
+    ])('a JSON %j — no string, no safe integer — is a ParseError in every mode', (v, shown) => {
+      for (const mode of ['number', 'bigint', 'string'] as const) {
         expect(() => single(v, mode)).toThrow(
           `Edm.Int64 field LineNumber: expected a 64-bit integer string, a safe integer or null, got ${shown}`,
         )
       }
-      expect(single(v, 'string').LineNumber).toEqual(v)
     })
 
     it.each([
@@ -337,8 +366,8 @@ describe('schema-aware parsing', () => {
     it('fails a collection read too — the response, not just one row', () => {
       const body = JSON.stringify({
         value: [
-          { Ref_Key: 'a', LineNumber: '1' },
-          { Ref_Key: 'b', LineNumber: '1.5' },
+          { Ref_Key: GA, LineNumber: '1' },
+          { Ref_Key: GB, LineNumber: '1.5' },
         ],
       })
       expect(() => parseV3Collection(body, { serverTimezone: 'UTC', typeHint: 'Catalog_X', metadataIndex })).toThrow(
@@ -350,7 +379,7 @@ describe('schema-aware parsing', () => {
   it('keeps composite ref pair as separate flat string fields (no synthetic grouping)', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       Recorder: 'recguid',
       Recorder_Type: 'StandardODATA.Document_X',
     })
@@ -366,7 +395,7 @@ describe('schema-aware parsing', () => {
   it('groups ValueStorage triple into ValueStorage object', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       File_Base64Data: 'aGVsbG8=',
       File_Type: 'image/png',
     })
@@ -381,7 +410,7 @@ describe('schema-aware parsing', () => {
   it('groups ValueStorage triple with null halves into null + removes flat fields', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'guid',
+      Ref_Key: GG,
       File_Base64Data: null,
       File_Type: null,
     })
@@ -439,23 +468,24 @@ describe('schema-aware parsing', () => {
       ['Файл_Base64Data', null],
       ['Файл_Type', null],
     ])('keeps %s = %j sent alone as the field it came as', (key, value) => {
-      const r = single({ Ref_Key: 'g', [key]: value })
-      expect(r).toEqual({ Ref_Key: 'g', [key]: value })
+      const r = single({ Ref_Key: GG, [key]: value })
+      expect(r).toEqual({ Ref_Key: GG, [key]: value })
     })
 
-    it('keeps a pair neither form fits as it came', () => {
-      const r = single({ Ref_Key: 'g', Файл_Base64Data: 1, Файл_Type: 'image/png' })
-      expect(r).toEqual({ Ref_Key: 'g', Файл_Base64Data: 1, Файл_Type: 'image/png' })
+    it('a half of another JSON type than its Edm.Binary / Edm.String is a ParseError, never grouped (#368)', () => {
+      expect(() => single({ Ref_Key: GG, Файл_Base64Data: 1, Файл_Type: 'image/png' })).toThrow(
+        new ParseError('Field Файл_Base64Data: expected a value of Edm.Binary, got number 1'),
+      )
     })
 
     it('keeps bytes beside a null `_Type` as they came — read as null, writing the row back would clear them (#293)', () => {
-      const r = single({ Ref_Key: 'g', Файл_Base64Data: 'aGk=', Файл_Type: null })
-      expect(r).toEqual({ Ref_Key: 'g', Файл_Base64Data: 'aGk=', Файл_Type: null })
+      const r = single({ Ref_Key: GG, Файл_Base64Data: 'aGk=', Файл_Type: null })
+      expect(r).toEqual({ Ref_Key: GG, Файл_Base64Data: 'aGk=', Файл_Type: null })
     })
 
     it('still groups a pair with one null half into null', () => {
-      const r = single({ Ref_Key: 'g', Файл_Base64Data: null, Файл_Type: 'image/png' })
-      expect(r).toEqual({ Ref_Key: 'g', Файл: null })
+      const r = single({ Ref_Key: GG, Файл_Base64Data: null, Файл_Type: 'image/png' })
+      expect(r).toEqual({ Ref_Key: GG, Файл: null })
     })
   })
 
@@ -495,32 +525,34 @@ describe('schema-aware parsing', () => {
     )
   })
 
-  it('passes Edm.DateTime as wire string when shape.dateMode=string (full passthrough)', () => {
-    const body = JSON.stringify({
-      value: [{ Ref_Key: 'a', Date: '2025-03-15T15:30:00', EmptyDate: '0001-01-01T00:00:00' }],
-    })
+  it("decimalMode 'string': a fractional number as the exact text sent; a date stays a OneCDateTime (0.14: no dateMode)", () => {
+    const body =
+      '{"value":[{"Date":"2025-03-15T15:30:00","EmptyDate":"0001-01-01T00:00:00","Сумма":1.10,"Цена":12345678901234567.89}]}'
     const metadataIndex: MetadataIndex = {
       schemaNamespace: 'StandardODATA',
       schemas: {
         Catalog_X: {
           properties: {
-            Ref_Key: { type: 'Edm.Guid', nullable: false },
             Date: { type: 'Edm.DateTime', nullable: true },
             EmptyDate: { type: 'Edm.DateTime', nullable: true },
+            Сумма: { type: 'Edm.Double', nullable: true },
+            Цена: { type: 'Edm.Double', nullable: true },
           },
         },
       },
       entitySetToType: { Catalog_X: 'Catalog_X' },
     }
-    const r = parseV3Collection<{ Date: string; EmptyDate: string }>(body, {
-      serverTimezone: 'Europe/Moscow',
-      typeHint: 'Catalog_X',
-      metadataIndex,
-      shape: { dateMode: 'string' },
-    })
-    // dateMode='string' — sentinel is NOT converted to null, visible as literal
-    expect(r.value[0]?.Date).toBe('2025-03-15T15:30:00')
-    expect(r.value[0]?.EmptyDate).toBe('0001-01-01T00:00:00')
+    const opts = { serverTimezone: 'Europe/Moscow', typeHint: 'Catalog_X', metadataIndex }
+    const exact = parseV3Collection<Record<string, unknown>>(body, { ...opts, shape: { decimalMode: 'string' } })
+      .value[0]
+    expect(exact?.Сумма).toBe('1.10')
+    expect(exact?.Цена).toBe('12345678901234567.89')
+    expect(String(exact?.Date)).toBe('2025-03-15T15:30:00')
+    expect(exact?.EmptyDate).toBeNull()
+    // `'number'` (the default): `1.10` is 1.1 exactly; the long one no number holds — a ParseError naming it.
+    expect(() => parseV3Collection(body, opts)).toThrow(
+      /Edm\.Double field value\[0\]\.Цена: 12345678901234567\.89 does not survive a number without loss/,
+    )
   })
 
   it('parses nested tabular rows with THEIR OWN schema (Int64 / DateTime / ValueStorage)', () => {
@@ -548,7 +580,7 @@ describe('schema-aware parsing', () => {
     }
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'g',
+      Ref_Key: GG,
       Товары: [
         { LineNumber: '5', ДатаОтгрузки: '2025-03-16T00:00:00', Файл_Base64Data: 'aGk=', Файл_Type: 'image/png' },
       ],
@@ -563,7 +595,7 @@ describe('schema-aware parsing', () => {
     // (which lacks LineNumber/ДатаОтгрузки/Файл*) and pass through unconverted.
     expect(row.LineNumber).toBe(5)
     expect(typeof row.LineNumber).toBe('number')
-    expect(row.ДатаОтгрузки).toBeInstanceOf(Date)
+    expect(String(row.ДатаОтгрузки)).toBe('2025-03-16T00:00:00')
     expect(row.Файл).toMatchObject({ contentType: 'image/png', base64Data: 'aGk=' })
     expect(row).not.toHaveProperty('Файл_Base64Data')
     expect(row).not.toHaveProperty('Файл_Type')
@@ -588,8 +620,8 @@ describe('schema-aware parsing', () => {
     }
     const body = JSON.stringify({
       'odata.metadata': '...',
-      Ref_Key: 'g',
-      Owner: { Ref_Key: 'o', Код: 'ABC-1', Дата: '2025-03-16T00:00:00' },
+      Ref_Key: GG,
+      Owner: { Ref_Key: GO, Код: 'ABC-1', Дата: '2025-03-16T00:00:00' },
     })
     const r = parseV3Single<{ Owner: Record<string, unknown> }>(body, {
       serverTimezone: 'UTC',
@@ -597,7 +629,7 @@ describe('schema-aware parsing', () => {
       metadataIndex: nestedIndex,
     })
     // Outside the schema → not coerced to NaN, and no date guessed from the look of a string (#367).
-    expect(r.Owner).toEqual({ Ref_Key: 'o', Код: 'ABC-1', Дата: '2025-03-16T00:00:00' })
+    expect(r.Owner).toEqual({ Ref_Key: GO, Код: 'ABC-1', Дата: '2025-03-16T00:00:00' })
   })
 
   describe('an expanded entity is parsed with its target schema (#283)', () => {
@@ -639,9 +671,9 @@ describe('schema-aware parsing', () => {
 
     it('converts Edm.Int64, Edm.DateTime and groups ValueStorage of the expanded entity', () => {
       const r = single({
-        Ref_Key: 'g',
+        Ref_Key: GG,
         Контрагент: {
-          Ref_Key: 'k',
+          Ref_Key: GK,
           Код: '5',
           Дата: '2025-03-16T00:00:00',
           Описание: '2025-03-16T00:00:00',
@@ -650,9 +682,9 @@ describe('schema-aware parsing', () => {
         },
       })
       expect(r.Контрагент).toEqual({
-        Ref_Key: 'k',
+        Ref_Key: GK,
         Код: 5,
-        Дата: new Date('2025-03-16T00:00:00Z'),
+        Дата: OneCDateTime.parse('2025-03-16T00:00:00', 'UTC'),
         // An Edm.String looking like a date stays a string: the schema, not the heuristic, decides.
         Описание: '2025-03-16T00:00:00',
         Файл: { contentType: 'image/png', base64Data: 'aGk=' },
@@ -706,7 +738,7 @@ describe('schema-aware parsing', () => {
 
   it('converts Edm.DateTime sentinel to null when shape.dateMode=date (default)', () => {
     const body = JSON.stringify({
-      value: [{ Ref_Key: 'a', Date: '0001-01-01T00:00:00' }],
+      value: [{ Ref_Key: GA, Date: '0001-01-01T00:00:00' }],
     })
     const metadataIndex: MetadataIndex = {
       schemaNamespace: 'StandardODATA',
@@ -720,11 +752,10 @@ describe('schema-aware parsing', () => {
       },
       entitySetToType: { Catalog_X: 'Catalog_X' },
     }
-    const r = parseV3Collection<{ Date: Date | null }>(body, {
+    const r = parseV3Collection<{ Date: OneCDateTime | null }>(body, {
       serverTimezone: 'Europe/Moscow',
       typeHint: 'Catalog_X',
       metadataIndex,
-      shape: { dateMode: 'date' },
     })
     expect(r.value[0]?.Date).toBeNull()
   })
@@ -744,7 +775,7 @@ describe('V3 parser — date-times parseInZone used to drop or shift (#193)', ()
     entitySetToType: { Catalog_X: 'Catalog_X' },
   }
   const typed = (value: Record<string, unknown>[], serverTimezone = TZ) =>
-    parseV3Collection<{ Date: Date | null; Code: unknown }>(JSON.stringify({ value }), {
+    parseV3Collection<{ Date: OneCDateTime | null; Code: unknown }>(JSON.stringify({ value }), {
       serverTimezone,
       typeHint: 'Catalog_X',
       metadataIndex: index,
@@ -752,8 +783,8 @@ describe('V3 parser — date-times parseInZone used to drop or shift (#193)', ()
 
   it('reads a year below 1000 (a typo such as 0202) instead of failing the whole collection', () => {
     const r = typed([{ Date: '0202-03-15T00:00:00' }, { Date: '2025-03-15T00:00:00' }], 'UTC')
-    expect(r.value[0]?.Date?.toISOString()).toBe('0202-03-15T00:00:00.000Z')
-    expect(r.value[1]?.Date?.toISOString()).toBe('2025-03-15T00:00:00.000Z')
+    expect(r.value[0]?.Date?.toDate().toISOString()).toBe('0202-03-15T00:00:00.000Z')
+    expect(r.value[1]?.Date?.toDate().toISOString()).toBe('2025-03-15T00:00:00.000Z')
   })
 
   it('still reads the 1С empty date as null, before any zone conversion', () => {
@@ -763,37 +794,33 @@ describe('V3 parser — date-times parseInZone used to drop or shift (#193)', ()
 
   it('takes only the exact empty date for null — not a value it merely starts', () => {
     expect(() => typed([{ Date: '0001-01-01T00:00:00garbage' }])).toThrow(ParseError)
-    const r = parseV3Single<{ D: unknown }>(JSON.stringify({ D: '0001-01-01T00:00:00.250' }), {
-      ...P,
-      serverTimezone: 'UTC',
-    })
-    expect((r.D as Date).toISOString()).toBe('0001-01-01T00:00:00.250Z')
+    // A fraction of a second is no 1С date-time (its precision is a second): refused, not read as one (#368).
+    expect(() => parseV3Single(JSON.stringify({ D: '0001-01-01T00:00:00.250' }), P)).toThrow(
+      /Edm\.DateTime field D: OneCDateTime\.parse: "0001-01-01T00:00:00\.250" is no 1С date-time/,
+    )
+    expect(String(parseV3Single<{ D: unknown }>(JSON.stringify({ D: '0001-01-01T00:00:01' }), P).D)).toBe(
+      '0001-01-01T00:00:01',
+    )
   })
 
   it('fails a schema-typed Edm.DateTime that is not a string or null', () => {
     expect(() => typed([{ Date: 20260315 }])).toThrow(
       'Edm.DateTime field value[0].Date: expected a date-time string or null, got number 20260315',
     )
-    // dateMode: 'string' passes every value through untouched.
-    const r = parseV3Collection<{ Date: unknown }>(JSON.stringify({ value: [{ Date: 20260315 }] }), {
-      serverTimezone: TZ,
-      typeHint: 'Catalog_X',
-      metadataIndex: index,
-      shape: { dateMode: 'string' },
-    })
-    expect(r.value[0]?.Date).toBe(20260315)
   })
 
   it('reads a time a daylight-saving switch skips moved forward by the gap', () => {
     const r = typed([{ Date: '2018-11-04T00:30:00' }], 'America/Sao_Paulo')
     // 00:30 does not exist that night; 01:30 -02:00 does.
-    expect(r.value[0]?.Date?.toISOString()).toBe('2018-11-04T03:30:00.000Z')
+    expect(r.value[0]?.Date?.toDate().toISOString()).toBe('2018-11-04T03:30:00.000Z')
+    // The clock itself is kept as 1С sent it.
+    expect(String(r.value[0]?.Date)).toBe('2018-11-04T00:30:00')
   })
 
   it('fails a schema-typed Edm.DateTime that names no real date with a ParseError naming the field', () => {
     expect(() => typed([{ Date: '2026-02-30T00:00:00' }])).toThrow(ParseError)
     expect(() => typed([{ Date: '2026-02-30T00:00:00' }])).toThrow(
-      'Edm.DateTime field value[0].Date: Invalid naive date-time "2026-02-30T00:00:00"',
+      /^Edm\.DateTime field value\[0\]\.Date: OneCDateTime: no such date or time of day/,
     )
   })
 

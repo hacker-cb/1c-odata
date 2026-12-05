@@ -23,7 +23,7 @@ describe('V3EntitySetHandle.create', () => {
         return HttpResponse.json(
           {
             'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-            Ref_Key: 'auto-guid',
+            Ref_Key: '00000000-0000-0000-0000-0000000000a1',
             Code: 'A',
             DataVersion: 'v1',
           },
@@ -34,7 +34,7 @@ describe('V3EntitySetHandle.create', () => {
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.entity<{ Ref_Key: string; Code: string; DataVersion: string }>('Catalog_X').create({ Code: 'A' })
     expect(receivedBody).toEqual({ Code: 'A' })
-    expect(r.Ref_Key).toBe('auto-guid')
+    expect(r.Ref_Key).toBe('00000000-0000-0000-0000-0000000000a1')
     expect(r.DataVersion).toBe('v1')
   })
 
@@ -46,7 +46,7 @@ describe('V3EntitySetHandle.create', () => {
       http.get(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           Code: 'B',
         }),
       ),
@@ -88,7 +88,7 @@ describe('V3EntitySetHandle.create — entity set as one path segment', () => {
     server.use(
       http.post(/\/odata\/.*/, ({ request }) => {
         url = request.url
-        return HttpResponse.json({ Ref_Key: 'r' }, { status: 201 })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' }, { status: 201 })
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })

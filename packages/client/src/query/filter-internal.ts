@@ -1,9 +1,12 @@
 // packages/client/src/query/filter-internal.ts
+import { literalOfType } from '../edm.js'
 import { InvalidArgumentError, ODataError } from '../errors.js'
 import { formatNumberLiteral } from '../format-number.js'
+import type { OneCDateTime } from '../one-c-datetime.js'
+import { GUID_RE } from '../scalars.js'
 import { schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
 import type { Guid } from '../types/core.js'
-import { formatScalarLiteral, GUID_RE } from '../url-builder.js'
+import { formatScalarLiteral } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 
 declare const filterExpressionBrand: unique symbol
@@ -246,52 +249,28 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string): strin
   }
 }
 
-/**
- * What a field of the declared type `propType` holds — on a GUID field
- * comparisons write a GUID string as `guid'…'`, which 1С needs: a quoted `'…'`
- * against a reference matches nothing, silently, and against another
- * `Edm.Guid` field fails. Only the schema decides: no type is read off a
- * field's name.
- */
-function guidKind(propType: string | undefined): GuidKind {
-  if (propType === undefined) return 'unknown'
-  return propType === 'Edm.Guid' ? 'guid' : 'other'
-}
-
-/**
- * What a field is known to hold: a GUID (`Edm.Guid` by the schema), something
- * else by the schema, or — a name the schema does not type, or a computed
- * expression — unknown.
- */
-type GuidKind = 'guid' | 'other' | 'unknown'
-
 /** The literals `guid()` built — values for a comparison only. */
 const guidLiterals = new WeakSet<object>()
 
 /**
- * The string inside `v`: a primitive string, or a `String` object of any realm
- * (read by `String.prototype.valueOf` itself, as `dateTime` reads a `Date`);
- * `undefined` for anything else.
+ * The operand of a comparison on a field of the declared type `propType`
+ * (`undefined` — a computed expression, or a builder with no schema): a value
+ * is written as that type takes it (`edm.ts` `literalOfType`) — a GUID string
+ * `guid'…'`, a date-time (`OneCDateTime`, its wire text, a `Date`)
+ * `datetime'…'`, a number bare, a string quoted — and a value of another kind
+ * is an `InvalidArgumentError` rather than a filter 1С answers with no rows or
+ * a 400 (a quoted `'…'` against a reference matches nothing, silently).
+ * `guid()` is taken as is — unless the schema types the field other than
+ * `Edm.Guid` (an `Edm.String` such as `Recorder`, which 1С fails to compare
+ * with one). A field expression, `null` and an untyped operand go as
+ * `formatLiteral` writes them, by the value's JS type.
  */
-function stringValue(v: unknown): string | undefined {
-  if (typeof v === 'string') return v
-  if (typeof v !== 'object' || v === null) return undefined
-  try {
-    return String.prototype.valueOf.call(v)
-  } catch {
-    return undefined
-  }
-}
+/** The type a computed numeric result (arithmetic, `round()`, `year()`, `datedifference()`…) compares as. */
+const NUMERIC = 'Edm.Double'
 
-/**
- * The operand of a comparison on a field: `guid()` is taken as is — unless the
- * schema says the field holds no GUID (an `Edm.String` such as `Recorder`,
- * which 1С fails to compare with one) — and on a GUID field a string, primitive
- * or boxed, goes through `formatGuidComparand`.
- */
-function formatComparand(v: unknown, ctx: CompileContext, argument: string, kind: GuidKind): string {
+function formatComparand(v: unknown, ctx: CompileContext, argument: string, propType: string | undefined): string {
   if (typeof v === 'object' && v !== null && guidLiterals.has(v)) {
-    if (kind === 'other') {
+    if (propType !== undefined && propType !== 'Edm.Guid') {
       throw new InvalidArgumentError(
         `guid() for "${argument}": the schema types this field other than Edm.Guid — compare it with a string`,
         { argument, received: (v as { _expr: string })._expr },
@@ -299,26 +278,24 @@ function formatComparand(v: unknown, ctx: CompileContext, argument: string, kind
     }
     return (v as { _expr: string })._expr
   }
-  return kind === 'guid' ? formatGuidComparand(v, ctx, argument) : formatLiteral(v, ctx, argument)
-}
-
-/**
- * The operand of a comparison on a GUID field: a string is written
- * `guid'…'`, and must have the GUID form — any other string is an
- * `InvalidArgumentError` rather than a filter 1С answers with no rows or a
- * 400. Anything else (`null`, a field expression, `guid()`) as `formatLiteral`
- * writes it.
- */
-function formatGuidComparand(v: unknown, ctx: CompileContext, argument: string): string {
-  const s = stringValue(v)
-  if (s === undefined) return formatLiteral(v, ctx, argument)
-  if (!GUID_RE.test(s)) {
-    throw new InvalidArgumentError(
-      `Filter value for "${argument}" must be a GUID (8-4-4-4-12 hex form): the schema types the field Edm.Guid`,
-      { argument, received: v },
-    )
+  const expression = typeof v === 'object' && v !== null && dslExpressions.has(v)
+  const notValue = v === undefined || typeof v === 'function' || typeof v === 'symbol'
+  if (propType !== undefined && !expression && !notValue) {
+    let literal: string | undefined
+    try {
+      literal = literalOfType(v, propType, ctx.serverTimezone, argument, `Filter value for "${argument}"`)
+    } catch (cause) {
+      if (cause instanceof ODataError) throw cause
+      // Reading a value that is not the DSL's can fail on its own (a `toString` that throws, a revoked `Proxy`).
+      throw new InvalidArgumentError(`Filter value for "${argument}" cannot be read as a literal`, {
+        argument,
+        received: v,
+        cause,
+      })
+    }
+    if (literal !== undefined) return literal
   }
-  return `guid'${s}'`
+  return formatLiteral(v, ctx, argument)
 }
 
 /**
@@ -394,7 +371,7 @@ export type FieldExprMap<T> = { [K in keyof T]-?: ChainedFieldExpr<T[K]> }
 export type FieldExprFor<V> = BaseOps<V> &
   (IsOf<V, string> extends true ? StringOps & RefOps : object) &
   (IsOf<V, number | bigint> extends true ? NumberOps<NumericOf<V> | Extract<V, null>> : object) &
-  (IsOf<V, Date> extends true ? DateOps : object) &
+  (IsOf<V, OneCDateTime | Date> extends true ? DateOps : object) &
   (IsOf<V, boolean> extends true ? BooleanOps : object)
 
 /**
@@ -420,17 +397,27 @@ interface BaseOps<V> {
    * field left out of `$select`, before the filter). A numeric field takes
    * any numeric operand (`number`, `bigint`, a numeric expression).
    */
-  eq(v: V | ExprOf<V> | NumericExtra<V>): FilterExpression
+  eq(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V>): FilterExpression
   /**
    * `<field> ne <v>`. `null` compares with a null field; `undefined` is no
    * value — an `InvalidArgumentError`. A numeric field takes any numeric
    * operand.
    */
-  ne(v: V | ExprOf<V> | NumericExtra<V>): FilterExpression
+  ne(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V>): FilterExpression
 }
 
 /** What a numeric field compares with beyond its own type. */
-type NumericExtra<V> = IsOf<V, number | bigint> extends true ? NumericOperand : never
+/** What else a date-time field compares with: a `Date`, a `OneCDateTime`, its wire text. */
+type DateExtra<V> =
+  IsOf<V, OneCDateTime | Date> extends true ? OneCDateTime | Date | string | ExprOf<OneCDateTime | Date> : never
+
+type NumericExtra<V> = IsOf<V, number | bigint> extends true ? NumericOperand | DecimalText : never
+
+/**
+ * A number written as decimal text (`'12345678901234567.89'`) — compared with a numeric field exactly as written,
+ * where a `number` would lose digits.
+ */
+type DecimalText = `${number}`
 
 /** The `null` a field-expression operand brings into an arithmetic result. */
 type NullOf<O> = O extends FieldExpr<infer C> ? Extract<C, null> : never
@@ -440,10 +427,10 @@ type NullOf<O> = O extends FieldExpr<infer C> ? Extract<C, null> : never
  * and its `null`, plus the `null` of a nullable field-expression operand.
  */
 interface NumberOps<R> {
-  gt(v: NumericOperand): FilterExpression
-  ge(v: NumericOperand): FilterExpression
-  lt(v: NumericOperand): FilterExpression
-  le(v: NumericOperand): FilterExpression
+  gt(v: NumericOperand | DecimalText): FilterExpression
+  ge(v: NumericOperand | DecimalText): FilterExpression
+  lt(v: NumericOperand | DecimalText): FilterExpression
+  le(v: NumericOperand | DecimalText): FilterExpression
   add<O extends NumericOperand>(v: O): ChainedFieldExpr<R | NullOf<O>>
   sub<O extends NumericOperand>(v: O): ChainedFieldExpr<R | NullOf<O>>
   mul<O extends NumericOperand>(v: O): ChainedFieldExpr<R | NullOf<O>>
@@ -464,11 +451,18 @@ interface StringOps {
   substring(start: number, length?: number): ChainedFieldExpr<string>
 }
 
+/**
+ * A date-time operand: a `OneCDateTime` (what a read gives), its wire text
+ * (`YYYY-MM-DDTHH:mm:ss`), a `Date` (its clock in `serverTimezone`), or a
+ * date-time expression.
+ */
+type DateOperand = OneCDateTime | Date | string | ExprOf<OneCDateTime | Date>
+
 interface DateOps {
-  gt(v: Date | ExprOf<Date>): FilterExpression
-  ge(v: Date | ExprOf<Date>): FilterExpression
-  lt(v: Date | ExprOf<Date>): FilterExpression
-  le(v: Date | ExprOf<Date>): FilterExpression
+  gt(v: DateOperand): FilterExpression
+  ge(v: DateOperand): FilterExpression
+  lt(v: DateOperand): FilterExpression
+  le(v: DateOperand): FilterExpression
   year(): ChainedFieldExpr<number>
   month(): ChainedFieldExpr<number>
   day(): ChainedFieldExpr<number>
@@ -481,9 +475,9 @@ interface DateOps {
   dateadd(
     unit: 'second' | 'minute' | 'hour' | 'day' | 'month' | 'quarter' | 'year',
     amount: number,
-  ): ChainedFieldExpr<Date>
+  ): ChainedFieldExpr<OneCDateTime>
   datedifference(
-    other: Date | ExprOf<Date>,
+    other: DateOperand,
     unit: 'second' | 'minute' | 'hour' | 'day' | 'month' | 'quarter' | 'year',
   ): ChainedFieldExpr<number>
 }
@@ -577,7 +571,7 @@ export function makeFieldProxy<T>(prefix: string, ctx: CompileContext, schema?: 
       if (typeof key !== 'string') return undefined
       if (key === '_expr' || key === '_phantom' || key === '_ctx') return undefined
       const propType = fieldType(ctx, schema, key)
-      const field = wrapField<unknown>(prefix + key, ctx, guidKind(propType))
+      const field = wrapField<unknown>(prefix + key, ctx, propType)
       if (propType !== undefined) fieldTypes.set(field, propType)
       return field
     },
@@ -601,16 +595,17 @@ function fieldType(ctx: CompileContext, schema: EntitySchema | undefined, key: s
 function wrapField<V>(
   expr: string,
   ctx: CompileContext,
-  kind: GuidKind = 'unknown',
+  propType?: string,
 ): FieldExprFor<V> & FieldExpr<V> & { _ctx: CompileContext } {
   // A field holding a GUID writes a string operand as `guid'…'`; a computed
   // expression (`cast()`, arithmetic, functions) is of unknown kind and never does.
-  const comparand = (v: unknown) => formatComparand(v, ctx, expr, kind)
+  const comparand = (v: unknown) => formatComparand(v, ctx, expr, propType)
   // Each arithmetic operation in its own parentheses: OData binds mul/div
   // tighter than add/sub, so a chain written bare — `A add 1 mul 2` — would not
   // compute what the calls say, `(A add 1) mul 2`.
+  // A numeric result compares as a number: a decimal text against it is written bare, never quoted.
   const arithmetic = (op: 'add' | 'sub' | 'mul' | 'div', v: unknown) =>
-    wrapField<number>(`(${expr} ${op} ${formatLiteral(v, ctx, expr)})`, ctx)
+    wrapField<number>(`(${expr} ${op} ${formatLiteral(v, ctx, expr)})`, ctx, NUMERIC)
   // Frozen: a registered expression's text cannot be swapped after the fact.
   const f = dslExpression(
     Object.freeze({
@@ -639,25 +634,28 @@ function wrapField<V>(
       sub: (v: unknown) => arithmetic('sub', v),
       mul: (v: unknown) => arithmetic('mul', v),
       div: (v: unknown) => arithmetic('div', v),
-      round: () => wrapField<number>(`round(${expr})`, ctx),
-      year: () => wrapField<number>(`year(${expr})`, ctx),
-      month: () => wrapField<number>(`month(${expr})`, ctx),
-      day: () => wrapField<number>(`day(${expr})`, ctx),
-      hour: () => wrapField<number>(`hour(${expr})`, ctx),
-      minute: () => wrapField<number>(`minute(${expr})`, ctx),
-      second: () => wrapField<number>(`second(${expr})`, ctx),
-      dayofweek: () => wrapField<number>(`dayofweek(${expr})`, ctx),
-      dayofyear: () => wrapField<number>(`dayofyear(${expr})`, ctx),
-      quarter: () => wrapField<number>(`quarter(${expr})`, ctx),
+      round: () => wrapField<number>(`round(${expr})`, ctx, NUMERIC),
+      year: () => wrapField<number>(`year(${expr})`, ctx, NUMERIC),
+      month: () => wrapField<number>(`month(${expr})`, ctx, NUMERIC),
+      day: () => wrapField<number>(`day(${expr})`, ctx, NUMERIC),
+      hour: () => wrapField<number>(`hour(${expr})`, ctx, NUMERIC),
+      minute: () => wrapField<number>(`minute(${expr})`, ctx, NUMERIC),
+      second: () => wrapField<number>(`second(${expr})`, ctx, NUMERIC),
+      dayofweek: () => wrapField<number>(`dayofweek(${expr})`, ctx, NUMERIC),
+      dayofyear: () => wrapField<number>(`dayofyear(${expr})`, ctx, NUMERIC),
+      quarter: () => wrapField<number>(`quarter(${expr})`, ctx, NUMERIC),
       dateadd: (unit: string, amount: number) =>
-        wrapField<Date>(
+        wrapField<OneCDateTime>(
           `dateadd(${expr}, '${dateUnit(unit, `${expr}:dateadd.unit`)}', ${intLiteral(amount, `${expr}:dateadd.amount`)})`,
           ctx,
+          // A date-time still: a value compared with it is written `datetime'…'`.
+          'Edm.DateTime',
         ),
       datedifference: (other: unknown, unit: string) =>
         wrapField<number>(
-          `datedifference(${expr}, ${formatLiteral(other, ctx, expr)}, '${dateUnit(unit, `${expr}:datedifference.unit`)}')`,
+          `datedifference(${expr}, ${formatComparand(other, ctx, expr, 'Edm.DateTime')}, '${dateUnit(unit, `${expr}:datedifference.unit`)}')`,
           ctx,
+          NUMERIC,
         ),
       isof: (typeName: string) => makeFilter(`isof(${expr}, ${formatLiteral(typeName, ctx, expr)})`),
       cast: (typeName: string) => wrapField<string>(`cast(${expr}, ${formatLiteral(typeName, ctx, expr)})`, ctx),

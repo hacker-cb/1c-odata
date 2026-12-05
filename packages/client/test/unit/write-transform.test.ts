@@ -1,7 +1,8 @@
 import { InvalidArgumentError } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
+import { OneCDateTime } from '../../src/one-c-datetime.js'
 import type { EntitySchema, MetadataIndex } from '../../src/validate.js'
-import { serializeWriteBody, splitValueStorages, transformDatesToWire } from '../../src/write-transform.js'
+import { serializeWriteBody, splitValueStorages, transformToWire } from '../../src/write-transform.js'
 
 const TZ = 'Europe/Moscow'
 
@@ -30,37 +31,56 @@ const baseMetadata: MetadataIndex = {
   entitySetToType: { Document_X: 'Document_X' },
 }
 
-describe('transformDatesToWire — dateMode=date', () => {
+describe('transformToWire — by the declared types (#368)', () => {
   it('converts Date instance to ISO in server tz', () => {
-    const out = transformDatesToWire({ Date: new Date('2025-03-15T12:00:00Z') }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ Date: new Date('2025-03-15T12:00:00Z') }, documentX, TZ, baseMetadata)
     // 12:00 UTC + 3h Moscow = 15:00 local
     expect(out.Date).toBe('2025-03-15T15:00:00')
   })
 
   it('converts null to ONEC_EMPTY_DATE sentinel', () => {
-    const out = transformDatesToWire({ Date: null }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ Date: null }, documentX, TZ, baseMetadata)
     expect(out.Date).toBe('0001-01-01T00:00:00')
   })
 
   it('omits undefined fields from output', () => {
-    const out = transformDatesToWire({ Date: undefined, Сумма: 100 }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ Date: undefined, Сумма: 100 }, documentX, TZ, baseMetadata)
     expect(out).not.toHaveProperty('Date')
     expect(out.Сумма).toBe(100)
   })
 
   it('passes through string DateTime value (user already formatted)', () => {
-    const out = transformDatesToWire({ Date: '2025-03-15T15:00:00' }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ Date: '2025-03-15T15:00:00' }, documentX, TZ, baseMetadata)
     expect(out.Date).toBe('2025-03-15T15:00:00')
   })
 
-  it('passes non-DateTime fields unchanged', () => {
-    const out = transformDatesToWire({ Сумма: 100, Ref_Key: 'guid' }, documentX, TZ, baseMetadata, 'date')
-    expect(out.Сумма).toBe(100)
-    expect(out.Ref_Key).toBe('guid')
+  it('writes a number and a GUID as they are, and a OneCDateTime as its wire text', () => {
+    const out = transformToWire(
+      { Сумма: 100, Ref_Key: '00000000-0000-0000-0000-0000000000a1', Date: OneCDateTime.of(2025, 3, 15, 15) },
+      documentX,
+      TZ,
+      baseMetadata,
+    )
+    expect(out).toEqual({ Сумма: 100, Ref_Key: '00000000-0000-0000-0000-0000000000a1', Date: '2025-03-15T15:00:00' })
+  })
+
+  it('refuses a value of another kind than its type takes, by its path', () => {
+    const refused = (body: Record<string, unknown>) => {
+      try {
+        transformToWire(body, documentX, TZ, baseMetadata)
+      } catch (e) {
+        return e as InvalidArgumentError
+      }
+      throw new Error('expected a refusal')
+    }
+    expect(refused({ Сумма: 'abc' }).argument).toBe('Сумма')
+    expect(refused({ Ref_Key: 'guid' }).argument).toBe('Ref_Key')
+    expect(refused({ Товары: [{ LineNumber: 1 }, { LineNumber: 1.5 }] }).argument).toBe('Товары[1].LineNumber')
+    expect(refused({ Date: '2025-03-15' }).argument).toBe('Date')
   })
 
   it('recurses into tabular array, converting nested DateTime fields', () => {
-    const out = transformDatesToWire(
+    const out = transformToWire(
       {
         Date: new Date('2025-03-15T12:00:00Z'),
         Товары: [
@@ -71,12 +91,13 @@ describe('transformDatesToWire — dateMode=date', () => {
       documentX,
       TZ,
       baseMetadata,
-      'date',
     )
     expect(out.Date).toBe('2025-03-15T15:00:00')
     const rows = out.Товары as Record<string, unknown>[]
     expect(rows[0]?.ДатаОтгрузки).toBe('2025-03-16T12:00:00')
     expect(rows[1]?.ДатаОтгрузки).toBe('0001-01-01T00:00:00')
+    // LineNumber is an Edm.Int64: its decimal string.
+    expect(rows.map((r) => r.LineNumber)).toEqual(['1', '2'])
   })
 })
 
@@ -180,37 +201,44 @@ describe('splitValueStorages — a storage read back is written by its halves (#
   })
 })
 
-describe('transformDatesToWire — leaves ValueStorages to splitValueStorages', () => {
+describe('transformToWire — leaves ValueStorages to splitValueStorages', () => {
   it('passes a grouped value through untouched', () => {
     const schema: EntitySchema = {
       properties: { Файл: { type: 'Edm.Stream', nullable: true } },
       valueStorages: ['Файл'],
     }
     const grouped = { contentType: 'image/png', base64Data: 'aGk=' }
-    expect(transformDatesToWire({ Файл: grouped }, schema, TZ, baseMetadata, 'date')).toEqual({ Файл: grouped })
+    expect(transformToWire({ Файл: grouped }, schema, TZ, baseMetadata)).toEqual({ Файл: grouped })
   })
 })
 
-describe('transformDatesToWire — dateMode=string', () => {
-  it('is no-op in string mode (full passthrough)', () => {
-    const obj = { Date: new Date('2025-03-15T12:00:00Z'), Сумма: 100 }
-    const out = transformDatesToWire(obj, documentX, TZ, baseMetadata, 'string')
-    expect(out).toBe(obj) // same reference
+describe('transformToWire — a body that serializes itself', () => {
+  it('is what its toJSON returns, read once and written by the schema as any body', () => {
+    let calls = 0
+    const obj = {
+      Date: new Date('2025-03-15T12:00:00Z'),
+      toJSON: () => {
+        calls++
+        return { Date: new Date('2025-03-15T12:00:00Z') }
+      },
+    }
+    expect(transformToWire(obj, documentX, TZ, baseMetadata)).toEqual({ Date: '2025-03-15T15:00:00' })
+    expect(calls).toBe(1)
   })
 })
 
-describe('transformDatesToWire — fields missing from the schema', () => {
+describe('transformToWire — fields missing from the schema', () => {
   // 0.14 (#367): no type is guessed for a field the schema does not declare — it is left as given, and
   // `serializeWriteBody` refuses it by its path.
   it('leaves an undeclared field as given — a Date is not converted', () => {
     const when = new Date('2025-03-15T12:00:00Z')
-    const out = transformDatesToWire({ НоваяДата: when, НовоеЧисло: 5 }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ НоваяДата: when, НовоеЧисло: 5 }, documentX, TZ, baseMetadata)
     expect(out.НоваяДата).toBe(when)
     expect(out.НовоеЧисло).toBe(5)
   })
 
   it('does NOT sentinel null in an undeclared field', () => {
-    const out = transformDatesToWire({ НоваяДата: null }, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire({ НоваяДата: null }, documentX, TZ, baseMetadata)
     expect(out.НоваяДата).toBeNull()
   })
 })
@@ -261,17 +289,20 @@ describe('serializeWriteBody', () => {
   })
 })
 
-describe('transformDatesToWire — a `__proto__` key is written as the payload’s own field (#275)', () => {
+describe('transformToWire — a `__proto__` key is written as the payload’s own field (#275)', () => {
   it('keeps the field and the Object prototype, at the top and in a tabular row', () => {
     const body = JSON.parse('{"__proto__":{"x":1},"Сумма":1,"Товары":[{"__proto__":{"y":1},"LineNumber":1}]}')
-    const out = transformDatesToWire(body, documentX, TZ, baseMetadata, 'date')
+    const out = transformToWire(body, documentX, TZ, baseMetadata)
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype)
     expect(Object.keys(out)).toEqual(['__proto__', 'Сумма', 'Товары'])
     expect((out as { x?: unknown }).x).toBeUndefined()
     const row = (out.Товары as Record<string, unknown>[])[0] as Record<string, unknown>
     expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
     expect((row as { y?: unknown }).y).toBeUndefined()
-    expect(JSON.stringify(out)).toBe('{"__proto__":{"x":1},"Сумма":1,"Товары":[{"__proto__":{"y":1},"LineNumber":1}]}')
+    // LineNumber is an Edm.Int64: its decimal string (#368).
+    expect(JSON.stringify(out)).toBe(
+      '{"__proto__":{"x":1},"Сумма":1,"Товары":[{"__proto__":{"y":1},"LineNumber":"1"}]}',
+    )
   })
 })
 

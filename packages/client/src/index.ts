@@ -7,7 +7,7 @@ export { DEFAULT_RETRY_POLICY } from './client/options.js'
 export { ODataV3Client, type ODataV3ClientOptions } from './client/v3-client.js'
 export { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './client/v3-handles.js'
 export { V3QueryBuilder } from './client/v3-query.js'
-export type { Connection, DataShape, DateMode, Int64Mode } from './connection.js'
+export type { Connection, DataShape, DecimalMode, Int64Mode } from './connection.js'
 export {
   connectionAuth,
   DEFAULT_SHAPE,
@@ -42,6 +42,7 @@ export type { ODataV3FunctionsBase, WithInstanceRef } from './functions.js'
 export type { ConsoleHookOptions } from './hooks/console.js'
 export { consoleHook } from './hooks/console.js'
 export type { RequestEvent, RequestHooks, ResponseEvent } from './hooks/types.js'
+export { OneCDateTime } from './one-c-datetime.js'
 export { parseMetadataIndex } from './parse-metadata-index.js'
 export type { QueryState } from './query/builder.js'
 export { QueryBuilder } from './query/builder.js'

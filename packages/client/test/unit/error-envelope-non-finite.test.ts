@@ -96,15 +96,19 @@ describe('an odata.error envelope in a 2xx body (#301)', () => {
   })
 
   it('a null odata.error is no envelope — as the error mapping of a non-2xx reads it', () => {
-    expect(parseV3Single(JSON.stringify({ 'odata.error': null, Ref_Key: 'a' }), PARSE)).toEqual({
+    expect(
+      parseV3Single(JSON.stringify({ 'odata.error': null, Ref_Key: '00000000-0000-0000-0000-0000000000a1' }), PARSE),
+    ).toEqual({
       'odata.error': null,
-      Ref_Key: 'a',
+      Ref_Key: '00000000-0000-0000-0000-0000000000a1',
     })
   })
 
   it('an entity without the key reads as before', () => {
-    expect(parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: 'a' }), PARSE)).toEqual({
-      Ref_Key: 'a',
+    expect(
+      parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: '00000000-0000-0000-0000-0000000000a1' }), PARSE),
+    ).toEqual({
+      Ref_Key: '00000000-0000-0000-0000-0000000000a1',
     })
   })
 })
@@ -229,8 +233,9 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
       .create({ Товары: [{ Количество: 1 }, { Количество: 1 / 0 }] })
       .catch((e: unknown) => e)
     expect(err).toBeInstanceOf(InvalidArgumentError)
+    // The field's type refuses it first (#368): an Edm.Double takes a finite number.
     expect((err as InvalidArgumentError).message).toBe(
-      'Cannot write Infinity in field "Товары[1].Количество": JSON has no such number, and it would reach 1С as null',
+      'Cannot write field "Товары[1].Количество": Edm.Double takes a finite number or a decimal string, got number Infinity',
     )
     expect((err as InvalidArgumentError).argument).toBe('Товары[1].Количество')
     await expect(client.entity('Document_X', key).patch({ Курсы: [1, Number.NaN] })).rejects.toThrow('field "Курсы[1]"')

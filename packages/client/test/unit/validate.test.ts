@@ -124,7 +124,7 @@ describe('validateEntity — any other name reads as before', () => {
   })
 })
 
-describe('validateEntity — missing and dateMode (#295)', () => {
+describe('validateEntity — missing, and a null date (#295, #368)', () => {
   const schema: EntitySchema = {
     properties: {
       Code: { type: 'Edm.String', nullable: false, maxLength: 3 },
@@ -161,14 +161,10 @@ describe('validateEntity — missing and dateMode (#295)', () => {
     })
   })
 
-  it("a null Edm.DateTime is no issue with dateMode 'date', one with 'string' or none", () => {
+  it('a null Edm.DateTime is no issue: the write sends it as the empty date of 1С (0.14 — no dateMode)', () => {
     const body = { Code: 'Y', Description: 'd', Дата: null }
-    expect(validateEntity(body, schema, { dateMode: 'date' })).toEqual({ ok: true })
-    expect(validateEntity(body, schema, { dateMode: 'string' })).toEqual({
-      ok: false,
-      errors: [{ kind: 'required', field: 'Дата' }],
-    })
-    expect(validateEntity(body, schema)).toEqual({ ok: false, errors: [{ kind: 'required', field: 'Дата' }] })
+    expect(validateEntity(body, schema)).toEqual({ ok: true })
+    expect(validateEntity(body, schema, { missing: 'required' })).toEqual({ ok: true })
   })
 
   it('without options, a missing required field is an issue, as before', () => {

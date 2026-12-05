@@ -228,9 +228,9 @@ describe('an overwrite keeps the stored shape (#256)', () => {
   })
 
   it('a shape given replaces it', async () => {
-    const dateMode = { dateMode: 'string' } as const
-    await upsertConnection({ ...base, dataDir: dir, name: 'trade', overwrite: true, shape: dateMode })
-    expect(loadConfig(dir).connections.trade?.shape).toEqual(dateMode)
+    const decimalMode = { decimalMode: 'string' } as const
+    await upsertConnection({ ...base, dataDir: dir, name: 'trade', overwrite: true, shape: decimalMode })
+    expect(loadConfig(dir).connections.trade?.shape).toEqual(decimalMode)
   })
 })
 

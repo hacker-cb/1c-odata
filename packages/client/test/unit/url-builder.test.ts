@@ -1,10 +1,32 @@
 import { runInNewContext } from 'node:vm'
 import { InvalidArgumentError, QueryBuilder } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
+import { OneCDateTime } from '../../src/one-c-datetime.js'
 import { buildV3CollectionUrl, buildV3CountUrl, buildV3KeyUrl, type EntityKey } from '../../src/url-builder.js'
+import type { EntitySchema } from '../../src/validate.js'
+
+/** The key fields the tests use, each with the type 1С declares for it — a composite key is written by them (#368). */
+const KEY_SCHEMA: EntitySchema = {
+  properties: Object.fromEntries(
+    Object.entries({
+      Ref_Key: 'Edm.Guid',
+      LineNumber: 'Edm.Int64',
+      Period: 'Edm.DateTime',
+      Валюта_Key: 'Edm.Guid',
+      Recorder: 'Edm.String',
+      Recorder_Type: 'Edm.String',
+      Code: 'Edm.String',
+      Валюта: 'Edm.String',
+      НомерСообщения: 'Edm.Int32',
+      Исходящее: 'Edm.Boolean',
+      ЕстьОшибка: 'Edm.Boolean',
+      Курс: 'Edm.Double',
+    }).map(([name, type]) => [name, { type, nullable: false }]),
+  ),
+}
 
 /** A keyed URL for a connection in Europe/Moscow. */
-const keyUrl = (base: string, set: string, key: EntityKey) => buildV3KeyUrl(base, set, key, 'Europe/Moscow')
+const keyUrl = (base: string, set: string, key: EntityKey) => buildV3KeyUrl(base, set, key, 'Europe/Moscow', KEY_SCHEMA)
 
 const base = 'http://1c.test/odata/standard.odata'
 
@@ -83,12 +105,13 @@ describe('V3 URL builder', () => {
     )
   })
 
-  it('builds keyed URL with composite key (Recorder + Recorder_Type)', () => {
+  it("builds keyed URL with composite key (Recorder + Recorder_Type) by the fields' types (#368)", () => {
     const url = keyUrl(base, 'AccumulationRegister_X', {
       Recorder: '818ed18b-76c9-11e4-8918-003048663bbb',
       Recorder_Type: 'StandardODATA.Document_X',
     })
-    expect(url).toContain("Recorder=guid'818ed18b-76c9-11e4-8918-003048663bbb'")
+    // 1С declares Recorder an Edm.String (a reference of composite type): a quoted string, never a GUID read off its look.
+    expect(url).toContain("Recorder='818ed18b-76c9-11e4-8918-003048663bbb'")
     expect(url).toContain("Recorder_Type='StandardODATA.Document_X'")
   })
 
@@ -107,8 +130,8 @@ describe('V3 URL builder', () => {
       Period: '2025-01-01T00:00:00',
       Code: "A&B C?D)'E",
     })
-    // A string stays a quoted string literal — 1С converts it to the field's type (#194).
-    expect(url).toContain("Period='2025-01-01T00%3A00%3A00'")
+    // A field is written by its type (#368): the wire text of an Edm.DateTime as `datetime'…'`, a string quoted.
+    expect(url).toContain("Period=datetime'2025-01-01T00:00:00'")
     expect(url).toContain("Code='A%26B%20C%3FD)''E'")
   })
 
@@ -194,7 +217,7 @@ describe('V3 URL builder — entity keys cannot rewrite the path', () => {
     expect(() => keyUrl(base, 'Catalog_X', key)).toThrow(InvalidArgumentError)
   })
 
-  it('writes composite-key values by JS type, as the 1С docs show them (#194)', () => {
+  it('writes composite-key values by the types the schema declares, as the 1С docs show them (#194, #368)', () => {
     const period = new Date('2024-12-31T21:00:00Z') // 2025-01-01 00:00 in Moscow
     expect(keyUrl(base, 'InformationRegister_X', { Period: period, Валюта_Key: G })).toContain(
       `(Period=datetime'2025-01-01T00:00:00',Валюта_Key=guid'${G}')`,
@@ -202,14 +225,18 @@ describe('V3 URL builder — entity keys cannot rewrite the path', () => {
     expect(keyUrl(base, 'Document_X_Товары', { Ref_Key: G, LineNumber: 1 })).toContain(
       `(Ref_Key=guid'${G}',LineNumber=1)`,
     )
-    expect(keyUrl(base, 'Document_X_Товары', { Ref_Key: G, LineNumber: 12345678901234567890n })).toContain(
-      'LineNumber=12345678901234567890)',
+    expect(keyUrl(base, 'Document_X_Товары', { Ref_Key: G, LineNumber: 9223372036854775807n })).toContain(
+      'LineNumber=9223372036854775807)',
     )
     expect(keyUrl(base, 'InformationRegister_X', { НомерСообщения: 1, Исходящее: false, ЕстьОшибка: true })).toContain(
       '(НомерСообщения=1,Исходящее=false,ЕстьОшибка=true)',
     )
-    // A string number is still a string literal.
-    expect(keyUrl(base, 'Document_X_Товары', { LineNumber: '1' })).toContain("(LineNumber='1')")
+    // A decimal string in an Edm.Int64 field is the number it writes; a GUID string in an Edm.String field a string.
+    expect(keyUrl(base, 'Document_X_Товары', { LineNumber: '1' })).toContain('(LineNumber=1)')
+    expect(keyUrl(base, 'InformationRegister_X', { Code: G })).toContain(`(Code='${G}')`)
+    // EntityKey's type does not list OneCDateTime yet: cast.
+    const clock = OneCDateTime.of(2025, 1, 1) as unknown as Date
+    expect(keyUrl(base, 'InformationRegister_X', { Period: clock })).toContain("(Period=datetime'2025-01-01T00:00:00')")
   })
 
   it('writes a Date from another realm, by its own time value (#194)', () => {
@@ -232,7 +259,7 @@ describe('V3 URL builder — entity keys cannot rewrite the path', () => {
       "(Period=datetime'0999-05-01T00:00:00')", // Moscow local mean time then: +02:30:17
     )
     expect(() => keyUrl(base, 'InformationRegister_X', { Period: new Date('9999-12-31T22:00:00Z') })).toThrow(
-      'Composite-key field Period: Date 9999-12-31T22:00:00.000Z falls in year 10000',
+      /Composite-key field Period must be a date-time of 1С \(Date 9999-12-31T22:00:00\.000Z falls in year 10000/,
     )
     try {
       keyUrl(base, 'InformationRegister_X', { Period: new Date('0000-06-01T00:00:00Z') })
@@ -245,18 +272,20 @@ describe('V3 URL builder — entity keys cannot rewrite the path', () => {
 
   it('writes a Date key in the connection serverTimezone, milliseconds kept', () => {
     const period = new Date('2025-07-01T09:30:00.250Z')
-    expect(buildV3KeyUrl(base, 'InformationRegister_X', { Period: period }, 'America/New_York')).toContain(
+    expect(buildV3KeyUrl(base, 'InformationRegister_X', { Period: period }, 'America/New_York', KEY_SCHEMA)).toContain(
       "(Period=datetime'2025-07-01T05:30:00.250')",
     )
   })
 
   it.each([
-    ['an invalid Date', new Date(Number.NaN), 'invalid Date'],
-    ['a non-finite number', Number.POSITIVE_INFINITY, 'finite number'],
-    ['null', null, 'must be a string, number, bigint, boolean or Date'],
-    ['an object', { a: 1 }, 'must be a string, number, bigint, boolean or Date'],
-  ])('rejects %s as a composite-key value', (_name, value, why) => {
-    const key = { Period: value } as unknown as EntityKey
+    ['an invalid Date', 'Period', new Date(Number.NaN), 'needs a valid Date'],
+    ['a non-finite number', 'Курс', Number.POSITIVE_INFINITY, 'a finite number or a decimal string'],
+    ['null', 'Period', null, 'has no value'],
+    ['an object', 'Period', { a: 1 }, 'must be a OneCDateTime, its wire text or a Date'],
+    ['a string in an Edm.Boolean', 'Исходящее', 'false', 'must be a boolean'],
+    ['a field outside the schema', 'Нет', 1, 'not a field of the entity in the schema'],
+  ])('rejects %s as a composite-key value', (_name, field, value, why) => {
+    const key = { [field]: value } as unknown as EntityKey
     expect(() => keyUrl(base, 'InformationRegister_X', key)).toThrow(InvalidArgumentError)
     expect(() => keyUrl(base, 'InformationRegister_X', key)).toThrow(why)
     try {
@@ -282,8 +311,8 @@ describe('V3 URL builder — entity keys cannot rewrite the path', () => {
     expect(keyUrl(base, 'Catalog_X', G)).toBe(
       `${base}/Catalog_X(guid'${G}')?%24format=application%2Fjson%3Bodata%3Dnometadata`,
     )
-    expect(keyUrl(base, 'InformationRegister_X', { Recorder: G, Валюта: "a/b'c" })).toContain(
-      `(Recorder=guid'${G}',Валюта='a%2Fb''c')`,
+    expect(keyUrl(base, 'InformationRegister_X', { Валюта_Key: G, Валюта: "a/b'c" })).toContain(
+      `(Валюта_Key=guid'${G}',Валюта='a%2Fb''c')`,
     )
   })
 
