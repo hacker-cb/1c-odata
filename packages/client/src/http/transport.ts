@@ -156,11 +156,14 @@ async function prepareRequest(
   }
   const combined = AbortSignal.any(signals)
 
+  // The headers asked for, read once: the hooks' event gets a copy, the scrub
+  // (below) keeps the credentials among them.
+  const askedHeaders = { ...config.headers }
   // Build the RequestEvent for hooks
   let reqEvent: RequestEvent = {
     method: config.method,
     url: config.url,
-    headers: { ...config.headers },
+    headers: { ...askedHeaders },
     ...(config.body !== undefined ? { body: config.body } : {}),
     signal: combined,
   }
@@ -190,7 +193,7 @@ async function prepareRequest(
     // for the transport: the fetch, the method the trace records and the
     // request an error reports are the snapshot's.
     wire = readWire(reqEvent)
-    scrub = scrubFor(config.headers, wire)
+    scrub = scrubFor(askedHeaders, wire)
     if (trace) trace.method = wire.method
     // An event refusing the signal — frozen, or a setter ignoring the write —
     // is replaced for the later hooks by a copy.
@@ -263,6 +266,7 @@ async function send(fetch: FetchLike | undefined, wire: WireRequest, init: Reque
     r === null ||
     typeof r.status !== 'number' ||
     typeof r.headers?.forEach !== 'function' ||
+    typeof r.headers?.get !== 'function' ||
     typeof r.text !== 'function'
   ) {
     const err = new InvalidArgumentError('fetch must resolve to a Response', { argument: 'fetch', received: response })
@@ -799,7 +803,7 @@ export async function request(
         () => callOpts.hooks,
         timeoutSignal,
         timeoutMs,
-        fetchInit.signal,
+        signal,
         trace,
         callController,
         scrub,
@@ -921,7 +925,7 @@ export async function requestStream(
         () => callOpts.hooks,
         timeoutSignal,
         timeoutMs,
-        fetchInit.signal,
+        signal,
         trace,
         callController,
         scrub,
@@ -945,11 +949,11 @@ export async function requestStream(
     try {
       // Read inside the try: a throwing `hooks` getter still releases the body.
       hooks = callOpts.hooks
-      await runStreamAfterResponse(hooks, reqEvent, resEvent, fetchInit.signal, trace)
+      await runStreamAfterResponse(hooks, reqEvent, resEvent, signal, trace)
     } catch (e) {
       // The caller never gets this response: release its connection.
       response.body?.cancel().catch(() => {})
-      if (!isAbort(e, fetchInit.signal)) {
+      if (!isAbort(e, signal)) {
         // The hook's own error reaches the caller unchanged; the call ends
         // here, and so does what the hook left running under req.signal.
         callController.abort(e)
@@ -966,7 +970,7 @@ export async function requestStream(
         () => hooks,
         timeoutSignal,
         timeoutMs,
-        fetchInit.signal,
+        signal,
         trace,
         callController,
         scrub,
@@ -991,7 +995,7 @@ export async function requestStream(
           () => callOpts.hooks,
           timeoutSignal,
           timeoutMs,
-          fetchInit.signal,
+          signal,
           trace,
           callController,
           scrub,

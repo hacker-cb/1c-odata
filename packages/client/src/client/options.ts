@@ -309,14 +309,18 @@ export function assertTimeout(value: unknown, argument: string): asserts value i
  */
 export function assertSignal(value: unknown, argument: string): asserts value is AbortSignal | undefined {
   if (value === undefined) return
-  // Exactly what the transport's `AbortSignal.any` will take — a real signal of
-  // this realm, not one that only looks like it (`Object.create(AbortSignal.prototype)`).
-  try {
-    AbortSignal.any([value as AbortSignal])
-    return
-  } catch {
-    throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
+  // What the transport's `AbortSignal.any` will take: a real signal of this
+  // realm — not one that only looks like it (`Object.create(AbortSignal.prototype)`),
+  // whose `aborted` getter throws on it.
+  if (value instanceof AbortSignal) {
+    try {
+      void value.aborted
+      return
+    } catch {
+      // Refused below.
+    }
   }
+  throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
 }
 
 /**

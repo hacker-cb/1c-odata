@@ -172,6 +172,47 @@ describe('ClientOptions.fetch (#360)', () => {
     expect(attempts).toBe(1)
   })
 
+  it('refuses a fetch result lacking the Response methods the client reads', async () => {
+    const half = { status: 200, text: async () => '{}', headers: { forEach: () => {} } }
+    const err = await client(async () => half as unknown as Response)
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)
+    expect((err as InvalidArgumentError).argument).toBe('fetch')
+  })
+
+  it('tells a timeout by the request signal, whatever the fetch did to init', async () => {
+    const fetch: FetchFn = (_url, init) => {
+      const signal = init.signal
+      delete init.signal
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+    const err = await client(fetch, { timeout: 20 })
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(TimeoutError)
+  })
+
+  it('keeps the schema options an options object answers through its prototype', () => {
+    const index = { entitySetToType: {}, schemas: {} } as unknown as import('@1c-odata/client').MetadataIndex
+    class Opts {
+      baseUrl = base
+      auth = auth
+      serverTimezone = 'Europe/Moscow'
+      get metadataIndex() {
+        return index
+      }
+      get validateOnWrite() {
+        return true
+      }
+    }
+    const c = new ODataV3Client(new Opts())
+    expect(c.metadataIndex).toBe(index)
+  })
+
   it('refuses a fetch that is no function, at construction and at the transport', async () => {
     expect(() => client('fetch' as unknown as FetchFn)).toThrow(
       expect.objectContaining({ name: 'InvalidArgumentError', argument: 'opts.fetch' }),
@@ -398,6 +439,61 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
     expectClean(err.rawBody)
     expect(err.rawBody).not.toContain(other.header)
     expect(err.rawBody).not.toContain('second-secret')
+  })
+
+  it('in JSON.stringify and &apos; spellings of a password', async () => {
+    const quoted = BasicAuth({ username: 'robot', password: `pa"ss\\it's` })
+    const echo = `${JSON.stringify({ title: 'Bad gateway', password: `pa"ss\\it's` })} <p>pa&quot;ss\\it&apos;s</p>`
+    const err = (await new ODataV3Client({
+      baseUrl: base,
+      auth: quoted,
+      serverTimezone: 'Europe/Moscow',
+      fetch: async () => new Response(echo, { status: 502, headers: { 'content-type': 'application/problem+json' } }),
+    })
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expect(err.rawBody).not.toContain('pa\\"ss')
+    expect(err.rawBody).not.toContain('it&apos;s')
+    expect(err.rawBody?.match(/\[redacted\]/g)).toHaveLength(2)
+  })
+
+  it('quotes nothing of a non-JSON body that carried credentials in the parser cause', async () => {
+    const err = (await client(
+      async () =>
+        new Response(`${auth.header}${'x'.repeat(40)}`, {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expect((err.cause as SyntaxError).message).not.toContain(token.slice(0, 8))
+  })
+
+  it('classifies an envelope by the code as sent, even where it is a credential', async () => {
+    const body = JSON.stringify({ 'odata.error': { code: '-1', message: { lang: 'ru', value: 'Отказ' } } })
+    const err = await request(
+      { method: 'GET', url: `${base}/X`, headers: { Authorization: '-1' } },
+      { fetch: async () => new Response(body, { status: 500, headers: { 'content-type': 'application/json' } }) },
+    ).catch((e: unknown) => e)
+    expect((err as HTTPError).name).toBe('BusinessError')
+  })
+
+  it('still recognizes the IIS Invalid URL page where the password is a word of it', async () => {
+    const page =
+      '<html><head><title>Bad Request - Invalid URL</title></head><body>HTTP Error 400. The request URL is invalid.</body></html>'
+    const err = (await new ODataV3Client({
+      baseUrl: base,
+      auth: BasicAuth({ username: 'robot', password: 'html' }),
+      serverTimezone: 'Europe/Moscow',
+      fetch: async () => new Response(page, { status: 400, headers: { 'content-type': 'text/html' } }),
+    })
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expect(err.message).toContain('IIS rejected the request URL')
   })
 
   it('scrubs the header a beforeRequest hook sent, not the one it replaced', async () => {

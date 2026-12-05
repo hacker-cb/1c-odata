@@ -17,9 +17,10 @@
  *   replace ordinary text all over the message.
  *
  * Each is replaced by {@link REDACTED}, as written and in the spellings a body
- * commonly gives it ({@link spellings}): `/` escaped as `\/`; JSON `\uXXXX`
- * escapes of non-ASCII and HTML-sensitive characters; HTML named or numeric
- * entities. A spelling mixing these forms is not recognised. The user name
+ * commonly gives it ({@link spellings}): `/` escaped as `\/`; `"` and `\`
+ * escaped as `JSON.stringify` does; JSON `\uXXXX` escapes of non-ASCII and
+ * HTML-sensitive characters; HTML named (`&#39;` or `&apos;` for `'`) or
+ * numeric entities. A spelling mixing these forms is not recognised. The user name
  * alone is no secret and stays. Nothing else is touched: other headers, the
  * request URL (the client never puts credentials there — `assertServiceRoot`
  * refuses them; a URL a `beforeRequest` hook sets is the hook's), an error's
@@ -83,18 +84,22 @@ const hex4 = (c: string, upper: boolean): string => {
 
 /**
  * `secret` as written, and as a JSON or an HTML body commonly spells it: `/`
- * as `\/`; every non-ASCII or HTML-sensitive character as `\uXXXX` (upper- or
- * lower-case hex); `& < > " '` as named entities; every non-ASCII character
- * and `& < > " ' /` as `&#xHH;` (either case) or `&#NN;`.
+ * as `\/`; as `JSON.stringify` writes it (`"`, `\`, control characters
+ * escaped); every non-ASCII or HTML-sensitive character as `\uXXXX` (upper-
+ * or lower-case hex); `& < > " '` as named entities (`'` as `&#39;` or
+ * `&apos;`); every non-ASCII character and `& < > " ' /` as `&#xHH;` (either
+ * case) or `&#NN;`.
  */
 function spellings(secret: string): string[] {
   const codePoint = (c: string): number => c.codePointAt(0) ?? 0
   return [
     secret,
     secret.replaceAll('/', '\\/'),
+    JSON.stringify(secret).slice(1, -1),
     secret.replace(JSON_ESCAPED, (c) => `\\u${hex4(c, true)}`),
     secret.replace(JSON_ESCAPED, (c) => `\\u${hex4(c, false)}`),
     secret.replace(/[&<>"']/g, (c) => HTML_NAMED[c] ?? c),
+    secret.replace(/[&<>"']/g, (c) => (c === "'" ? '&apos;' : (HTML_NAMED[c] ?? c))),
     secret.replace(HTML_ESCAPED, (c) => `&#x${codePoint(c).toString(16).toUpperCase()};`),
     secret.replace(HTML_ESCAPED, (c) => `&#x${codePoint(c).toString(16)};`),
     secret.replace(HTML_ESCAPED, (c) => `&#${codePoint(c)};`),
@@ -111,12 +116,19 @@ function escapeRegExp(s: string): string {
  * where it carried none. A value joined from several (`Headers` joins repeated
  * ones with `, `) is taken whole and part by part. One pass over the text, the
  * longest secret matching at a place winning, so a marker never lands inside
- * another.
+ * another. Built on first use: a request that ends in no error pays for
+ * nothing but holding the values.
  */
 export function credentialScrub(authorizations: readonly string[]): Scrub {
-  const values = authorizations.flatMap((v) => (v.includes(',') ? [v, ...v.split(',')] : [v]))
-  const secrets = [...new Set(values.flatMap(secretsOf).flatMap(spellings))].sort((a, b) => b.length - a.length)
-  if (secrets.length === 0) return noScrub
-  const pattern = new RegExp(secrets.map(escapeRegExp).join('|'), 'g')
-  return (text) => text.replace(pattern, REDACTED)
+  const unique = [...new Set(authorizations)]
+  if (unique.every((v) => v.trim() === '')) return noScrub
+  let pattern: RegExp | undefined
+  return (text) => {
+    if (pattern === undefined) {
+      const values = unique.flatMap((v) => (v.includes(',') ? [v, ...v.split(',')] : [v]))
+      const secrets = [...new Set(values.flatMap(secretsOf).flatMap(spellings))].sort((a, b) => b.length - a.length)
+      pattern = new RegExp(secrets.map(escapeRegExp).join('|'), 'g')
+    }
+    return text.replace(pattern, REDACTED)
+  }
 }

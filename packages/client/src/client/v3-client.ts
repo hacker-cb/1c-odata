@@ -144,7 +144,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
 
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
-    const { baseUrl, auth, serverTimezone, shape, timeout, signal, fetch } = opts
+    const { baseUrl, auth, serverTimezone, shape, timeout, signal, fetch, metadataIndex, validateOnWrite } = opts
     // The rules `validateConnection` applies to a Connection, from the same
     // helpers, so a client built directly passes no less: a non-empty http(s)
     // URL with no whitespace at its ends, query, fragment — each would send
@@ -168,7 +168,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // a signal that is no AbortSignal left the timer holding the process (#356).
     assertSignal(signal, 'opts.signal')
     assertFetch(fetch, 'opts.fetch')
-    if (opts.validateOnWrite && opts.metadataIndex === undefined) {
+    if (validateOnWrite && metadataIndex === undefined) {
       throw new InvalidArgumentError(
         'validateOnWrite requires metadataIndex (fetchMetadataIndex from @1c-odata/metadata, or parseMetadataIndex for a cached one)',
         {
@@ -193,7 +193,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
       else (kept as Record<string, unknown>)[key] = value
     }
     this.opts = kept
-    this.v3Opts = rest
+    // The schema options as read above — an options object answering them
+    // through getters (its prototype's among them) is not read again.
+    const v3Opts: Omit<ODataV3ClientOptions, 'auth'> = { ...rest }
+    if (metadataIndex === undefined) delete v3Opts.metadataIndex
+    else v3Opts.metadataIndex = metadataIndex
+    if (validateOnWrite === undefined) delete v3Opts.validateOnWrite
+    else v3Opts.validateOnWrite = validateOnWrite
+    this.v3Opts = v3Opts
     this.#authHeader = header
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }
