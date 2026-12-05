@@ -4,12 +4,14 @@
 import {
   BasicAuth,
   buildMetadataIndex,
+  createClient,
   MetadataError,
   ODataV3Client,
   type ODataV3ClientOptions,
   OneCDateTime,
   parseMetadataIndex,
   SchemaMismatchError,
+  SchemaSource,
 } from '@1c-odata/client'
 import { describe, expect, it, vi } from 'vitest'
 import { INDEX_FORMAT_VERSION } from '../../../src/schema/fingerprint.js'
@@ -140,7 +142,14 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
     return { client, urls }
   }
 
-  const fail = (p: Promise<unknown>) => p.catch((e: unknown) => e) as Promise<SchemaMismatchError>
+  /** The error `p` rejects with — a test whose call resolves fails here, never passes on a missing key. */
+  const fail = (p: Promise<unknown>): Promise<SchemaMismatchError> =>
+    p.then(
+      () => {
+        throw new Error('expected the call to fail')
+      },
+      (e: unknown) => e as SchemaMismatchError,
+    )
 
   it('a register’s record set: { Recorder, Recorder_Type }, the key it declares', async () => {
     const { client } = clientAnswering(
@@ -255,6 +264,87 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
     const key = (await fail(client.entity('InformationRegister_R').create({}))).entityKey as Record<string, unknown>
     expect(Object.keys(key)).toEqual(['__proto__', 'Имя'])
     expect(Object.getOwnPropertyDescriptor(key, '__proto__')?.value).toBe('p')
+  })
+
+  it('an empty-date key field is ONEC_EMPTY_DATE, as a key writes it', async () => {
+    const { client } = clientAnswering(
+      { InformationRegister_R: { properties: { Period: 'Edm.DateTime', Имя: 'Edm.String' }, key: ['Period', 'Имя'] } },
+      { Period: '0001-01-01T00:00:00', Имя: 'a', Нет: 1 },
+    )
+    expect((await fail(client.entity('InformationRegister_R').create({}))).entityKey).toEqual({
+      Period: '0001-01-01T00:00:00',
+      Имя: 'a',
+    })
+  })
+
+  it('an enumeration key field is its member’s name', async () => {
+    const edmx = testEdmx({
+      sets: { InformationRegister_R: { properties: { Вид: 'ВидыЦен', Имя: 'Edm.String' }, key: ['Вид'] } },
+    })
+    const withEnum = edmx.replace(
+      '<EntityType Name="InformationRegister_R">',
+      '<EnumType Name="ВидыЦен" UnderlyingType="Edm.Int32"><Member Name="Оптовая"/></EnumType><EntityType Name="InformationRegister_R">',
+    )
+    const fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ Вид: 'Оптовая', Имя: 'a', Нет: 1 }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const client = new ODataV3Client({
+      baseUrl: 'http://example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 'pa55word' }),
+      serverTimezone: 'Europe/Moscow',
+      metadataIndex: buildMetadataIndex(withEnum),
+      fetch,
+    })
+    expect((await fail(client.entity('InformationRegister_R').create({}))).entityKey).toEqual({ Вид: 'Оптовая' })
+  })
+
+  it('a key entity(set, key) would refuse — a decimal text past a number — is none', async () => {
+    const { client } = clientAnswering(
+      { InformationRegister_R: { properties: { Доля: 'Edm.Decimal' }, key: ['Доля'] } },
+      { Доля: '1e309', Нет: 1 },
+      { shape: { decimalMode: 'string' } },
+    )
+    expect((await fail(client.entity('InformationRegister_R').create({}))).entityKey).toBeUndefined()
+  })
+
+  it('patch()/put() keep the call’s own key whatever the credentials (#375 r-db7e5dba U6)', async () => {
+    const { client } = clientAnswering(
+      { InformationRegister_R: { properties: { pa55word: 'Edm.String', Имя: 'Edm.String' }, key: ['pa55word'] } },
+      { pa55word: 'x', Имя: 'a', Нет: 1 },
+    )
+    const e = await fail(client.entity('InformationRegister_R', { pa55word: 'x' }).patch({ Имя: 'a' }))
+    expect(e.written).toBe(true)
+    expect(e.entityKey).toEqual({ pa55word: 'x' })
+  })
+
+  it('the key is read by the schema a refresh brought: a dimension added to the key is in it', async () => {
+    let sets: NonNullable<SchemaSpec['sets']> = {
+      InformationRegister_R: { properties: { Имя: 'Edm.String' }, key: ['Имя'] },
+    }
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/$metadata')) {
+        return new Response(testEdmx({ sets }), { headers: { 'content-type': 'application/xml' } })
+      }
+      return new Response(JSON.stringify({ Имя: 'a', Склад: 's', Нет: 1 }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const conn = {
+      baseUrl: 'http://example.test/odata',
+      auth: { username: 'u', password: 'pa55word' },
+      serverTimezone: 'Europe/Moscow',
+    }
+    const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
+    // The base gained a key dimension; `Нет` stays outside the schema after the refresh too.
+    sets = { InformationRegister_R: { properties: { Имя: 'Edm.String', Склад: 'Edm.String' }, key: ['Имя', 'Склад'] } }
+    const e = await fail(client.entity('InformationRegister_R').create({ Имя: 'a' }))
+    expect(e).toBeInstanceOf(SchemaMismatchError)
+    expect(e.entityKey).toEqual({ Имя: 'a', Склад: 's' })
   })
 
   it('a key quoting the credentials sent is not handed on (#364)', async () => {
