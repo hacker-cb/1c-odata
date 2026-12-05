@@ -48,6 +48,9 @@ export { verifyConnectivity, verifyReachability } from './connections.js'
 export { FileConnectionSource, type FileConnectionSourceOptions } from './file-connection-source.js'
 // Response limits.
 export { clampTop, DEFAULT_LIMITS, type Limits, resolveLimits } from './limits.js'
+// The file-backed schema store the local server keeps its schemas in between runs — for a host
+// that wants the same on its own disk (`new SchemaSource({ store: new FileSchemaStore({ dir }) })`).
+export { FileSchemaStore, type FileSchemaStoreOptions } from './schema-store.js'
 export { passwordEnvVar, type SecretSource, SecretStore } from './secret-store.js'
 // The uniform tool-result wrapper — so a scoped remote server can register its own
 // small read-only tools (e.g. a redacted, DB-aware `server_info`) with the same

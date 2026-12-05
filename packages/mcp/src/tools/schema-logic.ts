@@ -1,5 +1,5 @@
 import type { MetadataIndex } from '@1c-odata/client'
-import { classifyEntity, type EdmxModel, schemaOfType, tailName } from '@1c-odata/client/internal'
+import { classifyEntity, schemaOfType, tailName } from '@1c-odata/client/internal'
 
 /** Pure schema-query helpers shared by the schema tools — no I/O, easy to test. */
 
@@ -48,7 +48,10 @@ export interface EntityProperty {
 
 export interface EntityNavProp {
   name: string
-  targetType?: string
+  /** The EntityType its `$expand` brings — a local name, as `entityType` is. */
+  targetType: string
+  /** Present where it brings a collection of them (1С declares none). */
+  collection?: true
 }
 
 export interface EntityDescription {
@@ -63,11 +66,12 @@ export interface EntityDescription {
 }
 
 /**
- * Describe one entity by an entity-set OR entity-type name. Properties + value
- * storages come from the {@link MetadataIndex}; keys + navigation properties
- * from the {@link EdmxModel}. Throws when the name resolves to neither.
+ * Describe one entity by an entity-set OR entity-type name, from the
+ * {@link MetadataIndex} alone: properties, value storages, the key and the
+ * navigation properties — those of a register's virtual-table row among them,
+ * which the index derives. Throws when the name resolves to neither.
  */
-export function describeEntity(index: MetadataIndex, edmx: EdmxModel, entity: string): EntityDescription {
+export function describeEntity(index: MetadataIndex, entity: string): EntityDescription {
   // `entity` is a tool argument and these maps are plain objects: own keys only, so a key like
   // "__proto__"/"constructor" never resolves up the prototype chain. Schemas go through the client's own-key
   // lookup (the one the read and write paths use). A set is looked up by its own key alone, whether or not the
@@ -92,10 +96,10 @@ export function describeEntity(index: MetadataIndex, edmx: EdmxModel, entity: st
     nullable: p.nullable,
     ...(p.maxLength !== undefined ? { maxLength: p.maxLength } : {}),
   }))
-  const edmxType = edmx.entityTypes.find((t) => t.name === entityType)
-  const navigationProperties: EntityNavProp[] = (edmxType?.navigationProperties ?? []).map((np) => ({
-    name: np.name,
-    ...(np.resolvedTargetType !== undefined ? { targetType: np.resolvedTargetType } : {}),
+  const navigationProperties: EntityNavProp[] = Object.entries(schema?.navigation ?? {}).map(([navName, nav]) => ({
+    name: navName,
+    targetType: nav.type,
+    ...(nav.collection === true ? { collection: true as const } : {}),
   }))
 
   return {
@@ -103,7 +107,8 @@ export function describeEntity(index: MetadataIndex, edmx: EdmxModel, entity: st
     entityType,
     kind: classifyEntity(entityType),
     name: shortName(entityType),
-    keys: edmxType?.key ?? [],
+    // The EntityType's `<Key>` as the EDMX declares it (#375); a ComplexType — a virtual table's row — has none.
+    keys: [...(schema?.key ?? [])],
     properties,
     navigationProperties,
     valueStorages: schema?.valueStorages ?? [],

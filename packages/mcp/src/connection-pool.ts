@@ -1,28 +1,28 @@
 import {
   type Connection,
-  clientOptionsFromConnection,
-  connectionAuth,
+  createClient,
   type DataShape,
   InvalidArgumentError,
-  type MetadataIndex,
-  ODataV3Client,
+  type ODataV3Client,
+  SchemaSource,
+  type SchemaSourceOptions,
   validateConnection,
 } from '@1c-odata/client'
-import { buildMetadataIndexFromModel, type EdmxModel, fetchMetadataXml, parseEdmx } from '@1c-odata/client/internal'
+import { schemaKey } from '@1c-odata/client/internal'
 import { connectionLabel, type StoredConnection } from './config.js'
 import type { ConnectionSource } from './connection-source.js'
 import { DEFAULT_METADATA_TIMEOUT_MS } from './constants.js'
 import type { SecretSource } from './secret-store.js'
 
-/** A fully-resolved connection: schema artifacts + a ready client, cached together. */
+/**
+ * A fully-resolved connection: a ready client, bound to the pool's
+ * {@link SchemaSource}. Its schema is `client.schema` — the source's snapshot
+ * as of the read: a refresh reaches it without a new entry.
+ */
 export interface PoolEntry {
   name: string
   connection: Connection
-  /** Parsed EDMX — source of keys + navigation properties for `describe_entity`. */
-  edmx: EdmxModel
-  /** Runtime index — entity sets, property schemas, enums. */
-  index: MetadataIndex
-  /** Client wired with the index (date/Int64/ValueStorage handling). */
+  /** Client of the connection, reading by the source's current schema (date/Int64/ValueStorage handling). */
   client: ODataV3Client
 }
 
@@ -40,7 +40,7 @@ export interface ConnectionSummary {
    * password never comes from `ONEC_<NAME>_PASSWORD`, set or not.
    */
   addedBy?: 'agent'
-  /** Whether the schema has already been fetched into the in-memory cache. */
+  /** Whether a client of the connection as it now stands is ready in memory — its schema loaded. */
   loaded: boolean
 }
 
@@ -55,7 +55,8 @@ export interface ConnectionSummary {
 export interface ReadPool {
   get(name: string): Promise<PoolEntry>
   list(): Promise<ConnectionSummary[]>
-  refresh(name: string): void
+  /** Load the connection's schema from 1С again; the entry's client reads by it from its next call. */
+  refresh(name: string): Promise<PoolEntry>
 }
 
 /**
@@ -77,9 +78,18 @@ const SHAPE_KEYS = Object.keys({ int64Mode: true, decimalMode: true } satisfies 
 >
 
 export interface ConnectionPoolOptions {
-  /** `$metadata` download timeout (ms). 1С EDMX is 10+ MB on real bases. */
-  fetchTimeout?: number
+  /**
+   * The options of the {@link SchemaSource} the pool makes for its clients —
+   * a `store` to keep schemas between runs, `ttl`, `onEvent`, … — the
+   * `$metadata` download `timeout` {@link DEFAULT_METADATA_TIMEOUT_MS} where
+   * none is given. Its `fetch` (default `globalThis.fetch`, read at each
+   * request) is called with {@link ConnectionPool.abortDownloads}' signal
+   * joined to the request's.
+   */
+  schemas?: SchemaSourceOptions
 }
+
+type FetchLike = NonNullable<SchemaSourceOptions['fetch']>
 
 /**
  * The {@link Connection} a stored descriptor and its password make — the one
@@ -120,6 +130,9 @@ function descriptorKey(stored: StoredConnection): string {
   return JSON.stringify([baseUrl, auth.username, serverTimezone, sortedShape])
 }
 
+/** Why an entry is built: a first or changed connection, or a `refresh` — its schema loaded from 1С. */
+type BuildMode = 'get' | 'refresh'
+
 /** A cache slot: the entry (built or building) and what it was built from. */
 interface CacheSlot {
   entry: Promise<PoolEntry>
@@ -137,11 +150,13 @@ interface CacheSlot {
 const MAX_SOURCE_READS = 3
 
 /**
- * Lazily resolves connections into ready clients and caches the schema in
- * memory. The first access to a connection downloads `$metadata` ONCE and
- * derives both the {@link EdmxModel} (keys/navigation) and the
- * {@link MetadataIndex} (sets/properties/enums) from the same XML — no double
- * fetch of a multi-megabyte payload.
+ * Lazily resolves connections into ready clients. The schemas are a
+ * {@link SchemaSource}'s — keyed by service root and user name, kept in
+ * memory (and, given a store, between runs), one download shared by every
+ * call waiting on it, refreshed past its `ttl` in the background. A client is
+ * bound to the source (`createClient`): a refresh reaches it at its next call,
+ * and a change of the connection's `shape` or password builds a new client
+ * on the schema in memory, with no download.
  *
  * Where connections and secrets come from is abstracted behind a
  * {@link ConnectionSource}: the local stdio server injects a
@@ -158,20 +173,52 @@ const MAX_SOURCE_READS = 3
  * is unchanged: a keychain that is locked or briefly unreachable reads as no
  * password, and must not break a connection that works. The price: a password
  * another process deleted while the descriptor stands keeps working here until
- * the entry is rebuilt (a descriptor change, {@link refresh}, a restart).
+ * the entry is rebuilt (a descriptor change, {@link forget}, a restart).
  */
 export class ConnectionPool implements ReadPool {
   private readonly source: ConnectionSource
-  private readonly fetchTimeout: number
+  /** The schemas of every connection — the pool's own source, its downloads abortable (#233). */
+  readonly schemas: SchemaSource
   private readonly cache = new Map<string, CacheSlot>()
   /** The signal of the `$metadata` downloads started since the last {@link abortDownloads}. */
   private downloads = new AbortController()
   /** The builds still in flight — what {@link abortDownloads} drops from the cache. */
   private readonly building = new Set<Promise<PoolEntry>>()
+  /** The schema keys the pool's clients were built for, with a connection to forget each by. */
+  private readonly schemaKeys = new Map<string, Pick<Connection, 'baseUrl' | 'auth'>>()
+  /** The `fetch` the downloads go through — `ConnectionPoolOptions.schemas.fetch`, else `globalThis.fetch`. */
+  private readonly fetch: FetchLike | undefined
 
   constructor(source: ConnectionSource, opts: ConnectionPoolOptions = {}) {
     this.source = source
-    this.fetchTimeout = opts.fetchTimeout ?? DEFAULT_METADATA_TIMEOUT_MS
+    const { fetch, ...rest } = opts.schemas ?? {}
+    this.fetch = fetch
+    // A load the pool's clients start — past `ttl`, for a reply that departs from the schema — under the
+    // signal of the moment of each attempt; the pool's own loads name theirs ({@link loadFetch}).
+    this.schemas = new SchemaSource({
+      timeout: DEFAULT_METADATA_TIMEOUT_MS,
+      ...rest,
+      fetch: (url, init) => this.download(url, init, this.downloads.signal),
+    })
+  }
+
+  /**
+   * The `fetch` of a load the pool starts under `signal` — every attempt of
+   * it, the one after a store miss or a pause between retries included, ends
+   * once {@link abortDownloads} aborts that signal.
+   */
+  private loadFetch(signal: AbortSignal): FetchLike {
+    return (url, init) => this.download(url, init, signal)
+  }
+
+  /** A `$metadata` request, ended by `signal` too. */
+  private download(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    const own = init.signal
+    return (this.fetch ?? globalThis.fetch)(url, {
+      ...init,
+      signal: own === null || own === undefined ? signal : AbortSignal.any([own, signal]),
+    })
   }
 
   /**
@@ -184,6 +231,7 @@ export class ConnectionPool implements ReadPool {
     const bases = await this.source.listBases()
     const listed = new Set(bases.map((c) => c.name))
     for (const name of this.cache.keys()) if (!listed.has(name)) this.cache.delete(name)
+    this.releaseSchemas(bases)
     // Sort here (not in the source) so every source yields a stable ordering.
     // Each password source may hit the keychain/DB independently — fan out.
     const summaries = await Promise.all(
@@ -226,18 +274,47 @@ export class ConnectionPool implements ReadPool {
    * built from anything else is replaced (see the class doc, #274).
    */
   async get(name: string): Promise<PoolEntry> {
-    // Taken before the source reads: a call still reading when abortDownloads runs fails with the rest.
+    return this.resolve(name, 'get')
+  }
+
+  /**
+   * Load `name`'s schema from 1С again and answer with a new entry built on
+   * it: the connection and its password read again, a password the source no
+   * longer gives failing as `get` fails with none. Clients handed out before
+   * read by the new schema from their next call. Never answered from the
+   * store, nor by the load of a build of `name` under way — that one is
+   * waited out first; a load another connection of the same root and login
+   * started is joined, as `SchemaSource.refresh` joins one.
+   */
+  async refresh(name: string): Promise<PoolEntry> {
+    // Taken first: a refresh waiting out a build when abortDownloads runs fails with the rest.
     const signal = this.downloads.signal
+    const building = this.cache.get(name)?.entry
+    if (building !== undefined && this.building.has(building)) await building.catch(() => undefined)
+    signal.throwIfAborted()
+    return this.resolve(name, 'refresh', signal)
+  }
+
+  /**
+   * The entry {@link get} or {@link refresh} answers with. A refresh leaves
+   * the cached entry in place until its own is built: a call meanwhile reads
+   * by the schema in memory, and a refresh that fails changes nothing.
+   */
+  private async resolve(name: string, mode: BuildMode, signal = this.downloads.signal): Promise<PoolEntry> {
+    // Taken before the source reads: a call still reading when abortDownloads runs fails with the rest.
     const { stored, secret, settled } = await this.readSource(name, signal)
 
     // From here to the cache write nothing awaits: concurrent calls see one slot.
     if (stored === undefined) {
-      if (settled) this.cache.delete(name)
+      // Removed by another process: the schema of its root and login may be one no connection uses now.
+      if (settled && this.cache.delete(name)) void this.releaseUnused()
       throw new InvalidArgumentError(`No connection named "${name}"`, { argument: 'connection' })
     }
     const descriptor = descriptorKey(stored)
     const cached = this.cache.get(name)
-    if (cached?.descriptor === descriptor && (secret === null || cached.password === secret)) return cached.entry
+    if (mode === 'get' && cached?.descriptor === descriptor && (secret === null || cached.password === secret)) {
+      return cached.entry
+    }
     if (secret === null) {
       if (settled) this.cache.delete(name)
       const hint = this.source.missingSecretHint?.(name, stored)
@@ -246,11 +323,21 @@ export class ConnectionPool implements ReadPool {
       })
     }
 
-    const pending = this.build(name, connectionOf(stored, secret), signal)
+    const pending = this.build(name, connectionOf(stored, secret), signal, mode)
     // The slot kept moving under this call: what it read may be older than what the movers cached.
     if (!settled) return pending
+    if (mode === 'refresh') {
+      const entry = await pending
+      // Unless a call meanwhile cached an entry of another reading: it stands.
+      if (this.cache.get(name) === cached)
+        this.cache.set(name, { entry: Promise.resolve(entry), descriptor, password: secret })
+      return entry
+    }
     const slot: CacheSlot = { entry: pending, descriptor, password: secret }
+    const replaced = cached !== undefined && cached.descriptor !== descriptor
     this.cache.set(name, slot)
+    // Another process changed the connection: the schema of its old root and login may be one no connection uses.
+    if (replaced) void this.releaseUnused()
     this.building.add(pending)
     try {
       return await pending
@@ -285,43 +372,85 @@ export class ConnectionPool implements ReadPool {
     }
   }
 
-  /** Build an entry for the connection {@link get} read; `signal` aborts its `$metadata` download. */
-  private async build(name: string, connection: Connection, signal: AbortSignal): Promise<PoolEntry> {
+  /** Build an entry for the connection {@link resolve} read; `signal` ends its wait for the schema. */
+  private async build(name: string, connection: Connection, signal: AbortSignal, mode: BuildMode): Promise<PoolEntry> {
     // Validate the loaded connection (incl. IANA timezone) BEFORE the multi-MB
     // $metadata download, so a bad hand-edited config.json fails instantly with a
     // clear message instead of after a full fetch. upsertConnection validates on
-    // the add path; a hand-edited / migrated config.json bypasses that, and the
-    // client constructor would otherwise only reject it post-download.
+    // the add path; a hand-edited / migrated config.json bypasses that.
     validateConnection(connection)
 
-    // Inline fetch→parse→build (rather than the client's fetchMetadataIndex) so we
-    // keep the intermediate EdmxModel for describe_entity (keys/navigation) —
-    // fetchMetadataIndex discards it, and reusing it would force a second parse.
-    const xml = await fetchMetadataXml({
+    // The schema first — the source's `signal` ends this call's wait, the download being shared, and
+    // abortDownloads the download itself (#233). Then the client, on the schema now in memory.
+    const load = () =>
+      mode === 'refresh'
+        ? this.schemas.refresh(connection, { signal, fetch: this.loadFetch(signal) })
+        : this.schemas.get(connection, { signal, fetch: this.loadFetch(signal) })
+    try {
+      await load()
+    } catch (err) {
+      // A load this call joined, begun under a signal abortDownloads has since aborted — not this call's: once more.
+      if (signal.aborted || !(err instanceof Error && err.name === 'AbortError')) throw err
+      await load()
+    }
+    // No password kept: the source forgets a schema by its root and login alone.
+    this.schemaKeys.set(schemaKey(connection), {
       baseUrl: connection.baseUrl,
-      auth: connectionAuth(connection),
-      timeout: this.fetchTimeout,
-      signal,
+      auth: { username: connection.auth.username, password: '' },
     })
-    const edmx = parseEdmx(xml)
-    // The index is the schema alone; the connection's shape is the client's (`clientOptionsFromConnection`).
-    const index = buildMetadataIndexFromModel(edmx)
-    const client = new ODataV3Client({ ...clientOptionsFromConnection(connection), metadataIndex: index })
-
-    return { name, connection, edmx, index, client }
-  }
-
-  /** Drop a cached entry so the next {@link get} re-downloads `$metadata`. */
-  refresh(name: string): void {
-    this.cache.delete(name)
+    const client = await createClient(connection, { schemaSource: this.schemas })
+    return { name, connection, client }
   }
 
   /**
-   * Abort every `$metadata` download in flight — which no single call's cancel
-   * does, a download being shared by every call waiting on its connection — and
-   * drop the entries still building, so the calls waiting on them fail and the
-   * next {@link get} builds anew. For a host whose server closed; the entries
-   * already built stay, and the pool stays usable.
+   * Drop `name`'s client, so the next {@link get} builds a new one — after its
+   * password or login changed, or it was removed. The schema stays in the
+   * source while a connection of its root and login is configured: a new
+   * client of the same root and user name reads by it.
+   */
+  forget(name: string): void {
+    this.cache.delete(name)
+    void this.releaseUnused()
+  }
+
+  /** {@link releaseSchemas} over the connections the source lists now — never failing: it only frees memory. */
+  private async releaseUnused(): Promise<void> {
+    try {
+      this.releaseSchemas(await this.source.listBases())
+    } catch {
+      // The next listing, forget or rebuild tries again.
+    }
+  }
+
+  /**
+   * Forget the schemas in memory of the roots and logins none of `bases` has
+   * — a connection removed, or its login or URL changed — so a long-running
+   * server does not keep each one it ever loaded. A store keeps its copy.
+   */
+  private releaseSchemas(bases: readonly StoredConnection[]): void {
+    const used = new Set<string>()
+    for (const b of bases) {
+      try {
+        used.add(schemaKey({ baseUrl: b.baseUrl, auth: { username: b.login } }))
+      } catch {
+        // A URL no client can be built for holds no schema.
+      }
+    }
+    for (const [key, conn] of this.schemaKeys) {
+      if (used.has(key)) continue
+      this.schemas.delete(conn)
+      this.schemaKeys.delete(key)
+    }
+  }
+
+  /**
+   * Abort every `$metadata` download of the pool's source in flight — which no
+   * single call's cancel does, a download being shared by every call waiting
+   * on its connection; those its clients started (past `ttl`, for a reply
+   * that departs from the schema) among them — and drop the entries still
+   * building, so the calls waiting on them fail and the next {@link get}
+   * builds anew. For a host whose server closed; the entries already built
+   * stay, their clients' requests untouched, and the pool stays usable.
    */
   abortDownloads(): void {
     this.downloads.abort()

@@ -1,16 +1,14 @@
-import type { MetadataIndex } from '@1c-odata/client'
-import { buildMetadataIndexFromModel as buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
+import { buildMetadataIndex, type MetadataIndex } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { describeEntity, selectEntities } from '../../src/tools/schema-logic.js'
 
-// Minimal index/edmx with intentionally plain-object maps (as built by
+// A minimal index with intentionally plain-object maps (as built by
 // buildMetadataIndex), so prototype-chain keys are reachable if not guarded.
 const index = { schemas: {}, entitySetToType: {} } as unknown as MetadataIndex
-const edmx = { entityTypes: [] } as unknown as EdmxModel
 
 describe('describeEntity', () => {
   it('throws "Unknown entity" for a name that is in neither map', () => {
-    expect(() => describeEntity(index, edmx, 'Catalog_DoesNotExist')).toThrow(/Unknown entity/)
+    expect(() => describeEntity(index, 'Catalog_DoesNotExist')).toThrow(/Unknown entity/)
   })
 
   it('rejects prototype-chain keys instead of resolving them as entities', () => {
@@ -18,7 +16,7 @@ describe('describeEntity', () => {
     // prototype chain to a non-string and crashes classifyEntity/tailName. These
     // must be treated like any other unknown name.
     for (const evil of ['__proto__', 'constructor', 'hasOwnProperty', 'toString', 'valueOf']) {
-      expect(() => describeEntity(index, edmx, evil)).toThrow(/Unknown entity/)
+      expect(() => describeEntity(index, evil)).toThrow(/Unknown entity/)
     }
   })
 
@@ -28,8 +26,8 @@ describe('describeEntity', () => {
       schemas: { Catalog_X: { properties: { Ref_Key: { type: 'Edm.Guid', nullable: false } } } },
       entitySetToType: { Catalog_X: 'Catalog_X', Catalog_Orphan: 'Catalog_Missing' },
     } as unknown as MetadataIndex
-    expect(describeEntity(idx, edmx, 'Catalog_X')).toMatchObject({ entitySet: 'Catalog_X', entityType: 'Catalog_X' })
-    expect(describeEntity(idx, edmx, 'Catalog_Orphan')).toMatchObject({
+    expect(describeEntity(idx, 'Catalog_X')).toMatchObject({ entitySet: 'Catalog_X', entityType: 'Catalog_X' })
+    expect(describeEntity(idx, 'Catalog_Orphan')).toMatchObject({
       entitySet: 'Catalog_Orphan',
       entityType: 'Catalog_Missing',
       properties: [],
@@ -40,7 +38,7 @@ describe('describeEntity', () => {
     const idx = JSON.parse(
       '{"schemaNamespace":"StandardODATA","schemas":{"__proto__":{"properties":{"Ref_Key":{"type":"Edm.Guid","nullable":false}}}},"entitySetToType":{"__proto__":"__proto__"}}',
     ) as MetadataIndex
-    const d = describeEntity(idx, edmx, '__proto__')
+    const d = describeEntity(idx, '__proto__')
     expect(d).toMatchObject({ entitySet: '__proto__', entityType: '__proto__', name: '__proto__', kind: null })
     expect(selectEntities(idx, { name: '__proto__' }).map((e) => e.name)).toEqual(['__proto__'])
     expect(d.properties).toEqual([{ name: 'Ref_Key', type: 'Edm.Guid', nullable: false }])
@@ -65,12 +63,37 @@ describe('list_entities and describe_entity agree on a set whose type has no sch
     </Schema>
   </edmx:DataServices>
 </edmx:Edmx>`
-  const model = parseEdmx(xml)
-  const idx = buildMetadataIndex(model)
+  const idx = buildMetadataIndex(xml)
 
   it('neither lists nor describes it', () => {
     expect(selectEntities(idx).map((e) => e.entitySet)).toEqual(['Catalog_X'])
-    expect(() => describeEntity(idx, model, 'Foreign_Set')).toThrow(/Unknown entity/)
-    expect(describeEntity(idx, model, 'Catalog_X')).toMatchObject({ entitySet: 'Catalog_X', keys: ['Ref_Key'] })
+    expect(() => describeEntity(idx, 'Foreign_Set')).toThrow(/Unknown entity/)
+    expect(describeEntity(idx, 'Catalog_X')).toMatchObject({ entitySet: 'Catalog_X', keys: ['Ref_Key'] })
+  })
+})
+
+describe('describeEntity reads navigations from the index', () => {
+  const idx = {
+    schemaNamespace: 'StandardODATA',
+    schemas: {
+      Document_X: {
+        properties: { Ref_Key: { type: 'Edm.Guid', nullable: false } },
+        navigation: { Валюта: { type: 'Catalog_Валюты' }, Строки: { type: 'Document_X_Строки', collection: true } },
+      },
+      Catalog_Валюты: { properties: {} },
+      Document_X_Строки: { properties: {} },
+    },
+    entitySetToType: { Document_X: 'Document_X' },
+  } as unknown as MetadataIndex
+
+  it('names each target by its local name, as entityType is, and marks a collection', () => {
+    expect(describeEntity(idx, 'Document_X').navigationProperties).toEqual([
+      { name: 'Валюта', targetType: 'Catalog_Валюты' },
+      { name: 'Строки', targetType: 'Document_X_Строки', collection: true },
+    ])
+  })
+
+  it('gives a type with no navigation none', () => {
+    expect(describeEntity(idx, 'Catalog_Валюты').navigationProperties).toEqual([])
   })
 })

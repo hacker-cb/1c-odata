@@ -35,18 +35,19 @@ export function registerSchemaTools(server: McpServer, pool: ReadPool, limits: L
     {
       title: 'Refresh metadata',
       description:
-        'Drop the cached $metadata for a connection and re-download it. Use after the 1С configuration changed.',
+        "Load a connection's schema ($metadata) from 1С again, replacing the cached one in memory and on disk. Use after the 1С configuration changed.",
       inputSchema: { connection: z.string().describe('Connection name (see list_connections)') },
     },
     async ({ connection }) =>
       toolResult(async () => {
-        pool.refresh(connection)
-        const entry = await pool.get(connection)
-        const entitySets = Object.keys(entry.index.entitySetToType).length
-        const entityTypes = Object.keys(entry.index.schemas).length
+        const { client } = await pool.refresh(connection)
+        const { index, loadedAt } = client.schema
+        const entitySets = Object.keys(index.entitySetToType).length
+        const entityTypes = Object.keys(index.schemas).length
+        const loaded = new Date(loadedAt).toISOString()
         return {
-          summary: `Reloaded "${connection}": ${entityTypes} entity types, ${entitySets} entity sets.`,
-          data: { connection, schemaNamespace: entry.index.schemaNamespace, entityTypes, entitySets },
+          summary: `Reloaded "${connection}": ${entityTypes} entity types, ${entitySets} entity sets (loaded ${loaded}).`,
+          data: { connection, schemaNamespace: index.schemaNamespace, entityTypes, entitySets, loadedAt: loaded },
         }
       }),
   )
@@ -69,8 +70,8 @@ export function registerSchemaTools(server: McpServer, pool: ReadPool, limits: L
     },
     async ({ connection, kind, name, top, skip }) =>
       toolResult(async () => {
-        const entry = await pool.get(connection)
-        const matched = selectEntities(entry.index, { kind, name })
+        const { client } = await pool.get(connection)
+        const matched = selectEntities(client.metadataIndex, { kind, name })
 
         const offset = skip ?? 0
         const limit = clampTop(top, limits)
@@ -105,8 +106,8 @@ export function registerSchemaTools(server: McpServer, pool: ReadPool, limits: L
     },
     async ({ connection, entity }) =>
       toolResult(async () => {
-        const { index, edmx } = await pool.get(connection)
-        const described = describeEntity(index, edmx, entity)
+        const { client } = await pool.get(connection)
+        const described = describeEntity(client.metadataIndex, entity)
         // A very wide entity's property/navigation arrays can exceed the byte
         // budget; keep a prefix that fits (like the paged tools). Properties first,
         // then navigation against whatever budget remains (no minimum floor, so the
@@ -147,9 +148,9 @@ export function registerSchemaTools(server: McpServer, pool: ReadPool, limits: L
     },
     async ({ connection, name }) =>
       toolResult(async () => {
-        const entry = await pool.get(connection)
+        const { client } = await pool.get(connection)
         const needle = name?.toLowerCase()
-        const items = Object.entries(entry.index.enums ?? {})
+        const items = Object.entries(client.metadataIndex.enums ?? {})
           .filter(([enumName]) => (needle === undefined ? true : enumName.toLowerCase().includes(needle)))
           .map(([enumName, def]) => ({ name: enumName, underlyingType: def.underlyingType, members: def.members }))
           .sort((a, b) => a.name.localeCompare(b.name))

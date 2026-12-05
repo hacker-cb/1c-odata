@@ -5,6 +5,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { ConnectionPool } from './connection-pool.js'
 import { FileConnectionSource } from './file-connection-source.js'
 import { type Limits, resolveLimits } from './limits.js'
+import { dataDirSchemaOptions } from './schema-store.js'
 import { registerDataTools } from './tools/data.js'
 import { registerManagementTools } from './tools/management.js'
 import { registerSchemaTools } from './tools/schema.js'
@@ -18,6 +19,8 @@ export interface CreateServerOptions {
   version?: string
   /** Response limits; defaults to {@link resolveLimits} over `process.env`. */
   limits?: Limits
+  /** Where a schema-store failure is written — one line each; default stderr (stdout is the protocol's). */
+  warn?: (message: string) => void
 }
 
 /**
@@ -47,7 +50,8 @@ class PooledMcpServer extends McpServer {
 }
 
 /**
- * Build the MCP server: one {@link ConnectionPool} shared by all tools.
+ * Build the MCP server: one {@link ConnectionPool} shared by all tools, its
+ * schemas kept between runs in the data directory (`schemas/`).
  * Data access to 1С is read-only (schema + queries); the management tools
  * write only the MCP's own connection config (add/remove). A transport closing
  * aborts the pool's `$metadata` downloads in flight, which no single call's
@@ -58,7 +62,9 @@ export function createMcpServer(opts: CreateServerOptions): McpServer {
   const insecure = opts.insecure ?? false
   const limits = opts.limits ?? resolveLimits()
   const version = opts.version ?? '0.0.0'
-  const pool = new ConnectionPool(new FileConnectionSource({ dataDir: opts.dataDir, insecure }))
+  const pool = new ConnectionPool(new FileConnectionSource({ dataDir: opts.dataDir, insecure }), {
+    schemas: dataDirSchemaOptions(opts.dataDir, opts.warn),
+  })
   const server = new PooledMcpServer({ name: '1c-odata', version }, pool)
   registerSchemaTools(server, pool, limits)
   registerDataTools(server, pool, limits)

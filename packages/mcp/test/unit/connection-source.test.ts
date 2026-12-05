@@ -1,6 +1,4 @@
-import type { EdmxModel } from '@1c-odata/client/internal'
-import { buildMetadataIndexFromModel, fetchMetadataXml, parseEdmx } from '@1c-odata/client/internal'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoredConnection } from '../../src/config.js'
 import { ConnectionPool, type ReadPool } from '../../src/connection-pool.js'
 import type { ConnectionSource, ListedConnection } from '../../src/connection-source.js'
@@ -10,16 +8,16 @@ import type { SecretSource } from '../../src/secret-store.js'
 // resolve connections from ANY source, not just config.json + keychain, so
 // a multi-tenant host can back it with a DB. Prove it with a pure in-memory
 // source — no filesystem, no SecretStore.
-vi.mock('@1c-odata/client/internal', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@1c-odata/client/internal')>()),
-  fetchMetadataXml: vi.fn(),
-  parseEdmx: vi.fn(),
-  buildMetadataIndexFromModel: vi.fn(),
-}))
-vi.mock('@1c-odata/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@1c-odata/client')>()),
-  ODataV3Client: vi.fn(),
-}))
+const EDMX = `<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
+  <edmx:DataServices m:DataServiceVersion="3.0" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">
+    <Schema xmlns="http://schemas.microsoft.com/ado/2009/11/edm" Namespace="StandardODATA">
+      <EntityContainer Name="StandardODATA" m:IsDefaultEntityContainer="true"/>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>`
+/** The `$metadata` downloads, through the global `fetch`. */
+const downloads = vi.fn(async () => new Response(EDMX, { status: 200, headers: { 'Content-Type': 'application/xml' } }))
 
 /** A minimal in-memory {@link ConnectionSource} — a DB-backed source stand-in. */
 class MemorySource implements ConnectionSource {
@@ -48,13 +46,11 @@ class MemorySource implements ConnectionSource {
 const conn = (baseUrl: string): StoredConnection => ({ baseUrl, login: 'u', serverTimezone: 'Europe/Moscow' })
 
 beforeEach(() => {
-  vi.mocked(fetchMetadataXml).mockReset().mockResolvedValue('<edmx/>')
-  vi.mocked(parseEdmx)
-    .mockReset()
-    .mockReturnValue({} as unknown as EdmxModel)
-  vi.mocked(buildMetadataIndexFromModel)
-    .mockReset()
-    .mockReturnValue({ entitySetToType: {}, schemas: {} } as never)
+  downloads.mockClear()
+  vi.stubGlobal('fetch', downloads)
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('ConnectionPool over a custom ConnectionSource', () => {
@@ -65,7 +61,7 @@ describe('ConnectionPool over a custom ConnectionSource', () => {
     expect(entry.name).toBe('b')
     expect(entry.connection.baseUrl).toBe('http://h/odata/standard.odata')
     await pool.get('b')
-    expect(vi.mocked(fetchMetadataXml)).toHaveBeenCalledTimes(1) // cached
+    expect(downloads).toHaveBeenCalledTimes(1) // cached
   })
 
   it('is a ReadPool', () => {
@@ -100,7 +96,7 @@ describe('ConnectionPool over a custom ConnectionSource', () => {
   it('rejects a base whose source yields no secret', async () => {
     const source = new MemorySource({ b: conn('http://h/odata') }, {})
     await expect(new ConnectionPool(source).get('b')).rejects.toThrow(/No password for "b"/)
-    expect(vi.mocked(fetchMetadataXml)).not.toHaveBeenCalled()
+    expect(downloads).not.toHaveBeenCalled()
   })
 
   it('appends the source-supplied remediation hint to the no-secret error', async () => {
