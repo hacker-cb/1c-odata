@@ -79,6 +79,8 @@ describe('schema tools against trade_v11.5 snapshot', () => {
     for (const [name, s] of rows) {
       const d = describeEntity(index, name)
       expect(d.entitySet, name).toBeNull()
+      // A ComplexType: no key of its own (#375).
+      expect(d.keys, name).toEqual([])
       expect(
         d.navigationProperties.map((np) => np.name),
         name,

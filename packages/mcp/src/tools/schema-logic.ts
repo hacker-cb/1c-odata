@@ -107,8 +107,8 @@ export function describeEntity(index: MetadataIndex, entity: string): EntityDesc
     entityType,
     kind: classifyEntity(entityType),
     name: shortName(entityType),
-    // TODO(#375): `schema?.key` once EntitySchema carries it.
-    keys: [...((schema as { key?: readonly string[] } | undefined)?.key ?? [])],
+    // The EntityType's `<Key>` as the EDMX declares it (#375); a ComplexType — a virtual table's row — has none.
+    keys: [...(schema?.key ?? [])],
     properties,
     navigationProperties,
     valueStorages: schema?.valueStorages ?? [],
