@@ -16,10 +16,15 @@ export const TEST_NS = 'StandardODATA'
 /** A property: its `Edm.*` / `<ns>.T` / `Collection(…)` type, or the type with its facets. */
 export type PropSpec = string | { type: string; nullable?: boolean; maxLength?: number }
 
-/** An entity or complex type: its properties, and (entities only) navigations — name → target type. */
+/**
+ * An entity or complex type: its properties, and (entities only) navigations — name → target type — and the
+ * `<Key>` (entities only): by default `['Ref_Key']` where the type has a `Ref_Key`, as 1С declares an object's,
+ * else none; `[]` declares none.
+ */
 export interface TypeSpec {
   properties: Record<string, PropSpec>
   navigation?: Record<string, string>
+  key?: readonly string[]
 }
 
 /**
@@ -78,7 +83,9 @@ export function testEdmx(spec: SchemaSpec): string {
       )
       return `<NavigationProperty Name="${esc(nav)}" Relationship="${TEST_NS}.${esc(assoc)}" FromRole="Begin" ToRole="End"/>`
     })
-    parts.push(`<EntityType Name="${esc(name)}">${properties(t.properties)}${navs.join('')}</EntityType>`)
+    const key = t.key ?? (Object.hasOwn(t.properties, 'Ref_Key') ? ['Ref_Key'] : [])
+    const keyXml = key.length > 0 ? `<Key>${key.map((k) => `<PropertyRef Name="${esc(k)}"/>`).join('')}</Key>` : ''
+    parts.push(`<EntityType Name="${esc(name)}">${keyXml}${properties(t.properties)}${navs.join('')}</EntityType>`)
   }
   for (const [name, t] of Object.entries(spec.sets ?? {})) entity(name, typeSpec(t))
   for (const [name, t] of Object.entries(spec.entities ?? {})) entity(name, typeSpec(t))

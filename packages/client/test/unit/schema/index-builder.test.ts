@@ -153,7 +153,7 @@ describe('buildMetadataIndex — navigation properties (#283)', () => {
 
   it('writes no `navigation` key for a type without navigations, and puts it after `valueStorages`', () => {
     expect(index.schemas.Catalog_Y).not.toHaveProperty('navigation')
-    expect(Object.keys(index.schemas.Document_X ?? {})).toEqual(['properties', 'valueStorages', 'navigation'])
+    expect(Object.keys(index.schemas.Document_X ?? {})).toEqual(['properties', 'key', 'valueStorages', 'navigation'])
   })
 
   it('takes the target parseEdmx resolved — a model carrying `resolvedTargetType` without its Associations', () => {

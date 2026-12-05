@@ -11,7 +11,7 @@ import { readFormat } from '../read-format.js'
 import { dateTime, GUID_RE } from '../scalars.js'
 import { schemaOfSet } from '../schema-lookup.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
-import type { EntitySchema, MetadataIndex } from '../validate.js'
+import type { EntitySchema } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
 import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
@@ -55,14 +55,14 @@ export class V3EntitySetHandle<T> {
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
     const format = entityFormat(at, this.entitySet)
     const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
-    // 1С made the entity: an error reading its reply says so, with the `Ref_Key` the reply names (#370).
+    // 1С made the entity: an error reading its reply says so, with the key the reply names by the schema's (#370, #375).
     const { value } = await readReply(
       this.client,
       at,
       this.entitySet,
       raw.scrub,
       (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
-      { signal: opts.signal, written: { key: () => createdKey(raw.body, at.metadataIndex, this.entitySet) } },
+      { signal: opts.signal, written: { key: () => createdKey(raw.body, at, this.entitySet) } },
     )
     return value
   }
@@ -359,20 +359,74 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
 }
 
 /**
- * The key of the entity a `create()` made, as its reply names it — its
- * `Ref_Key`, where the set's schema declares that field an `Edm.Guid` and the
- * reply carries a GUID there; else `undefined` (the index holds no `<Key>` of a
- * set: a record set's key is not read off its reply).
+ * The key of the entity a `create()` made, as its reply names it — read by the
+ * key the set's schema declares (`EntitySchema.key`, #375): a `['Ref_Key']`
+ * typed `Edm.Guid` as the GUID string (a catalog's, a document's); any other —
+ * a register's record set's `Recorder` / `Recorder_Type`, an independent
+ * information register's `Period` and dimensions — as an object of its fields,
+ * each read by its type: an `Edm.Guid` a GUID string, an `Edm.String` a string,
+ * an `Edm.Boolean` a boolean, an integer type a safe integer (from a JSON number
+ * or the decimal text OData V3 writes `Edm.Int64` as), an `Edm.DateTime` a
+ * `OneCDateTime` in `serverTimezone` — as `entity(set, key)` takes it back.
+ * `undefined` where the schema declares no key, the reply is no JSON object, or
+ * any key field is missing or of another kind: never a key in part, never one
+ * guessed from a value.
  */
-function createdKey(body: string, index: MetadataIndex, entitySet: string): EntityKey | undefined {
-  if (schemaOfSet(index, entitySet)?.properties.Ref_Key?.type !== 'Edm.Guid') return undefined
+function createdKey(body: string, at: SchemaView, entitySet: string): EntityKey | undefined {
+  const schema = schemaOfSet(at.metadataIndex, entitySet)
+  const key = schema?.key
+  if (schema === undefined || key === undefined || key.length === 0) return undefined
   let parsed: unknown
   try {
     parsed = JSON.parse(body)
   } catch {
     return undefined
   }
-  if (typeof parsed !== 'object' || parsed === null || !Object.hasOwn(parsed, 'Ref_Key')) return undefined
-  const ref: unknown = (parsed as Record<string, unknown>).Ref_Key
-  return typeof ref === 'string' && GUID_RE.test(ref) ? ref : undefined
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const reply = parsed as Record<string, unknown>
+  const fields: Record<string, string | number | boolean | OneCDateTime> = {}
+  for (const name of key) {
+    const type = Object.hasOwn(schema.properties, name) ? schema.properties[name]?.type : undefined
+    if (type === undefined || !Object.hasOwn(reply, name)) return undefined
+    const value = keyValue(reply[name], type, at.serverTimezone)
+    if (value === undefined) return undefined
+    fields[name] = value
+  }
+  // A lone GUID key — a catalog's, a document's `Ref_Key` — is the key itself, as `entity(set, key)` takes it.
+  const only = key.length === 1 ? fields[key[0] as string] : undefined
+  if (only !== undefined && schema.properties[key[0] as string]?.type === 'Edm.Guid') return only as string
+  return fields
+}
+
+/** One key field of a reply, read by its Edm `type` — else `undefined`: no key is read off a value of another kind. */
+function keyValue(
+  v: unknown,
+  type: string,
+  serverTimezone: string,
+): string | number | boolean | OneCDateTime | undefined {
+  switch (type) {
+    case 'Edm.Guid':
+      return typeof v === 'string' && GUID_RE.test(v) ? v : undefined
+    case 'Edm.String':
+      return typeof v === 'string' ? v : undefined
+    case 'Edm.Boolean':
+      return typeof v === 'boolean' ? v : undefined
+    case 'Edm.DateTime':
+      if (typeof v !== 'string') return undefined
+      try {
+        return OneCDateTime.parse(v, serverTimezone)
+      } catch {
+        return undefined
+      }
+    case 'Edm.Byte':
+    case 'Edm.SByte':
+    case 'Edm.Int16':
+    case 'Edm.Int32':
+    case 'Edm.Int64': {
+      const n = typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+$/.test(v) ? Number(v) : Number.NaN
+      return Number.isSafeInteger(n) ? n : undefined
+    }
+    default:
+      return undefined
+  }
 }

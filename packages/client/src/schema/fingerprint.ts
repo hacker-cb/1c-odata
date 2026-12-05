@@ -11,8 +11,9 @@ import type { MetadataIndex } from '../validate.js'
  *
  * 2 (0.14): the index holds no `shape` — the data shape is the client's.
  * 3 (0.14): a `_Turnover` row's correspondence (`BalancedAccount`, `<X>Balanced`) is a navigation.
+ * 4 (0.14): an EntityType's schema carries its `<Key>` (`EntitySchema.key`).
  */
-export const INDEX_FORMAT_VERSION = 3
+export const INDEX_FORMAT_VERSION = 4
 
 /**
  * The fingerprint of a schema: SHA-256 (lower-case hex, 64 characters) of

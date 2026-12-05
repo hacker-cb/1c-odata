@@ -232,9 +232,13 @@ export class ParseError extends ODataError {
   readonly written: boolean
   /**
    * The key of the entity a write with `written: true` made or changed — the
-   * call's own for `patch()` / `put()`, the reply's `Ref_Key` for `create()`
-   * where the schema declares it an `Edm.Guid` and the reply carries one;
-   * `undefined` otherwise.
+   * call's own for `patch()` / `put()`; for `create()`, the reply's fields of
+   * the key the set's schema declares (`EntitySchema.key`): a catalog's or a
+   * document's `Ref_Key` as its GUID string, a register's record set's
+   * `{ Recorder, Recorder_Type }`, an independent information register's
+   * `Period` and dimensions as an object of them — where the reply carries
+   * every one of them, each of its type; `undefined` otherwise (never a key
+   * in part).
    */
   readonly entityKey: EntityKey | undefined
 
