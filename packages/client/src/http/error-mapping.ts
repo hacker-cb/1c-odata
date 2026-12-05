@@ -7,6 +7,7 @@ import {
   PermissionError,
   type RequestContext,
 } from '../errors.js'
+import { noScrub, type Scrub } from './secrets.js'
 
 /**
  * Map an HTTP error response to a typed `ODataError` subclass.
@@ -25,17 +26,25 @@ import {
  * what the caller (and retry, #307) acts on — a `ParseError` stays for a
  * malformed body where data was expected.
  *
+ * `scrub` keeps the request's credentials out of what the error carries
+ * (`http/secrets.ts`): applied to `statusText` and the body before they are
+ * read, and to the envelope's code and message once parsed — where XML
+ * entities or JSON escapes may have spelled a credential differently.
+ *
  * @internal — wired into `http/transport.ts`; not part of the public surface.
  * Consumers should catch the typed error thrown by `request()` / `requestStream()`
  * instead of calling this directly.
  */
 export async function mapResponseToError(
   status: number,
-  statusText: string,
+  rawStatusText: string,
   headers: Record<string, string>,
-  body: string,
+  rawBody: string,
   request: RequestContext,
+  scrub: Scrub = noScrub,
 ): Promise<ODataError> {
+  const statusText = scrub(rawStatusText)
+  const body = scrub(rawBody)
   const ct = headers['content-type'] ?? ''
   // The media type alone — its parameters never decide the body's format —
   // compared case-insensitively (RFC 9110 §8.3.1).
@@ -62,7 +71,7 @@ export async function mapResponseToError(
     if (err === undefined || err === null) return noEnvelopeError(status, statusText, ct, body, request)
     // Tolerate envelope-shape drift: a present-but-odd `odata.error` still yields
     // a usable HTTPError with the envelope's code and message.
-    parsed = jsonErrorBody(err)
+    parsed = scrubBody(jsonErrorBody(err), scrub)
     format = 'json'
   } else if (mediaType.includes('xml')) {
     // Only a real `<m:error>` envelope counts as XML. An XHTML/proxy error page
@@ -71,7 +80,7 @@ export async function mapResponseToError(
     // fabricated category error.
     const xmlBody = parseXmlError(body)
     if (!xmlBody) return noEnvelopeError(status, statusText, ct, body, request)
-    parsed = xmlBody
+    parsed = scrubBody(xmlBody, scrub)
     format = 'xml'
   } else {
     return noEnvelopeError(status, statusText, ct, body, request)
@@ -84,6 +93,11 @@ export async function mapResponseToError(
   if (status === 401) return new PermissionError(message, opts)
   if (status === 412) return new ConcurrencyError(message, opts)
   return new HTTPError(message, opts)
+}
+
+/** An envelope's code and message with the request's credentials scrubbed. */
+function scrubBody(body: ODataErrorBody, scrub: Scrub): ODataErrorBody {
+  return { code: scrub(body.code), message: scrub(body.message) }
 }
 
 /**

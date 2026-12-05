@@ -195,8 +195,8 @@ export class TimeoutError extends ODataError {
 
 /**
  * HTTP **response** body could not be parsed (invalid JSON / malformed XML in a
- * server reply). For failures loading or parsing schema metadata — a local
- * `__metadata.json` or an EDMX `$metadata` document — see `MetadataError`.
+ * server reply). For failures loading or parsing schema metadata — a cached
+ * index or an EDMX `$metadata` document — see `MetadataError`.
  * @public
  */
 export class ParseError extends ODataError {
@@ -204,14 +204,14 @@ export class ParseError extends ODataError {
 }
 
 /**
- * Failure loading or parsing schema metadata: a local `__metadata.json`
- * (read / JSON / shape validation via `loadMetadataIndex` / `parseMetadataIndex`)
- * or an EDMX `$metadata` document (`parseEdmx`). Distinct from `ParseError`,
+ * Failure loading or parsing schema metadata: a cached index (JSON / shape
+ * validation via `parseMetadataIndex`) or an EDMX `$metadata` document
+ * (`parseEdmx`). Distinct from `ParseError`,
  * which is reserved for HTTP response-body parse failures.
  *
  * Carries a `request` {@link RequestContext} when the metadata was fetched over
  * the network (`fetchMetadataIndex`) — so a parse failure points at the base it
- * came from; `undefined` for local file-load failures.
+ * came from; `undefined` for a cached index.
  * @public
  */
 export class MetadataError extends ODataError {

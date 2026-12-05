@@ -17,7 +17,14 @@ import {
   transformDatesToWire,
   transformDateValuesUntyped,
 } from '../write-transform.js'
-import { assertRetryPolicy, assertTimeout, type ClientOptions, type RequestOptions } from './options.js'
+import {
+  assertFetch,
+  assertRetryPolicy,
+  assertSignal,
+  assertTimeout,
+  type ClientOptions,
+  type RequestOptions,
+} from './options.js'
 import { createFunctionsProxy } from './v3-functions-proxy.js'
 import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handles.js'
 import { V3QueryBuilder } from './v3-query.js'
@@ -31,8 +38,7 @@ import { V3QueryBuilder } from './v3-query.js'
 export interface ODataV3ClientOptions extends ClientOptions {
   /**
    * Runtime schema index. Any source conforming to the `MetadataIndex`
-   * contract works: the codegen-emitted `__metadata.json` (via
-   * `loadMetadataIndex`), an index built from a live `$metadata` at runtime
+   * contract works: an index built from a live `$metadata` at runtime
    * (`fetchMetadataIndex` / `buildMetadataIndex` from `@1c-odata/metadata`),
    * or a revived cache entry (`parseMetadataIndex`). Required when
    * `validateOnWrite` is `true`.
@@ -79,10 +85,10 @@ const V3_BASE_HEADERS = {
 /**
  * Concrete V3 OData client.
  *
- * Generic over `TFunctions` — the codegen-emitted `Functions` interface that
+ * Generic over `TFunctions` — a `Functions` interface that
  * shapes `client.functions.<EntitySet>.<Func>(args)` access. Defaults to
- * `ODataV3FunctionsBase`, an open-ended index signature; with a real type from
- * `@1c-odata/cli/codegen` the call sites become fully typed.
+ * `ODataV3FunctionsBase`, an open-ended index signature; with a hand-written
+ * `Functions` interface the call sites become fully typed.
  *
  * Works without codegen: construct with just `baseUrl` / `auth` /
  * `serverTimezone` and query entity sets by name with
@@ -115,18 +121,30 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    */
   readonly functions: WithInstanceRef<TFunctions>
 
-  /** Stored v3-specific options (superset of `ClientOptions`). */
-  private readonly v3Opts: ODataV3ClientOptions
+  /** Stored v3-specific options (superset of `ClientOptions`) — without `auth`, which only {@link #authHeader} holds. */
+  private readonly v3Opts: Omit<ODataV3ClientOptions, 'auth'>
 
   /** `opts.shape` as the constructor checked it — read once; `undefined` for none (`null` included). */
   private readonly checkedShape: DataShape | undefined
 
-  /** @internal */
-  protected readonly opts: ClientOptions
+  /**
+   * The options kept, checked and normalized — without `auth`: the header is
+   * in {@link #authHeader}, out of sight of whatever prints the client.
+   *
+   * @internal
+   */
+  protected readonly opts: Omit<ClientOptions, 'auth'>
+
+  /**
+   * The `Authorization` header sent with every request. A private field, so
+   * `console.log` / `util.inspect` / `JSON.stringify` of the client never show
+   * it (#360).
+   */
+  readonly #authHeader: string
 
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
-    const { baseUrl, auth, serverTimezone, shape, timeout } = opts
+    const { baseUrl, auth, serverTimezone, shape, timeout, signal, fetch } = opts
     // The rules `validateConnection` applies to a Connection, from the same
     // helpers, so a client built directly passes no less: a non-empty http(s)
     // URL with no whitespace at its ends, query, fragment — each would send
@@ -146,25 +164,37 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // or negative timeout was taken for "no timeout" and a call to a base that
     // stopped answering hung for good (#352).
     assertTimeout(timeout, 'opts.timeout')
+    // Checked at each request too (`prepareRequest`), before its timer starts:
+    // a signal that is no AbortSignal left the timer holding the process (#356).
+    assertSignal(signal, 'opts.signal')
+    assertFetch(fetch, 'opts.fetch')
     if (opts.validateOnWrite && opts.metadataIndex === undefined) {
       throw new InvalidArgumentError(
-        'validateOnWrite requires metadataIndex (loadMetadataIndex from generated __metadata.json, or fetchMetadataIndex from @1c-odata/metadata)',
+        'validateOnWrite requires metadataIndex (fetchMetadataIndex from @1c-odata/metadata, or parseMetadataIndex for a cached one)',
         {
           argument: 'opts.metadataIndex',
         },
       )
     }
-    const kept: ClientOptions = {
-      ...opts,
+    // `auth` is left out of both copies: the header lives in #authHeader alone.
+    const { auth: _auth, ...rest } = opts
+    const kept: Omit<ClientOptions, 'auth'> = {
+      ...rest,
       baseUrl: normalizeBaseUrl(baseUrl),
-      auth: { ...auth, header },
       serverTimezone,
     }
-    // The timeout checked is the timeout kept, whether the spread read it again or not.
-    if (timeout === undefined) delete kept.timeout
-    else kept.timeout = timeout
+    // What was checked is what is kept, whether the spread read it again or not.
+    for (const [key, value] of [
+      ['timeout', timeout],
+      ['signal', signal],
+      ['fetch', fetch],
+    ] as const) {
+      if (value === undefined) delete kept[key]
+      else (kept as Record<string, unknown>)[key] = value
+    }
     this.opts = kept
-    this.v3Opts = opts
+    this.v3Opts = rest
+    this.#authHeader = header
     this.functions = createFunctionsProxy(this) as WithInstanceRef<TFunctions>
   }
 
@@ -178,7 +208,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     return this.opts.serverTimezone
   }
 
-  /** Runtime schema index (loaded from generated `__metadata.json`). */
+  /** Runtime schema index (`ODataV3ClientOptions.metadataIndex`). */
   get metadataIndex(): MetadataIndex | undefined {
     return this.v3Opts.metadataIndex
   }
@@ -516,7 +546,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   protected baseHeaders(): Record<string, string> {
     return {
       ...V3_BASE_HEADERS,
-      Authorization: this.opts.auth.header,
+      Authorization: this.#authHeader,
     }
   }
 
@@ -542,9 +572,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   protected transportOpts() {
-    const { signal, timeout, retry, hooks } = this.opts
+    const { signal, timeout, retry, hooks, fetch } = this.opts
     return {
       ...(signal !== undefined ? { signal } : {}),
+      ...(fetch !== undefined ? { fetch } : {}),
       ...(timeout !== undefined ? { timeout } : {}),
       ...(retry !== undefined ? { retry } : {}),
       ...(hooks !== undefined ? { hooks } : {}),
