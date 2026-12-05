@@ -171,7 +171,7 @@ function assertEdmxResponse(
   // one would accept a root `parseEdmx` then rejects. Bounded slice keeps this
   // off the multi-MB tail (the root always sits at the very top).
   if (EDMX_ROOT_RE.test(body.slice(0, 8192))) return
-  const contentType = raw.headers['content-type'] ?? '(none)'
+  const contentType = scrub(raw.headers['content-type'] ?? '(none)')
   // Scrubbed before it is cut: a secret across the cut would leave a part of itself otherwise.
   const snippet = scrub(body.slice(0, 8192)).slice(0, 200).replace(/\s+/g, ' ').trim()
   throw new MetadataError(

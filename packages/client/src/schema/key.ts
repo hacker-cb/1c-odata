@@ -5,13 +5,13 @@ import { normalizeBaseUrl } from '../url-builder.js'
  * The cache key of a base's schema: the service root and the user name — the
  * password is no part of it, so changing it keeps the schema.
  *
- * The root is the address requests go to: scheme and host in lower case and
- * the default port dropped (the URL parser's reading of them), credentials,
- * query and fragment dropped, no `/` at the end — and the path exactly as
- * written, since `/$metadata` and every entity set are appended to it as
- * written: two spellings of one path (`%D0%B1` / `б`, `%d0` / `%D0`, a `./`)
- * are two keys, a schema downloaded twice rather than one served for another
- * address. The user name is in the key because 1С is not shown to build one
+ * The root is the address requests go to: `/$metadata` is appended to the
+ * root as written, and the result read by the URL parser, as `fetch` reads it
+ * — scheme and host in lower case, the default port dropped, the path as that
+ * parser leaves it (a Cyrillic name percent-encoded, a backslash a `/`, a
+ * `./` resolved), credentials, query and fragment dropped. Two roots that
+ * send to one address share a key; two that send to different ones never
+ * do. The user name is in the key because 1С is not shown to build one
  * `$metadata` for every user of a base: its documentation sets the
  * composition of the OData interface base-wide, and says nothing of
  * filtering it by rights. Until that is shown, the schemas of two users are
@@ -22,10 +22,8 @@ import { normalizeBaseUrl } from '../url-builder.js'
  * cannot read throws its `TypeError`.
  */
 export function schemaKey(conn: Pick<Connection, 'baseUrl'> & { auth: { username: string } }): string {
-  const written = normalizeBaseUrl(conn.baseUrl)
-  const url = new URL(written)
-  // The path as written: everything past the authority, up to a query or fragment.
-  const path = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(written)?.[1] ?? ''
-  const root = `${url.protocol}//${url.host}${path}`.replace(/\/+$/, '')
-  return JSON.stringify([root, conn.auth.username])
+  const suffix = '/$metadata'
+  const url = new URL(`${normalizeBaseUrl(conn.baseUrl)}${suffix}`)
+  const path = url.pathname.endsWith(suffix) ? url.pathname.slice(0, -suffix.length) : url.pathname
+  return JSON.stringify([`${url.protocol}//${url.host}${path}`, conn.auth.username])
 }

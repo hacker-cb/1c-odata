@@ -147,13 +147,14 @@ describe('SchemaSource — the cache key', () => {
     expect(s.calls()).toBe(2)
   })
 
-  it('normalizes the root: case of scheme and host, default port, trailing slashes — the path stays as written', () => {
+  it('is the address requests go to: case of scheme and host, default port, trailing slashes, the path as parsed', () => {
     const key = (baseUrl: string) => schemaKey({ baseUrl, auth: { username: 'u' } })
     expect(key('HTTP://Example.TEST:80/odata/')).toBe(key('http://example.test/odata'))
-    // The path as written — it is appended to as written: two spellings are two keys, never one for two addresses.
-    expect(key('http://example.test/база/odata')).not.toBe(key('http://example.test/%D0%B1%D0%B0%D0%B7%D0%B0/odata'))
+    // The address requests go to: one address, one key; two addresses, two keys.
+    expect(key('http://example.test/база/odata')).toBe(key('http://example.test/%D0%B1%D0%B0%D0%B7%D0%B0/odata'))
     expect(key('http://example.test/odata')).not.toBe(key('http://example.test/odata//.'))
-    expect(key('http://example.test/база/odata')).toContain('/база/odata')
+    expect(key('http://example.test\\base1/odata')).not.toBe(key('http://example.test\\base2/odata'))
+    expect(key('http://example.test\\base1/odata')).toBe(key('http://example.test/base1/odata'))
     expect(key('http://example.test/odata')).not.toBe(key('http://example.test/odata2'))
     expect(key('http://x:y@example.test/odata?q=1#f')).toBe(key('http://example.test/odata'))
     expect(key('http://example.test/odata')).not.toContain('"p"')
@@ -604,12 +605,46 @@ describe('SchemaSource — review fixes', () => {
     expect(s.calls()).toBe(2)
   })
 
-  it('keeps nothing of a base whose first load failed: the window does not hold its next call', async () => {
+  it('a base whose first load failed: refresh({ ifOlderThan }) within the window throws that error again', async () => {
+    const t = clock()
     const s = stub([503, edmx()])
     const schemas = source()
-    await expect(schemas.get(conn)).rejects.toMatchObject({ status: 503 })
+    const failure = await schemas.get(conn).catch((e: unknown) => e)
+    expect(failure).toMatchObject({ status: 503 })
+    await expect(schemas.refresh(conn, { ifOlderThan: 60_000 })).rejects.toBe(failure)
+    expect(s.calls()).toBe(1)
+    t.advance(60_000)
     await expect(schemas.refresh(conn, { ifOlderThan: 60_000 })).resolves.toBeDefined()
     expect(s.calls()).toBe(2)
+  })
+
+  it('a background load failed with another password does not hold this one past ttl', async () => {
+    const t = clock()
+    const s = stub([edmx(), 401, edmx('Code2')])
+    const schemas = source({ ttl: 1000, refreshWindow: 0 })
+    const old = await schemas.get(conn)
+    t.advance(1000)
+    const schemasWindow = schemas
+    expect(await schemasWindow.get({ ...conn, auth: { username: 'u', password: 'stale' } })).toBe(old)
+    await vi.waitFor(() => expect(s.calls()).toBe(2))
+    expect(await schemas.get(conn)).toBe(old)
+    await vi.waitFor(() => expect(schemas.peek(conn)).not.toBe(old))
+    expect(s.calls()).toBe(3)
+  })
+
+  it('refresh() takes a load that went from the store to 1С with its password — no second download', async () => {
+    const s = stub()
+    const store = memoryStore() // empty: the get's store read misses, and it goes to 1С
+    const schemas = source({ store })
+    const [a, b] = await Promise.all([schemas.get(conn), schemas.refresh(conn)])
+    expect(b).toBe(a)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('refuses ifOlderThan: null rather than reading it as 0', async () => {
+    await expect(source().refresh(conn, { ifOlderThan: null as never })).rejects.toMatchObject({
+      argument: 'ifOlderThan',
+    })
   })
 
   it('freezes the index: one client cannot change what the others read', async () => {

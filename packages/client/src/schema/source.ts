@@ -265,7 +265,7 @@ export class SchemaSource {
       const entry = this.#entry(key)
       const current = entry.schema
       if (current !== undefined) {
-        if (this.#stale(current) && entry.loading === undefined && !this.#withinWindow(entry)) {
+        if (this.#stale(current) && entry.loading === undefined && !this.#withinWindow(entry, password)) {
           this.#load(key, entry, pinned, 'expired', fetch).catch(() => {
             // Told to onEvent as `load-failed`; the schema in memory stays.
           })
@@ -291,14 +291,16 @@ export class SchemaSource {
    * pass `refreshWindow` for a refresh not asked for by a person.
    */
   async refresh(conn: Connection, opts: SchemaRefreshOptions = {}): Promise<Schema> {
-    const { signal, fetch } = callOptions(opts)
-    const ifOlderThan = opts.ifOlderThan ?? 0
+    // Read first, once: an option read after the signal's check could abort it unseen.
+    const given = opts === null || typeof opts !== 'object' ? undefined : opts.ifOlderThan
+    const ifOlderThan = given === undefined ? 0 : given
     if (typeof ifOlderThan !== 'number' || Number.isNaN(ifOlderThan) || ifOlderThan < 0) {
       throw new InvalidArgumentError('ifOlderThan must be a non-negative number of ms', {
         argument: 'ifOlderThan',
         received: ifOlderThan,
       })
     }
+    const { signal, fetch } = callOptions(opts)
     const pinned = checked(conn)
     const key = schemaKey(pinned)
     const password = pinned.auth.password
@@ -312,6 +314,8 @@ export class SchemaSource {
           loading.promise.catch(() => undefined),
           signal,
         )
+        // It went to 1С after all, with this password: it is the refresh asked for, done.
+        if (loading.from1c && loading.password === password) return loading.promise
         continue
       }
       if (ifOlderThan > 0 && entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < ifOlderThan) {
@@ -350,8 +354,27 @@ export class SchemaSource {
     return Date.now() - schema.loadedAt >= this.#ttl
   }
 
-  #withinWindow(entry: Entry): boolean {
+  /** The last attempt ended within `refreshWindow` — one that failed with another password holds no caller of this one. */
+  #withinWindow(entry: Entry, password: string): boolean {
+    if (entry.attemptError !== undefined && entry.attemptError.password !== password) return false
     return entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < this.#refreshWindow
+  }
+
+  /**
+   * Forget the bases with no schema whose last failed attempt is past `refreshWindow`: their entry only held
+   * that failure for the window, and one per mistyped root or user would otherwise only grow.
+   */
+  #prune(): void {
+    const now = Date.now()
+    for (const [key, entry] of this.#entries) {
+      if (
+        entry.schema === undefined &&
+        entry.loading === undefined &&
+        (entry.attemptEndedAt === undefined || now - entry.attemptEndedAt >= this.#refreshWindow)
+      ) {
+        this.#entries.delete(key)
+      }
+    }
   }
 
   #load(
@@ -391,8 +414,7 @@ export class SchemaSource {
       } catch (error) {
         entry.attemptEndedAt = Date.now()
         entry.attemptError = { error, password: load.password }
-        // No schema behind it: nothing to keep — an entry per mistyped root or user would only grow.
-        if (entry.schema === undefined && this.#entries.get(key) === entry) this.#entries.delete(key)
+        this.#prune()
         this.#emit({ type: 'load-failed', key, reason, error })
         throw error
       }
@@ -501,7 +523,6 @@ async function withinStoreTimeout<T>(call: () => Promise<T>, operation: 'get' | 
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`store.${operation} took over ${STORE_TIMEOUT} ms`)), STORE_TIMEOUT)
-    timer.unref?.()
   })
   try {
     return await Promise.race([Promise.resolve().then(call), timeout])
