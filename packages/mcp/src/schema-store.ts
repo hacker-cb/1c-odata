@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { link, mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type SchemaEvent, SchemaSource, type SchemaSourceOptions, type SchemaStore } from '@1c-odata/client'
 import { schemaStoreDir } from './config.js'
@@ -30,8 +30,9 @@ export interface FileSchemaStoreOptions {
  * plain text, as `config.json` beside it does.
  *
  * - **`get`**: the file's text, `undefined` where there is none. A path that
- *   is no regular file (a directory, a FIFO — opened non-blocking, so it never
- *   hangs the read) and any other failure to read is thrown — the source reads it as a miss and tells its
+ *   is no regular file — a symlink (not followed), a directory, a FIFO
+ *   (opened non-blocking, so it never hangs the read) — and any other failure
+ *   to read is thrown — the source reads it as a miss and tells its
  *   `onEvent` (`store-error`). A file the source cannot read as its own value
  *   (cut short, edited, of another version) is a miss too, and the source's
  *   next write replaces it.
@@ -62,7 +63,11 @@ export class FileSchemaStore implements SchemaStore {
   async get(key: string): Promise<string | undefined> {
     let file: Awaited<ReturnType<typeof open>>
     try {
-      file = await open(this.pathOf(key), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+      // No-follow and non-blocking where the platform has them: a planted symlink is refused, a FIFO never waits.
+      file = await open(
+        this.pathOf(key),
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+      )
     } catch (err) {
       if (isCode(err, 'ENOENT')) return undefined
       throw err
@@ -77,6 +82,9 @@ export class FileSchemaStore implements SchemaStore {
 
   async set(key: string, value: string): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    // `mode` applies only to a directory `mkdir` creates: one already standing — an older install, a hand-made
+    // one — is brought to 0700 too. Windows keeps its ACLs: no POSIX mode to set.
+    if (process.platform !== 'win32') await chmod(this.dir, 0o700)
     const path = this.pathOf(key)
     const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     try {
@@ -117,19 +125,17 @@ export class FileSchemaStore implements SchemaStore {
   /**
    * Delete `path` where it is still older than `age` — moved aside first and
    * read there: a fresh file another process renamed over it since it was
-   * read is put back rather than deleted, unless a newer one has taken its
-   * place by then (a hard link refuses to replace one).
+   * read is put back rather than deleted, by a hard link — which never
+   * replaces a newer one that has taken its place since; with no hard links
+   * on the file system it is dropped instead.
    */
   private async discard(path: string, age: number): Promise<void> {
     const aside = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     await rename(path, aside)
     if (Date.now() - (await stat(aside)).mtimeMs < age) {
-      try {
-        await link(aside, path)
-      } catch (err) {
-        // A file system with no hard links: put back by a rename, which may replace a newer one.
-        if (!isCode(err, 'EEXIST')) await rename(aside, path).catch(() => {})
-      }
+      // A hard link never replaces a file: where a newer one took the place, or the file system has no hard
+      // links, the fresh one moved aside is dropped — one download later, never a newer schema overwritten.
+      await link(aside, path).catch(() => {})
     }
     await unlink(aside).catch(() => {})
   }

@@ -229,7 +229,7 @@ are not expanded and stay a "not absolute" error.
 - **`schemas/`** — the bases' schemas between runs, one file per service root and login:
   `<sha256 of the key>.json`, the index the server built from `$metadata` (~5 MB for a typical УТ or БП base).
   The name is a hash, so a login never shows in a listing; the file holds the base URL and the login in plain
-  text, as `config.json` does — never a password. The directory is created `0700`, the files `0600`.
+  text, as `config.json` does — never a password. The directory is kept `0700` (one already standing is narrowed to it), the files `0600`; a symlink in it is never followed.
   - **Fresh for 24 h.** Past that a schema is still answered at once and loaded from 1С in the background; a
     file older than that is not read, and is deleted at the next write. `refresh_metadata` loads it from 1С at
     once; so does `test <name>`.

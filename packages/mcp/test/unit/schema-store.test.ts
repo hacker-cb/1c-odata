@@ -1,6 +1,17 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildMetadataIndex, SchemaSource } from '@1c-odata/client'
@@ -82,6 +93,22 @@ describe('FileSchemaStore', () => {
     // A directory where the file should be.
     mkdirSync(store.pathOf('k'))
     await expect(store.get('k')).rejects.toThrow(/is not a regular file/)
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses a symlink at the path instead of reading its target', async () => {
+    const store = new FileSchemaStore({ dir })
+    const secret = join(dir, 'elsewhere.txt')
+    writeFileSync(secret, 'not a schema')
+    symlinkSync(secret, store.pathOf('k'))
+    await expect(store.get('k')).rejects.toThrow()
+  })
+
+  it.skipIf(process.platform === 'win32')('brings a directory already standing with a wider mode to 0700', async () => {
+    const at = join(dir, 'schemas')
+    mkdirSync(at, { mode: 0o755 })
+    chmodSync(at, 0o755)
+    await new FileSchemaStore({ dir: at }).set('k', 'v')
+    expect(statSync(at).mode & 0o777).toBe(0o700)
   })
 
   it.skipIf(process.platform === 'win32')(
