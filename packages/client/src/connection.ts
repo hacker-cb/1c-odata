@@ -80,8 +80,8 @@ export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({ int6
 
 /**
  * Runtime connection descriptor — the clean value-object passed to
- * `ODataV3Client` (via `clientOptionsFromConnection`), `createDynamicClient`,
- * and `fetchMetadataIndex`. Built from any source (env, DB, vault).
+ * `ODataV3Client` (via `clientOptionsFromConnection`), `createClient` and
+ * `SchemaSource`. Built from any source (env, DB, vault).
  * `baseUrl` MUST NOT contain userinfo — use
  * `parseConnectionUrl` to split a URL with credentials into `baseUrl` + `auth`.
  *
@@ -116,8 +116,8 @@ export interface Connection {
   /**
    * Data-mapping contract for this base — how `Edm.*` types and 1С composites
    * map onto JS values. The single home for `shape` across all paths:
-   * `fetchMetadataIndex` bakes it into the runtime index, and `clientOptionsFromConnection` forwards it as the
-   * client-level (schema-less) override. `int64Mode` and `dateMode` are
+   * `clientOptionsFromConnection` forwards it to the client, over the index's
+   * own (a `SchemaSource` builds every index with the default shape). `int64Mode` and `dateMode` are
    * checked against their values — a typo (`'BigInt'`) is refused.
    */
   shape?: DataShape
@@ -337,9 +337,9 @@ export function validateConnection(c: unknown): asserts c is Connection {
 /**
  * The checks of {@link validateConnection}, in its order, with two rules
  * made optional: `allowEmptyPassword` takes a user of 1С with an empty
- * password, as `ODataV3Client` and `fetchMetadataIndex` do; without
- * `checkTimezone`, `serverTimezone` is not looked at — `fetchMetadataIndex`
- * does not use it. Used by `fetchMetadataIndex` / `createDynamicClient` to
+ * password, as `ODataV3Client` and `SchemaSource` do; without
+ * `checkTimezone`, `serverTimezone` is not looked at — the `$metadata`
+ * download does not use it. Used by `SchemaSource` / `createClient` to
  * refuse a bad connection before the `$metadata` download, not after it (#333).
  *
  * Not public API: reached through the `/internal` subpath of this package
@@ -375,8 +375,8 @@ export function assertConnection(
     )
   }
 
-  // Checked with or without `checkTimezone`: `fetchMetadataIndex` bakes the
-  // shape into the index it builds.
+  // Checked with or without `checkTimezone`: a shape is checked wherever a
+  // connection enters, as the client checks it.
   assertShape(conn.shape, 'shape', 'Connection.shape')
 
   if (!opts.checkTimezone) return
@@ -392,7 +392,7 @@ export function assertConnection(
  * non-object is returned as is, for the same reason.
  *
  * Not public API: reached through the `/internal` subpath of this package —
- * `fetchMetadataIndex` and `createDynamicClient` check and use the copy.
+ * `SchemaSource` and `createClient` check and use the copy.
  */
 export function pinConnection(c: unknown): unknown {
   if (!c || typeof c !== 'object') return c

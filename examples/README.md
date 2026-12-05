@@ -4,7 +4,7 @@ Working example projects in this workspace. Each example is a separate pnpm pack
 
 | Directory | Status | Demonstrates |
 |---|---|---|
-| [`dynamic/`](./dynamic) | landed | `createDynamicClient` against a live base: the schema from its `$metadata`, untyped queries, runtime date handling, registers |
+| [`dynamic/`](./dynamic) | landed | `createClient` against a live base: the schema from its `$metadata`, untyped queries, runtime date handling, registers |
 
 More examples may follow if user demand surfaces — open an issue with your use case.
 

@@ -4,13 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-TypeScript library for the 1С:Enterprise REST/OData V3 interface. Three-package pnpm + turbo monorepo:
+TypeScript library for the 1С:Enterprise REST/OData V3 interface. Two-package pnpm + turbo monorepo:
 
 | Package | Role |
 |---|---|
-| [`@1c-odata/client`](./packages/client/src) | Runtime — `ODataV3Client`, query builder, filter DSL, value-storage, errors, register helpers. Zero dependencies |
-| [`@1c-odata/metadata`](./packages/metadata/src) | Schema toolkit — EDMX (`$metadata`) parser, `buildMetadataIndex`, `fetchMetadataIndex`, `createDynamicClient`, entity-kind classification. Deps: client + fast-xml-parser |
-| [`@1c-odata/mcp`](./packages/mcp/src) | Local (stdio) MCP server — `1c-odata-mcp` bin: read-only schema + query tools for AI agents against any base via live `$metadata`, plus a connection-manager CLI (keychain-backed secrets). Adds a `/internal` seam. Deps: client + metadata + `@modelcontextprotocol/sdk` |
+| [`@1c-odata/client`](./packages/client/src) | Runtime — `createClient`, the schema source ([`src/schema/`](./packages/client/src/schema): EDMX parser, `buildMetadataIndex`, `SchemaSource` with its cache, fingerprint, `$metadata` download, entity-kind classification), `ODataV3Client`, query builder, filter DSL, value-storage, errors, register helpers. Deps: fast-xml-parser |
+| [`@1c-odata/mcp`](./packages/mcp/src) | Local (stdio) MCP server — `1c-odata-mcp` bin: read-only schema + query tools for AI agents against any base via live `$metadata`, plus a connection-manager CLI (keychain-backed secrets). Adds a `/internal` seam. Deps: client + `@modelcontextprotocol/sdk` |
 
 Server-side only. Pure ESM. Node ≥ 24.18.0, pnpm ≥ 10.
 
@@ -19,17 +18,17 @@ Server-side only. Pure ESM. Node ≥ 24.18.0, pnpm ≥ 10.
 
 ## Big picture
 
-**Schema-driven.** All schema-powered runtime features (DateTime/Int64 conversion, ValueStorage grouping, `validateOnWrite`) read a `MetadataIndex`. Sources, identical behavior: a live `$metadata` fetched at runtime (`fetchMetadataIndex` / `createDynamicClient` in `@1c-odata/metadata` — any base, zero generated files), or a revived cache (`parseMetadataIndex`). **The schema (1С EDMX) is the single source of truth**: `buildMetadataIndex` in `@1c-odata/metadata` is the one code path producing the index. There is no codegen (removed in 0.14): compile-time types are the caller's own (`query<T>()`, `ODataV3Client<F>`). `DataShape` lives in [`packages/client/src/connection.ts`](./packages/client/src/connection.ts) and MUST match between layers. Without any index the client still works under the schema-less contract (STABILITY.md): date heuristics both ways, Int64 stays a string.
+**Schema-driven.** All schema-powered runtime features (DateTime/Int64 conversion, ValueStorage grouping, `validateOnWrite`) read a `MetadataIndex`. Sources, identical behavior: a live `$metadata` through a `SchemaSource` (`createClient` / `defaultSchemaSource` — any base, zero generated files; cached in memory per root + user, TTL 24 h, joined loads, `refresh()` with an `ifOlderThan` window counted from the last attempt, optional `SchemaStore`), EDMX text (`buildMetadataIndex(xml)`), or a revived index (`parseMetadataIndex`). **The schema (1С EDMX) is the single source of truth**: `buildMetadataIndexFromModel` in `packages/client/src/schema/index-builder.ts` is the one code path producing the index; a source builds it with the default `shape`, the client applies the connection's. There is no codegen (removed in 0.14): compile-time types are the caller's own (`query<T>()`, `ODataV3Client<F>`). `DataShape` lives in [`packages/client/src/connection.ts`](./packages/client/src/connection.ts) and MUST match between layers. Without any index the client still works under the schema-less contract (STABILITY.md): date heuristics both ways, Int64 stays a string.
 
-**MCP surface (read-only).** `@1c-odata/mcp` wraps client+metadata as a local (stdio) MCP server (`1c-odata-mcp` bin) — schema + query tools for AI agents against any base via live `$metadata`, plus a connection-manager CLI whose passwords go to the OS keychain, never argv. The `@1c-odata/mcp/internal` seam (`ConnectionSource` + read-only tool registrators) exists so an alternate host can re-expose the same tool set.
+**MCP surface (read-only).** `@1c-odata/mcp` wraps the client as a local (stdio) MCP server (`1c-odata-mcp` bin) — schema + query tools for AI agents against any base via live `$metadata`, plus a connection-manager CLI whose passwords go to the OS keychain, never argv. The `@1c-odata/mcp/internal` seam (`ConnectionSource` + read-only tool registrators) exists so an alternate host can re-expose the same tool set.
 
 **Three-tier API boundary** (enforced by `package.json#exports`):
 - `@1c-odata/client` — stable surface (semver-protected per STABILITY.md)
 - `@1c-odata/client/filter` — separate entrypoint for the filter DSL (`and`, `or`, `any`, `all`, `not`, `raw`)
-- `@1c-odata/client/internal` — escape hatch consumed by `@1c-odata/metadata`, `@1c-odata/mcp`, and integration tests; MAY break in minor versions (safe: all packages are a changesets-`fixed` group and release in lock-step)
+- `@1c-odata/client/internal` — escape hatch consumed by `@1c-odata/mcp` (EDMX parser, `fetchMetadataXml`, classifier, …) and integration tests; MAY break in minor versions (safe: all packages are a changesets-`fixed` group and release in lock-step)
 - `@1c-odata/mcp` mirrors this — a public `.` plus `@1c-odata/mcp/internal` (the `ConnectionSource` seam + read-only tool registrators) for alternate hosts and tests. All packages are one `fixed` group, so these `/internal` seams break safely in minors.
 
-**Workspace deps via `workspace:*`.** `prepare` hook on `pnpm install` builds all packages' `dist/` automatically (topological order client → metadata → mcp) — running tests / typecheck on a fresh clone "just works" without an explicit build step. Don't manually run `pnpm build` unless investigating dist output.
+**Workspace deps via `workspace:*`.** `prepare` hook on `pnpm install` builds all packages' `dist/` automatically (topological order client → mcp) — running tests / typecheck on a fresh clone "just works" without an explicit build step. Don't manually run `pnpm build` unless investigating dist output.
 
 ## Commands
 
@@ -48,7 +47,7 @@ pnpm snapshots:refresh                 # refresh snapshots/*.xml against live ba
 pnpm changeset                         # add a release note (consumer-facing)
 ```
 
-**Single test**: `pnpm -F @1c-odata/client vitest run test/unit/filter.test.ts` (or any path glob). `-F` is the pnpm filter for workspace packages; replace with `@1c-odata/metadata` or `@1c-odata/mcp` as needed.
+**Single test**: `pnpm -F @1c-odata/client vitest run test/unit/filter.test.ts` (or any path glob). `-F` is the pnpm filter for workspace packages; replace with `@1c-odata/mcp` as needed.
 
 **Live/write tests** need `.env.local` at repo root with `ONEC_TRADE_V11_5_URL`, `ONEC_BP_V3_0_URL`, and optionally `ONEC_TESTS_ALLOW_WRITES=true` — see [`snapshots/README.md`](./snapshots/README.md) for the full env contract. Without `.env.local` they skip cleanly.
 
@@ -71,5 +70,5 @@ pnpm changeset                         # add a release note (consumer-facing)
 
 - [`docs/1c/markdown/`](./docs/1c/markdown) — vendor docs snapshot (Russian) for 1С OData V3
 - [`snapshots/README.md`](./snapshots/README.md) — test-fixture EDMX bases, refresh workflow
-- [`examples/dynamic/README.md`](./examples/dynamic/README.md) — runnable `createDynamicClient` consumer
+- [`examples/dynamic/README.md`](./examples/dynamic/README.md) — runnable `createClient` consumer
 - [`packages/mcp/README.md`](./packages/mcp/README.md) — local MCP server: tool catalogue, CLI, keychain-backed secrets

@@ -1,6 +1,6 @@
 # @1c-odata/client
 
-Typed runtime for the 1С:Enterprise OData V3 interface — `ODataV3Client`, query builder, filter DSL, value-storage helpers, and register helpers.
+Typed runtime for the 1С:Enterprise OData V3 interface — `createClient` with the schema read from the base's own `$metadata` (`SchemaSource`: cached, refreshed, fingerprinted), `ODataV3Client`, query builder, filter DSL, value-storage helpers, and register helpers.
 
 Server-side only. Pure ESM. Node ≥ 24.18.0.
 
@@ -9,21 +9,21 @@ Server-side only. Pure ESM. Node ≥ 24.18.0.
 ## Install
 
 ```bash
-pnpm add @1c-odata/client @1c-odata/metadata   # metadata: the live schema of a base
+pnpm add @1c-odata/client
 ```
 
 ## Quick start
 
 ```ts
-import { defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { createClient, defineConnection, parseConnectionUrl } from '@1c-odata/client'
 import { and, any } from '@1c-odata/client/filter'
-import { createDynamicClient } from '@1c-odata/metadata'
 
 const url = process.env.ONEC_URL
 if (!url) throw new Error('Set ONEC_URL')
 const conn = defineConnection({ ...parseConnectionUrl(url), serverTimezone: 'Europe/Moscow' })
-// Downloads the base's `$metadata` and builds the schema index — DateTime / Int64 / ValueStorage handling is on.
-const trade = await createDynamicClient(conn)
+// The base's schema — downloaded from `$metadata` on the first call, then kept in memory by the process-wide
+// `defaultSchemaSource` — and a client with it: DateTime / Int64 / ValueStorage handling is on.
+const trade = await createClient(conn)
 
 // A row type of your own gives IDE completion and field-name checks in the filter DSL.
 // Nullable where the EDMX declares the property nullable.

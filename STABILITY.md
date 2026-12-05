@@ -4,7 +4,7 @@ What is and isn't covered by semver across the `@1c-odata/*` monorepo.
 
 ## Public API surface
 
-Public surface = every symbol reachable via a package's `package.json#exports` entrypoints (including subpaths like `@1c-odata/client/filter`), minus symbols tagged `@internal` in JSDoc. This covers the two library packages: `@1c-odata/client`, `@1c-odata/metadata`. The application package — `@1c-odata/mcp` (local CLI + stdio MCP server) — has an operational contract instead; see [`@1c-odata/mcp` surface](#1c-odatamcp-surface-cli--mcp-server) below.
+Public surface = every symbol reachable via a package's `package.json#exports` entrypoints (including subpaths like `@1c-odata/client/filter`), minus symbols tagged `@internal` in JSDoc. This covers the library package, `@1c-odata/client`. The application package — `@1c-odata/mcp` (local CLI + stdio MCP server) — has an operational contract instead; see [`@1c-odata/mcp` surface](#1c-odatamcp-surface-cli--mcp-server) below.
 
 Semver-applicable:
 
@@ -12,11 +12,11 @@ Semver-applicable:
 - Public fields and methods on exported classes
 - Option shapes: `ClientOptions`, `Connection`, `DataShape`, `RequestOptions`, `MutationOptions`, `RetryPolicy`, `RequestHooks`
 - Top-level helpers: `parseConnectionUrl`, `validateConnection`, `clientOptionsFromConnection`, `defineConnection` (`@1c-odata/client`)
-- Runtime metadata API of `@1c-odata/metadata`: `parseEdmx`, `buildMetadataIndex`, `fetchMetadataXml`, `fetchMetadataIndex`, `createDynamicClient` and their option shapes
+- The schema API: `createClient`, `SchemaSource` (its options, `SchemaStore`, `Schema`, `SchemaFingerprint`, `SchemaEvent`), `defaultSchemaSource`, `buildMetadataIndex(xml)`, `DEFAULT_METADATA_RETRY_POLICY`. A fingerprint compares only within one index format version: a release that builds the index differently changes it, and says so in its release note
 
 NOT covered:
 
-- `@1c-odata/client/internal` — namespaced escape hatch for `@1c-odata/metadata`, `@1c-odata/mcp`, and integration tests; MAY break in minor releases. Safe because all `@1c-odata/*` packages are in one changesets `fixed` group and always release in lock-step — published versions cannot drift against each other.
+- `@1c-odata/client/internal` — namespaced escape hatch for `@1c-odata/mcp` (the EDMX parser and its model types, the `$metadata` download, the classifier, `schemaKey`) and integration tests; MAY break in minor releases. Safe because all `@1c-odata/*` packages are in one changesets `fixed` group and always release in lock-step — published versions cannot drift against each other.
 - Files under `src/internal.ts` or `src/internal/**`
 - Identifiers tagged `@internal` (stripped from emitted `.d.ts` via `stripInternal`)
 - Deep imports bypassing `exports` (e.g. `@1c-odata/client/dist/<file>.js`)
@@ -54,7 +54,7 @@ Guaranteed:
 
 - `Connection.serverTimezone` is required (`string`, no implicit default). Wrong timezone silently shifts DateTime parsing by hours; the library forces an explicit IANA choice — a zone name; a fixed UTC offset (`+03:00`) is refused, as it ignores daylight saving.
 - `validateConnection(c: unknown): asserts c is Connection` throws `InvalidArgumentError` with structured `argument`/`received` fields. Use for tests and dynamic configs.
-- `connectionAuth(conn): AuthOptions` — single source of truth for `BasicAuth` construction from a Connection; both `clientOptionsFromConnection` and the CLI's `$metadata` download (`fetchMetadataXml`) route through it.
+- `connectionAuth(conn): AuthOptions` — single source of truth for `BasicAuth` construction from a Connection; both `clientOptionsFromConnection` and the `$metadata` download route through it.
 
 ## Schema-less (untyped) contract
 
@@ -65,7 +65,7 @@ Guaranteed:
 - `shape: { dateMode: 'string' }` disables date handling on **both** paths.
 - `validateOnWrite: true` without a `metadataIndex` throws `InvalidArgumentError` at construction.
 
-`MetadataIndex` is a structural contract — the source is not specified: an index built at runtime from `$metadata` (`buildMetadataIndex` / `fetchMetadataIndex` in `@1c-odata/metadata`), or a revived cache entry (`parseMetadataIndex`). `buildMetadataIndex` is the one code path that builds it, so every source behaves the same.
+`MetadataIndex` is a structural contract — the source is not specified: an index a `SchemaSource` built from a live `$metadata`, one built from EDMX text (`buildMetadataIndex`), or a revived entry (`parseMetadataIndex`). `buildMetadataIndex` is the one code path that builds it, so every source behaves the same.
 
 An entity an `$expand` brings is read with the schema of the navigation's target type — `EntitySchema.navigation`, recorded by `buildMetadataIndex` — exactly as the row itself is: `Edm.Int64` and `Edm.DateTime` converted and checked, ValueStorage grouped. An index without `navigation` — a cache of an index built before it was recorded — still loads and reads expanded entities schema-less (the contract above) until it is fetched again. A navigation whose target the index holds no schema for reads schema-less too, rather than failing the index.
 
