@@ -16,7 +16,7 @@ import {
   pinConnection,
   requestWithRetry,
 } from '@1c-odata/client/internal'
-import { buildMetadataIndex } from './index-builder.js'
+import { buildMetadataIndex, refuseRemovedFilter } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
 /** Default `$metadata` download timeout (ms). */
@@ -213,6 +213,7 @@ export async function fetchMetadataIndex(
   // here, so not checked: a call without it, to cache the index, still works.
   // Checked and used from one reading of `conn`: the values checked are the
   // values sent and baked in, whatever changes `conn` meanwhile (#345).
+  refuseRemovedFilter(opts, 'filter')
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
   const { baseUrl, shape } = pinned

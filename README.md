@@ -44,7 +44,8 @@ const conn = defineConnection({
 const trade = await createDynamicClient(conn)
 
 // A row type of your own gives IDE completion and field-name checks in the filter DSL.
-type Sale = { Ref_Key: string; Date: Date; Товары: { Сумма: number }[] }
+// Nullable where the EDMX declares the property nullable.
+type Sale = { Ref_Key: string; Date: Date | null; Товары: { Сумма: number | null }[] | null }
 
 const { value: docs } = await trade
   .query<Sale>('Document_РеализацияТоваровУслуг')

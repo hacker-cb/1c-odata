@@ -137,6 +137,14 @@ describe('createDynamicClient checks its input before the download (#320)', () =
     expect((err as Error).message.startsWith(`${argument} must be`)).toBe(true)
   })
 
+  // 0.14 removed `filter`; no handler is set, so a download would fail otherwise.
+  it('refuses the removed filter option', async () => {
+    await expect(createDynamicClient(conn, { filter: () => true } as never)).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'filter',
+    })
+  })
+
   it.each([
     [{ ...conn, baseUrl: undefined }, 'baseUrl'],
     [{ ...conn, baseUrl: 'http://example.test/odata ' }, 'baseUrl'],

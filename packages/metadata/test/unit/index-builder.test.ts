@@ -614,6 +614,13 @@ describe('buildMetadataIndex — shape', () => {
     expect((err as InvalidArgumentError).argument).toBe(argument)
   })
 
+  // 0.14 removed `filter`: passed from untyped code, it is refused rather than ignored.
+  it('refuses the removed filter option', () => {
+    expect(() => buildMetadataIndex(parseEdmx(PROTO_EDMX), { filter: () => true } as never)).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', argument: 'filter' }),
+    )
+  })
+
   it('takes a valid shape, and null as none', () => {
     expect(buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: { int64Mode: 'bigint' } }).shape).toEqual({
       int64Mode: 'bigint',

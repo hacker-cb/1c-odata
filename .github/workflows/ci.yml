@@ -212,8 +212,8 @@ jobs:
         run: pnpm --filter dynamic-example typecheck
       - name: Run the example demo against the live base (gate 10b)
         # createDynamicClient fetches $metadata, builds the index, and queries
-        # the live base (the ONEC_EXAMPLE_BASIC_URL secret under the example's
-        # own variable).
+        # the live base — filter DSL and stream() paging among them (the
+        # ONEC_EXAMPLE_BASIC_URL secret under the example's own variable).
         run: pnpm --filter dynamic-example run demo
         env:
           ONEC_EXAMPLE_DYNAMIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}

@@ -3,6 +3,7 @@ import {
   DEFAULT_SHAPE,
   type EntitySchema,
   type FunctionSchema,
+  InvalidArgumentError,
   type MetadataIndex,
   type NavigationSchema,
   type PropertySchema,
@@ -186,8 +187,9 @@ function rowNavigations(
 }
 
 /**
- * Write each row type's navigations (`rowNavigations`) into its schema — those
- * whose target `schemas` holds, each its own object.
+ * Write each row type's navigations (`rowNavigations`) into its schema, each
+ * its own object. `rowNavigations` names only types `schemas` holds, and a
+ * record type's navigations lead only to targets it holds (`addNavigation`).
  */
 function addRowNavigation(
   model: EdmxModel,
@@ -197,12 +199,10 @@ function addRowNavigation(
 ): void {
   const complexNames = new Set(model.complexTypes.map((c) => c.name))
   for (const [type, navigation] of rowNavigations(schemas, entitySetToType, functions, complexNames)) {
-    if (navigation === null || !Object.hasOwn(schemas, type)) continue
-    const kept: Record<string, NavigationSchema> = {}
-    for (const [name, nav] of Object.entries(navigation)) {
-      if (Object.hasOwn(schemas, nav.type)) setOwn(kept, name, { ...nav })
-    }
-    if (Object.keys(kept).length > 0) (schemas[type] as EntitySchema).navigation = kept
+    if (navigation === null || Object.keys(navigation).length === 0) continue
+    const own: Record<string, NavigationSchema> = {}
+    for (const [name, nav] of Object.entries(navigation)) setOwn(own, name, { ...nav })
+    ;(schemas[type] as EntitySchema).navigation = own
   }
 }
 
@@ -267,6 +267,19 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
 }
 
 /**
+ * Refuse the `filter` option 0.14 removed: untyped code — or an options object in a variable, past TypeScript's
+ * excess-property check — passing it would otherwise get the full index without a word.
+ */
+export function refuseRemovedFilter(opts: object, argument: string): void {
+  if ((opts as { filter?: unknown }).filter !== undefined) {
+    throw new InvalidArgumentError(
+      `${argument} was removed in 0.14: the index is always built from the whole EDMX — drop the option`,
+      { argument },
+    )
+  }
+}
+
+/**
  * Options for {@link buildMetadataIndex}.
  *
  * @public
@@ -298,6 +311,7 @@ export interface BuildMetadataIndexOptions {
  * @public
  */
 export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
+  refuseRemovedFilter(opts, 'filter')
   // Read once: the shape checked is the shape persisted.
   const given = assertShape(opts.shape, 'shape', 'BuildMetadataIndexOptions.shape')
   const shape: DataShape = {

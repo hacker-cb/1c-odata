@@ -298,6 +298,15 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
     )
   })
 
+  // 0.14 removed `filter`: passed from untyped code, it is refused before the download rather than ignored.
+  it('refuses the removed filter option before any request', async () => {
+    await expect(fetchMetadataIndex(conn, { filter: () => true } as never)).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument: 'filter',
+    })
+    expect(requests).toBe(0)
+  })
+
   it.each([
     [{ ...conn, auth: undefined }, 'auth'],
     [{ ...conn, auth: { password: 'p' } }, 'auth.username'],
