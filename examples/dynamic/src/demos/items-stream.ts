@@ -1,17 +1,22 @@
 import type { ODataV3Client } from '@1c-odata/client'
-import type { Catalog_Номенклатура } from '../../generated/default/index.js'
+
+/** The fields this demo reads — a row type of your own gives the filter DSL its field names. */
+interface Item {
+  Code: string | null
+  Description: string | null
+  IsFolder: boolean
+}
 
 /**
- * Stream pagination demo: 20 items via 4 HTTP requests of 5 each.
- * `.top(20)` caps total items (logical bound), `pageSize: 5` is the per-request
- * transport size. Uses the fixed `stream()` semantics introduced alongside this
- * example refactor.
+ * Filter + stream pagination: 20 items (folders filtered out) via 4 HTTP
+ * requests of 5 each. `.top(20)` caps the total (logical bound), `pageSize: 5`
+ * is the per-request transport size.
  */
 export async function streamItems<F>(client: ODataV3Client<F>): Promise<void> {
-  const collected: Pick<Catalog_Номенклатура, 'Code' | 'Description'>[] = []
+  const collected: Pick<Item, 'Code' | 'Description'>[] = []
 
   const iterable = client
-    .query<Catalog_Номенклатура>('Catalog_Номенклатура')
+    .query<Item>('Catalog_Номенклатура')
     .filter((f) => f.IsFolder.eq(false))
     .select('Code', 'Description')
     .orderBy('Code', 'asc')

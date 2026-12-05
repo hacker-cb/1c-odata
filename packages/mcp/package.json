@@ -55,7 +55,6 @@
     "test:integration:offline": "vitest run test/integration",
     "test:integration:live": "echo no live integration in mcp && exit 0",
     "test:integration:write": "echo no write integration in mcp && exit 0",
-    "test:e2e": "echo no e2e in mcp && exit 0",
     "package:lint": "publint && attw --pack . --ignore-rules no-resolution cjs-resolves-to-esm"
   },
   "dependencies": {

@@ -61,7 +61,6 @@
     "test:integration:offline": "echo 'no offline integration in client' && exit 0",
     "test:integration:live": "vitest run test/integration/live",
     "test:integration:write": "vitest run test/integration/write",
-    "test:e2e": "echo no e2e in client && exit 0",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "package:lint": "publint && attw --pack . --ignore-rules no-resolution cjs-resolves-to-esm"
   },

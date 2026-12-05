@@ -114,17 +114,12 @@ jobs:
         run: pnpm biome ci .
       - name: Typecheck (gate 2)
         run: pnpm turbo typecheck --filter='./packages/*'
-      - name: Typecheck examples offline (gate 2b)
-        # Examples are otherwise typechecked only inside the owner-gated
-        # test-example job (it needs live secrets) — fork PRs would skip them
-        # entirely. Both examples typecheck offline: dynamic needs no codegen
-        # at all, basic regenerates from its committed metadata/default.xml.
-        # Ubuntu-only: tsc over thousands of generated files is slow on the
-        # Windows runner (NTFS), and type results are OS-independent.
+      - name: Typecheck the example offline (gate 2b)
+        # The example is otherwise typechecked only inside the owner-gated
+        # test-example job (it needs live secrets) — fork PRs would skip it
+        # entirely. Ubuntu-only: type results are OS-independent.
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          pnpm --filter basic-example typecheck
-          pnpm --filter dynamic-example typecheck
+        run: pnpm --filter dynamic-example typecheck
 
   test-and-build:
     runs-on: ${{ matrix.os }}
@@ -143,8 +138,6 @@ jobs:
           # instrumenting on Windows would be wasted work. Renders to the
           # string 'true'/'false' the composite compares against.
           coverage: ${{ matrix.os == 'ubuntu-latest' }}
-      - name: E2E tests (gate 8)
-        run: pnpm turbo test:e2e --filter='./packages/*'
       - name: Upload coverage
         if: success() && matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v7
@@ -159,11 +152,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: lint-and-typecheck
     timeout-minutes: 10
-    # Sole owner of the published-package path: pack the four @1c-odata/* tarballs
+    # Sole owner of the published-package path: pack the @1c-odata/* tarballs
     # (the same `pnpm pack` artifact release.yml publishes), install each into its
     # own isolated scratch project (pinned to the local tarballs so npm never hits
     # the registry for the unpublished siblings), import every `exports` entrypoint
-    # from the installed tree and run both bins through their `bin` mapping.
+    # from the installed tree and run the bin through its `bin` mapping.
     # Catches a dropped `files` entry / broken `bin` / broken `exports` /
     # unrewritten `workspace:*` that `package:lint` (types + exports only) cannot.
     # Secret-free; fork-safe.
@@ -172,7 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Pack + install the tarballs, import entrypoints, run both bins
+      - name: Pack + install the tarballs, import entrypoints, run the bin
         env:
           REPO: ${{ github.workspace }}
           TMP: ${{ runner.temp }}/pkgsmoke
@@ -202,10 +195,9 @@ jobs:
       cancel-in-progress: false
       queue: max
     # End-to-end smoke test of the example consumer flow against a live 1С
-    # base. Covers what `turbo typecheck` cannot from committed metadata:
-    #   - `1c-odata fetch` round-trip (CLI network path, auth, proxy).
-    #   - `pnpm demo` runtime (generated types compile AND work against a
-    #     real API: transport, filter API, streaming, etc).
+    # base: `createClient`-style startup — `$metadata` fetched, the index
+    # built, queries run through transport, filter API and streaming. A
+    # required check of the master ruleset under this name.
     # Owner-only gate inherited via `needs: detect-secrets` (ONEC_EXAMPLE_BASIC_URL
     # carries embedded credentials).
     #
@@ -216,42 +208,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Fetch live metadata (gate 10a)
-        # Overwrites the committed metadata/default.xml snapshot (full ~15 MB,
-        # used for offline demos/typecheck) with fresh $metadata from the live
-        # base. Exercises the CLI network/auth path.
-        # `pnpm run fetch` (not bare `pnpm fetch`) — the latter invokes
-        # pnpm's built-in fetch command, not the package.json script.
-        run: pnpm --filter basic-example run fetch
+      - name: Typecheck the example (gate 10a)
+        run: pnpm --filter dynamic-example typecheck
+      - name: Run the example demo against the live base (gate 10b)
+        # createDynamicClient fetches $metadata, builds the index, and queries
+        # the live base — filter DSL and stream() paging among them (the
+        # ONEC_EXAMPLE_BASIC_URL secret under the example's own variable).
+        run: pnpm --filter dynamic-example run demo
         env:
-          ONEC_EXAMPLE_BASIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}
+          ONEC_EXAMPLE_DYNAMIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}
           HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
           # Production runtime has no per-client proxy support — undici is
           # configured process-wide. .ci/proxy-init.mjs sets up the global
           # dispatcher when HTTP_PROXY is present, matching the test-only
           # pattern in packages/client/test/setup.ts.
-          NODE_OPTIONS: --import=${{ github.workspace }}/.ci/proxy-init.mjs
-      - name: Typecheck example against fresh metadata (gate 10b)
-        # Re-runs codegen via `pretypecheck` against the just-fetched
-        # metadata, then `tsc --noEmit`. Offline, but uses the live shape.
-        run: pnpm --filter basic-example typecheck
-      - name: Run demo against live base (gate 10c)
-        run: pnpm --filter basic-example run demo
-        env:
-          ONEC_EXAMPLE_BASIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}
-          HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
-          NODE_OPTIONS: --import=${{ github.workspace }}/.ci/proxy-init.mjs
-      - name: Typecheck dynamic example (gate 10d)
-        # No codegen step at all — that's the point of the example. Offline.
-        run: pnpm --filter dynamic-example typecheck
-      - name: Run dynamic demo against live base (gate 10e)
-        # No-codegen runtime path end-to-end: createDynamicClient fetches
-        # $metadata, builds the index, and queries the same live base
-        # (reusing the basic-example secret under the example's own var).
-        run: pnpm --filter dynamic-example run demo
-        env:
-          ONEC_EXAMPLE_DYNAMIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}
-          HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
           NODE_OPTIONS: --import=${{ github.workspace }}/.ci/proxy-init.mjs
 
   test-live:
@@ -270,18 +240,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Generate example types (needed by enum-roundtrip live test)
-        # `packages/client/test/integration/live/enum-roundtrip.test.ts` loads
-        # `examples/basic/generated/default/__metadata.json` to source the
-        # canonical enum member list, then asserts live wire values fall
-        # inside it. `examples/basic/generated/` is gitignored, and `test-live`
-        # runs in its own fresh checkout (no shared workspace with
-        # `test-example`), so without this step the test fails loudly — on
-        # purpose, so the dependency cannot go unexercised — naming this
-        # command. `generate` is fully offline (reads committed
-        # `metadata/default.xml`), so it's safe to do before `test:integration:live`;
-        # the root `pnpm test` runs it at the same point.
-        run: pnpm --filter basic-example run generate
       - name: Live integration tests (gate 7)
         run: pnpm turbo test:integration:live --filter='./packages/*'
         env:
@@ -320,8 +278,7 @@ jobs:
       # every `$metadata` (~15 MB each) a second time on the shared stand, and
       # timed out there. `--only` runs the named task without its dependencies
       # — `^build` among them: the packages' `prepare` built `dist/` at
-      # `pnpm install`. No example types either: the write tests read none
-      # (the enum-roundtrip live test did).
+      # `pnpm install`.
       - name: Write integration tests (gate 9)
         run: pnpm turbo test:integration:write --only --filter='./packages/*'
         env:

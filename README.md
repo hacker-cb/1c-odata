@@ -4,7 +4,7 @@
 [![node](https://img.shields.io/node/v/@1c-odata/client)](https://nodejs.org)
 [![license](https://img.shields.io/npm/l/@1c-odata/client)](./LICENSE)
 
-TypeScript library for the standard OData interface of 1С:Enterprise 8 — OData protocol **version 3.0** (the dialect any modern 1С 8.3 base exposes; 1С does not offer an OData 4.0 interface). Ergonomic filter API, schema-driven date / Int64 / ValueStorage handling, and a single source of truth between schema and runtime. Codegen is the optional DX layer on top: generate types for full IDE completion, or [run against any base with zero generated files](#schema-sources).
+TypeScript library for the standard OData interface of 1С:Enterprise 8 — OData protocol **version 3.0** (the dialect any modern 1С 8.3 base exposes; 1С does not offer an OData 4.0 interface). Ergonomic filter API, and schema-driven date / Int64 / ValueStorage handling read from the base's own `$metadata` — [any base, zero generated files](#schema-sources).
 
 > **Server-side only.** Built on server runtime APIs (`globalThis.fetch`, `Buffer`, `fs`), so it does not run in a browser. Minimum Node: **24.18.0** (active LTS). Pure ESM.
 >
@@ -15,8 +15,7 @@ TypeScript library for the standard OData interface of 1С:Enterprise 8 — ODat
 | Package | npm | Role |
 |---|---|---|
 | [`@1c-odata/client`](./packages/client) | [![npm](https://img.shields.io/npm/v/@1c-odata/client)](https://www.npmjs.com/package/@1c-odata/client) | Typed runtime — `ODataV3Client`, query builder, filter, value-storage, register helpers |
-| [`@1c-odata/metadata`](./packages/metadata) | [![npm](https://img.shields.io/npm/v/@1c-odata/metadata)](https://www.npmjs.com/package/@1c-odata/metadata) | Run the client against any base at runtime — `createDynamicClient` / `fetchMetadataIndex`, no codegen; also the EDMX (`$metadata`) parser + `buildMetadataIndex` schema toolkit |
-| [`@1c-odata/cli`](./packages/cli) | [![npm](https://img.shields.io/npm/v/@1c-odata/cli)](https://www.npmjs.com/package/@1c-odata/cli) | `1c-odata fetch` + `1c-odata generate` binaries; codegen lib at [`@1c-odata/cli/codegen`](./packages/cli/src/codegen) |
+| [`@1c-odata/metadata`](./packages/metadata) | [![npm](https://img.shields.io/npm/v/@1c-odata/metadata)](https://www.npmjs.com/package/@1c-odata/metadata) | Run the client against any base with its live schema — `createDynamicClient` / `fetchMetadataIndex`; also the EDMX (`$metadata`) parser + `buildMetadataIndex` schema toolkit |
 | [`@1c-odata/mcp`](./packages/mcp) | [![npm](https://img.shields.io/npm/v/@1c-odata/mcp)](https://www.npmjs.com/package/@1c-odata/mcp) | Local (stdio) MCP server for AI agents — read-only schema introspection + OData queries against any base via live `$metadata`, plus a connection-manager CLI. Built on `client` + `metadata` |
 
 **AI agents:** `@1c-odata/mcp` (local, stdio) exposes read-only schema introspection + queries against any base — see its package README.
@@ -26,66 +25,36 @@ JSDoc on the public API is the canonical reference. Hover anything imported from
 ## Quick start
 
 ```bash
-pnpm add @1c-odata/client
-pnpm add -D @1c-odata/cli
+pnpm add @1c-odata/client @1c-odata/metadata
 ```
 
-`1c-odata.config.ts` — build-time config, read only by the `1c-odata` CLI:
-
 ```ts
-import { parseConnectionUrl } from '@1c-odata/client'
-import { defineCodegenConfig } from '@1c-odata/cli'
+import { defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { and, any } from '@1c-odata/client/filter'
+import { createDynamicClient } from '@1c-odata/metadata'
 
 const url = process.env.ONEC_URL
 if (!url) throw new Error('Set ONEC_URL (format: http://user:pwd@host/path)')
-
-export default defineCodegenConfig({
-  targets: {
-    trade: {
-      connection: {
-        ...parseConnectionUrl(url),
-        serverTimezone: 'Europe/Moscow', // REQUIRED IANA timezone; no default
-      },
-      include: ['Catalog_*', 'Document_*'],
-    },
-  },
+const conn = defineConnection({
+  ...parseConnectionUrl(url),
+  serverTimezone: 'Europe/Moscow', // REQUIRED IANA timezone; no default
 })
-```
 
-Fetch metadata and generate types:
+// Downloads the base's `$metadata` and builds the schema index: DateTime / Int64 / ValueStorage handling is on.
+const trade = await createDynamicClient(conn)
 
-```bash
-export ONEC_URL=http://u:p@1c.example.com/odata/standard.odata
-pnpm 1c-odata fetch
-pnpm 1c-odata generate
-```
-
-Use the typed client:
-
-```ts
-import { clientOptionsFromConnection, defineConnection, parseConnectionUrl } from '@1c-odata/client'
-import { and, any } from '@1c-odata/client/filter'
-import { createClient } from '../generated/trade/client.js'
-import type { Document_РеализацияТоваровУслуг } from '../generated/trade/index.js'
-
-// The runtime builds its own Connection (from env, DB, vault, …) — it does NOT
-// import 1c-odata.config.ts, which exists only for the CLI.
-const url = process.env.ONEC_URL
-if (!url) throw new Error('Set ONEC_URL')
-const conn = defineConnection({ ...parseConnectionUrl(url), serverTimezone: 'Europe/Moscow' })
-
-// `createClient` is generated: it auto-loads the sibling `__metadata.json` and
-// wires the `Functions` generic, so DateTime / Int64 / ValueStorage handling is on.
-const trade = await createClient(clientOptionsFromConnection(conn))
+// A row type of your own gives IDE completion and field-name checks in the filter DSL.
+// Nullable where the EDMX declares the property nullable.
+type Sale = { Ref_Key: string; Date: Date | null; Товары: { Сумма: number | null }[] | null }
 
 const { value: docs } = await trade
-  .query<Document_РеализацияТоваровУслуг>('Document_РеализацияТоваровУслуг')
+  .query<Sale>('Document_РеализацияТоваровУслуг')
   .filter((f) => and(f.Date.year().eq(2025), any(f.Товары, (t) => t.Сумма.gt(10000))))
   .top(50)
   .get()
 ```
 
-See [`examples/basic`](./examples/basic) for a runnable end-to-end consumer.
+See [`examples/dynamic`](./examples/dynamic) for a runnable end-to-end consumer.
 
 **The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor and `fetchMetadataXml` (so `fetchMetadataIndex`, `createDynamicClient`) throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
 
@@ -95,14 +64,14 @@ See [`examples/basic`](./examples/basic) for a runnable end-to-end consumer.
 
 Every schema-driven runtime feature (DateTime / Int64 / ValueStorage handling, `validateOnWrite`) is powered by a `MetadataIndex`. The client doesn't care where it comes from — these are **peer sources, all producing identical runtime behavior**:
 
-| Source | How | Compile-time types? |
-|---|---|---|
-| **Codegen** | `1c-odata generate` → the generated `createClient` auto-loads `__metadata.json` (the [Quick start](#quick-start) above) | ✅ full IDE completion |
-| **Runtime fetch** | `createDynamicClient` / `fetchMetadataIndex` — download `$metadata` once, build the index | ❌ unless you pass a codegen `Functions` type |
-| **Pinned cache** | `1c-odata generate --metadata-only` → `loadMetadataIndex`, or cache `fetchMetadataIndex` JSON → `parseMetadataIndex` | matches whichever produced it |
-| **None (schema-less)** | just a URL + credentials | ❌ — `UntypedEntity` |
+| Source | How |
+|---|---|
+| **Runtime fetch** | `createDynamicClient` / `fetchMetadataIndex` — download `$metadata` once, build the index (the [Quick start](#quick-start) above) |
+| **Cache** | cache `fetchMetadataIndex` JSON → `parseMetadataIndex` |
+| **Your own EDMX** | `parseEdmx` + `buildMetadataIndex` over EDMX text you hold (a test fixture, a stored copy) |
+| **None (schema-less)** | just a URL + credentials — `UntypedEntity` |
 
-**The only difference between sources is compile-time types** — codegen adds them, the runtime path doesn't (unless handed a codegen `Functions` type). The schema-driven runtime behavior is the same code regardless of source. The runtime-fetch and schema-less modes below are both runnable in [`examples/dynamic`](./examples/dynamic).
+Compile-time types are your own in every case: pass a row type to `query<T>()` and a `Functions` interface to `ODataV3Client<F>`. The runtime-fetch and schema-less modes below are both runnable in [`examples/dynamic`](./examples/dynamic).
 
 ### Runtime fetch: any base, zero generated files
 
@@ -125,7 +94,7 @@ const client = await createDynamicClient(
 const { value } = await client.query('Catalog_Валюты').top(5).get()
 ```
 
-`createDynamicClient` downloads `$metadata` (10+ MB on real bases, seconds), builds the index, and returns a ready `ODataV3Client` — full DateTime / Int64 / ValueStorage handling and write validation, exactly like the codegen path (same code builds `__metadata.json`). For multi-tenant servers cache the index instead of re-downloading:
+`createDynamicClient` downloads `$metadata` (10+ MB on real bases, seconds), builds the index, and returns a ready `ODataV3Client` — full DateTime / Int64 / ValueStorage handling and write validation. For multi-tenant servers cache the index instead of re-downloading:
 
 ```ts
 import { ODataV3Client, clientOptionsFromConnection, parseMetadataIndex } from '@1c-odata/client'
@@ -137,8 +106,6 @@ if (!cached) await cache.set(key, JSON.stringify(metadataIndex)) // ~1 MB JSON p
 
 const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex })
 ```
-
-Middle ground: `1c-odata generate --metadata-only` emits just `__metadata.json` (no TS files) — a pinned schema loaded via `loadMetadataIndex`, with no fetch at process startup.
 
 ### Fully schema-less: just a URL and credentials
 
@@ -159,7 +126,7 @@ Everything URL-shaped works without a schema: query builder + filter DSL, CRUD, 
 
 | Capability | With a `MetadataIndex` | Schema-less |
 |---|---|---|
-| IDE completion / field-name safety | with codegen types | `UntypedEntity` (open index signature) |
+| IDE completion / field-name safety | with row types of your own | `UntypedEntity` (open index signature) |
 | `Edm.Int64` on read | `number` / `bigint` per `int64Mode` | stays a wire **string** |
 | ValueStorage triples on read | grouped into `{ contentType, base64Data }` | flat `<X>_Base64Data` + `<X>_Type` fields |
 | `$select` on the wire | a ValueStorage `<X>` goes as `<X>_Base64Data,<X>_Type`; an `$expand` through a composite reference (`Договор/Document_X/…`) adds its `Договор_Type` | as given |
@@ -300,7 +267,7 @@ For TLS-inspecting proxies (Zscaler, Netskope), combine `NODE_EXTRA_CA_CERTS` (t
 
 ## Cross-platform setup
 
-Codegen output uses Cyrillic filenames (e.g. `documents/РеализацияТоваровУслуг.ts`). Once per project:
+1С names are Cyrillic (`Document_РеализацияТоваровУслуг`), and so are the identifiers in code written against them. Once per project:
 
 ```text
 # .gitattributes
@@ -326,7 +293,7 @@ Integration testing against live 1С bases — see [`snapshots/README.md`](./sna
 
 ## Reference
 
-- [`STABILITY.md`](./STABILITY.md) — semver policy, public API surface, error/connection/codegen contracts
+- [`STABILITY.md`](./STABILITY.md) — semver policy, public API surface, error/connection contracts
 - [`docs/1c/markdown/`](./docs/1c/markdown) — vendor documentation snapshot (Russian) for the 1С OData V3 dialect
 
 ## License

@@ -7,8 +7,8 @@ import type { EntitySchema, MetadataIndex } from './validate.js'
  * (`parser.ts`), the write path (`v3-client.ts`, `write-transform.ts`) and the
  * filter DSL (`v3-query.ts`, `query/filter-internal.ts`) all look it up here.
  *
- * Own keys only: `schemas` and `entitySetToType` are plain objects (a parsed
- * `__metadata.json`, a built index, or one a caller assembled), so an
+ * Own keys only: `schemas` and `entitySetToType` are plain objects (a revived
+ * cache, a built index, or one a caller assembled), so an
  * inherited name — `constructor`, `toString`, `__proto__` — names no entity
  * set and no type. A name the index does not hold resolves to `undefined`, and
  * the caller goes on schema-less, as it does without an index.

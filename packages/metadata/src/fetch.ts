@@ -16,10 +16,10 @@ import {
   pinConnection,
   requestWithRetry,
 } from '@1c-odata/client/internal'
-import { buildMetadataIndex } from './index-builder.js'
+import { buildMetadataIndex, refuseRemovedFilter } from './index-builder.js'
 import { parseEdmx } from './parser/edmx-parser.js'
 
-/** Default `$metadata` download timeout (ms) — mirrors the CLI's `fetchTimeout` default. */
+/** Default `$metadata` download timeout (ms). */
 const DEFAULT_FETCH_TIMEOUT = 120_000
 
 /**
@@ -33,8 +33,7 @@ const DEFAULT_FETCH_TIMEOUT = 120_000
  * Unlike `ODataV3Client`, whose retries stay off until a policy is given, the
  * download retries by default: it is one idempotent GET at startup, and a
  * short outage of the base or a balancer's `503` would otherwise fail
- * `createDynamicClient`, the MCP server's schema load and `1c-odata fetch`
- * outright.
+ * `createDynamicClient` and the MCP server's schema load outright.
  *
  * What is not retried: a `TimeoutError` (the per-attempt `timeout`), a
  * caller's abort, a non-EDMX body, and every other status — `504` among them,
@@ -151,9 +150,8 @@ const EDMX_ROOT_RE = /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S
  * is an unauthenticated request being redirected to an HTML login/portal page,
  * or a wrong base URL serving `index.html` / an OData service document. Without
  * this the body flows into `parseEdmx` and surfaces as a cryptic "Expected
- * <edmx:Edmx> root element"; worse, `fetchMetadataXml`'s raw callers (including
- * `1c-odata fetch`, which writes the body straight to disk) never parse it and
- * would persist the wrong document silently. So require the `<edmx:Edmx>` root
+ * <edmx:Edmx> root element"; worse, `fetchMetadataXml`'s raw callers never
+ * parse it and could persist the wrong document silently. So require the `<edmx:Edmx>` root
  * here — exactly what `parseEdmx` looks for — and fail loudly with the URL,
  * status, content-type, and a body snippet otherwise.
  */
@@ -189,11 +187,6 @@ export interface FetchMetadataIndexOptions {
    * {@link DEFAULT_METADATA_RETRY_POLICY}; `false` makes a single attempt.
    */
   retry?: RetryPolicy | false
-  /**
-   * Entity-type whitelist predicate — see
-   * `BuildMetadataIndexOptions.filter`. Default: the full model.
-   */
-  filter?: (entityTypeName: string) => boolean
 }
 
 /**
@@ -212,6 +205,7 @@ export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
+  refuseRemovedFilter(opts, 'filter')
   // What the download uses, before it — the rules of `validateConnection`
   // for the object, the root, `auth` and `shape`, an empty password allowed (a
   // user of 1С may have one): a missing `auth` or a `null` connection from
@@ -234,10 +228,7 @@ export async function fetchMetadataIndex(
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
-  return buildMetadataIndex(model, {
-    ...(shape !== undefined ? { shape } : {}),
-    ...(opts.filter !== undefined ? { filter: opts.filter } : {}),
-  })
+  return buildMetadataIndex(model, shape !== undefined ? { shape } : {})
 }
 
 /**

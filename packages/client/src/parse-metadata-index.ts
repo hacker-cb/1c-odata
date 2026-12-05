@@ -1,14 +1,11 @@
-import { readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
 import { isDateMode, isInt64Mode } from './connection.js'
 import { MetadataError } from './errors.js'
 import type { MetadataIndex } from './validate.js'
 
 /**
- * Runtime-validate an already-parsed `MetadataIndex` value — the pure core of
- * `loadMetadataIndex` for index data that does not come from a file: a cache
- * entry (`JSON.parse` of a stored `fetchMetadataIndex` result), an HTTP
- * response, or any other transport.
+ * Runtime-validate an already-parsed `MetadataIndex` value — a cache entry
+ * (`JSON.parse` of a stored `fetchMetadataIndex` result), an HTTP response,
+ * or any other transport.
  *
  * Validates structural shape: `schemaNamespace`, `schemas`, `entitySetToType`,
  * optional `shape`, optional `enums`, optional `functions` — and that every `entitySetToType` value
@@ -23,39 +20,6 @@ import type { MetadataIndex } from './validate.js'
 export function parseMetadataIndex(data: unknown, source = '<metadata index>'): MetadataIndex {
   assertMetadataIndex(data, source, '$')
   return data
-}
-
-/**
- * Load and runtime-validate a `__metadata.json` file (codegen-emitted, or any
- * file with the same structure). `readFile` + `JSON.parse` +
- * {@link parseMetadataIndex}.
- *
- * @public
- */
-export async function loadMetadataIndex(input: string | URL): Promise<MetadataIndex> {
-  let path: string
-  if (typeof input === 'string') {
-    path = input
-  } else {
-    try {
-      path = fileURLToPath(input)
-    } catch (e) {
-      throw new MetadataError(`Invalid URL input (expected file: scheme): ${input.toString()}`, { cause: e })
-    }
-  }
-  let raw: string
-  try {
-    raw = await readFile(path, 'utf8')
-  } catch (e) {
-    throw new MetadataError(`Failed to read ${path}`, { cause: e })
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (e) {
-    throw new MetadataError(`Invalid JSON in ${path}`, { cause: e })
-  }
-  return parseMetadataIndex(parsed, path)
 }
 
 // ── type guards ──────────────────────────────────────────────────────────────

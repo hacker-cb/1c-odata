@@ -2,9 +2,8 @@ import type { DataShape, DateMode } from './connection.js'
 import { ODataError, type ODataErrorOptions } from './errors.js'
 
 /**
- * Per-property constraints emitted by codegen into `__metadata.json`.
- * Produced by `buildMetadataIndex` in `@1c-odata/metadata` (see
- * `index-builder.ts`).
+ * Per-property constraints of an entity or complex type. Produced by
+ * `buildMetadataIndex` in `@1c-odata/metadata` (see `index-builder.ts`).
  *
  * @public
  */
@@ -48,11 +47,10 @@ export interface NavigationSchema {
 /**
  * Runtime schema index consumed by `ODataV3Client` for schema-driven parsing
  * and write validation. This is a structural contract — the source is not
- * specified: typically the codegen-emitted `__metadata.json`
- * (`loadMetadataIndex`), an index built at runtime from a live `$metadata`
+ * specified: typically an index built at runtime from a live `$metadata`
  * (`buildMetadataIndex` / `fetchMetadataIndex` in `@1c-odata/metadata`), or
  * a revived cache entry (`parseMetadataIndex`). Keyed by EntityType *local*
- * name (no `<schema>.` prefix), matching the codegen convention.
+ * name (no `<schema>.` prefix).
  *
  * @public
  */
@@ -63,7 +61,7 @@ export interface MetadataIndex {
   schemas: Record<string, EntitySchema>
   /** EntitySet name -> EntityType localName. */
   entitySetToType: Record<string, string>
-  /** Mirror of codegen-time DataShape decisions. Used by runtime parser. */
+  /** The DataShape decisions baked in when the index was built. Used by the runtime parser. */
   shape?: DataShape
   /**
    * Enum catalog from EDMX. Each entry: list of members (1С EDMX doesn't emit

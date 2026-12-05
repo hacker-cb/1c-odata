@@ -1,12 +1,13 @@
-# dynamic — no-codegen mode
+# dynamic — the example
 
-Connects to a 1С base **without any generated files**: no config file, no `1c-odata fetch`, no `1c-odata generate`, no `generated/` directory. `createDynamicClient` downloads `$metadata` at startup, builds the runtime `MetadataIndex`, and returns a fully schema-aware client.
+Connects to a 1С base with its live schema: `createDynamicClient` downloads `$metadata` at startup, builds the runtime `MetadataIndex`, and returns a fully schema-aware client. No config file, no generated files.
 
 Demos (read-only):
 
 - `schema.ts` — runtime schema introspection: entity-set counts per 1С kind, straight from the fetched index
 - `currencies.ts` — untyped query with the same fluent API (`query<UntypedEntity>`, `orderBy`, `top`)
 - `dates.ts` — `Edm.DateTime` fields arrive as real JS `Date` objects thanks to the runtime schema
+- `items-stream.ts` — the filter DSL over a row type of your own, and `stream()` pagination in pages of 5
 
 ## Run
 

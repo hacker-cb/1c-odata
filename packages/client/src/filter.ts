@@ -52,7 +52,7 @@ type RowOf<F> =
 
 /**
  * `any()` / `all()`'s first overload takes a collection field typed nullable
- * or optional (a generated tabular part), its row type read off the field
+ * or optional (a tabular part in a row type of your own), its row type read off the field
  * itself — so a field holding no array (`null` only) is refused even with an
  * explicit type argument. The second, plain `FieldExpr<V[]>` overload stays
  * last: it is what `Parameters<typeof any>` reads, and where an explicit row
@@ -81,7 +81,7 @@ export function not(e: FilterExpression): FilterExpression {
   return makeFilter(`not (${asCondition(e, 'not() operand')._expr})`)
 }
 
-/** Lambda — at least one row matches. The collection may be typed nullable or optional (a generated tabular part). @public */
+/** Lambda — at least one row matches. The collection may be typed nullable or optional (a tabular part in a row type of your own). @public */
 export function any<F extends FieldExpr<readonly unknown[] | null | undefined>>(
   field: F & HasRows<F>,
   fn: (t: FieldExprMap<RowOf<F>>) => FilterExpression,
@@ -98,7 +98,7 @@ export function any(
   return makeFilter(`${expr}/any(${id}: ${body._expr})`)
 }
 
-/** Lambda — all rows match. The collection may be typed nullable or optional (a generated tabular part). @public */
+/** Lambda — all rows match. The collection may be typed nullable or optional (a tabular part in a row type of your own). @public */
 export function all<F extends FieldExpr<readonly unknown[] | null | undefined>>(
   field: F & HasRows<F>,
   fn: (t: FieldExprMap<RowOf<F>>) => FilterExpression,

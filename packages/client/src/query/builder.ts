@@ -87,9 +87,9 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * **Footgun: field names on the proxy are NOT validated against the entity
    * schema.** A typo such as `f.Кодё.eq('X')` (when the field is actually
    * `Code`) generates `$filter=Кодё eq 'X'` — 1С silently returns an empty
-   * result, no runtime error. Provide a precise `<T>` generic (e.g. an entity
-   * type emitted by codegen) to get IDE autocomplete and compile-time
-   * checks on field names.
+   * result, no runtime error. Provide a precise `<T>` generic (a row type
+   * of your own) to get IDE autocomplete and compile-time checks on field
+   * names.
    *
    * A string compared with a field holding a GUID is written `guid'…'`, as 1С
    * needs it: an `Edm.Guid` field by the client's `MetadataIndex`, or — without

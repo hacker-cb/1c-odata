@@ -11,8 +11,8 @@ beforeEach(() => server.resetHandlers())
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
 
-// Codegen-style Functions shape — Promise<void> write FIs gain `ref` via
-// WithInstanceRef, mirroring what @1c-odata/cli/codegen emits.
+// A Functions interface of the caller's own — Promise<void> write FIs gain
+// `ref` via WithInstanceRef.
 interface TestFunctions {
   BusinessProcess_X: { Start(args: Record<string, unknown>): Promise<void> }
   Task_X: { ExecuteTask(args: Record<string, unknown>): Promise<void> }

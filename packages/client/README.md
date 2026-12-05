@@ -9,35 +9,34 @@ Server-side only. Pure ESM. Node ≥ 24.18.0.
 ## Install
 
 ```bash
-pnpm add @1c-odata/client
-pnpm add -D @1c-odata/cli   # generates types from $metadata
+pnpm add @1c-odata/client @1c-odata/metadata   # metadata: the live schema of a base
 ```
 
 ## Quick start
 
-Assuming this file lives at `src/main.ts` (so `../generated/` resolves to the sibling codegen output). The runtime builds its own `Connection` — it does not import `1c-odata.config.ts` (that file is for the CLI):
-
 ```ts
-import { clientOptionsFromConnection, defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { defineConnection, parseConnectionUrl } from '@1c-odata/client'
 import { and, any } from '@1c-odata/client/filter'
-import { createClient } from '../generated/trade/client.js'
-import type { Document_РеализацияТоваровУслуг } from '../generated/trade/index.js'
+import { createDynamicClient } from '@1c-odata/metadata'
 
 const url = process.env.ONEC_URL
 if (!url) throw new Error('Set ONEC_URL')
 const conn = defineConnection({ ...parseConnectionUrl(url), serverTimezone: 'Europe/Moscow' })
-// `createClient` (generated) auto-loads the sibling `__metadata.json` and wires
-// the `Functions` generic — DateTime / Int64 / ValueStorage handling is on.
-const trade = await createClient(clientOptionsFromConnection(conn))
+// Downloads the base's `$metadata` and builds the schema index — DateTime / Int64 / ValueStorage handling is on.
+const trade = await createDynamicClient(conn)
+
+// A row type of your own gives IDE completion and field-name checks in the filter DSL.
+// Nullable where the EDMX declares the property nullable.
+type Sale = { Ref_Key: string; Date: Date | null; Товары: { Сумма: number | null }[] | null }
 
 const { value: docs } = await trade
-  .query<Document_РеализацияТоваровУслуг>('Document_РеализацияТоваровУслуг')
+  .query<Sale>('Document_РеализацияТоваровУслуг')
   .filter((f) => and(f.Date.year().eq(2025), any(f.Товары, (t) => t.Сумма.gt(10000))))
   .top(50)
   .get()
 ```
 
-See [`examples/basic`](https://github.com/hacker-cb/1c-odata/tree/master/examples/basic) for a runnable end-to-end consumer, and [the repo README](https://github.com/hacker-cb/1c-odata#readme) for project-wide setup (network config, cross-platform Cyrillic filename handling, codegen flow).
+See [`examples/dynamic`](https://github.com/hacker-cb/1c-odata/tree/master/examples/dynamic) for a runnable end-to-end consumer, and [the repo README](https://github.com/hacker-cb/1c-odata#readme) for project-wide setup (network config, cross-platform Cyrillic handling, schema sources).
 
 ## Error handling
 

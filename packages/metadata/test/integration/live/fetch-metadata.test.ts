@@ -31,7 +31,7 @@ for (const { id, conn } of activeConnections()) {
       expect(idx.schemaNamespace).toBe('StandardODATA')
       expect(Object.keys(idx.schemas).length).toBeGreaterThan(1000)
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
-      // ValueStorage detection over the wire — same contract the codegen path pins.
+      // ValueStorage detection over the wire.
       expect(idx.schemas['Catalog_Файлы']?.valueStorages).toContain('ФайлХранилище')
       // Shape defaults are always resolved and persisted.
       expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
@@ -43,6 +43,34 @@ for (const { id, conn } of activeConnections()) {
       expect(Array.isArray(value)).toBe(true)
       expect(value.length).toBeGreaterThan(0)
       expect(typeof value[0]?.Ref_Key).toBe('string')
+      // Enum roundtrip on the same download — the trade base's field: what 1С sends for an enum-typed field is a
+      // member of the enum its live `$metadata` declares.
+      if (id.startsWith('trade')) await expectEnumRoundtrip(client)
     })
   })
+}
+
+const ENUM_NAME = 'СпособыУстановкиКурсаВалюты'
+const ENUM_FIELD = 'СпособУстановкиКурса'
+
+async function expectEnumRoundtrip(client: Awaited<ReturnType<typeof createDynamicClient>>): Promise<void> {
+  const members = new Set(client.metadataIndex?.enums?.[ENUM_NAME]?.members.map((m) => m.name))
+  expect(members.size, `live $metadata declares no members of ${ENUM_NAME}`).toBeGreaterThan(0)
+  const { value } = await client
+    .query<Record<string, unknown>>('Catalog_Валюты')
+    .top(20)
+    .select('Description', ENUM_FIELD)
+    .get()
+  const seen = new Set<string>()
+  for (const row of value) {
+    const v = row[ENUM_FIELD]
+    // 1С sends null or an empty string for a currency with no update method — the empty string is its wire form
+    // of the default (zero-index) value: not a named member, so skipped.
+    if (v === null || v === undefined || v === '') continue
+    expect(typeof v).toBe('string')
+    expect([...members], `Catalog_Валюты.${ENUM_FIELD} sent "${String(v)}"`).toContain(v)
+    seen.add(v as string)
+  }
+  // At least one non-empty sample, or the check above holds vacuously.
+  expect(seen.size).toBeGreaterThan(0)
 }

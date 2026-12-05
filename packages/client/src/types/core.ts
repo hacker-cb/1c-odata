@@ -43,7 +43,7 @@ export interface Entity {
 }
 
 /**
- * Convenience row type for working WITHOUT codegen: typed 1C system fields
+ * Convenience row type for working without a row type of your own: typed 1C system fields
  * (`Ref_Key`, `DataVersion`, …) plus an open index signature for everything
  * else. For object entities (`Catalog_*`, `Document_*`, …) — register
  * recordsets have no system fields, use plain `Record<string, unknown>`

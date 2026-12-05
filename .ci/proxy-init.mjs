@@ -1,6 +1,6 @@
 // CI-only undici proxy preload. Loaded via `NODE_OPTIONS=--import ...` from
-// the `test-example` job so that `1c-odata fetch` (CLI) and `pnpm demo`
-// (runtime client) can reach the live 1С base through the corporate proxy.
+// the `test-example` job so that the example's `pnpm demo` (runtime client)
+// can reach the live 1С base through the corporate proxy.
 //
 // Production runtime has no per-client proxy support by design — undici is
 // configured process-wide. This mirrors the same setGlobalDispatcher trick
