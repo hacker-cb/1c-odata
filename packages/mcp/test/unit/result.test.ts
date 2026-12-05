@@ -39,7 +39,19 @@ describe('toolResult', () => {
     })
     expect(r.isError).toBe(true)
     expect(text(r)).toMatch(
-      /value\[0\]\.Новое.*after the server reloaded it .*run refresh_metadata for this connection, then call again; otherwise leave these fields out \(\$select\)$/,
+      /value\[0\]\.Новое.*\. If the base was just changed, run refresh_metadata for this connection, then call again; otherwise leave these fields out \(\$select\)$/,
     )
+  })
+
+  it('tells a reply whose schema could not be reloaded to refresh_metadata later (#377)', async () => {
+    const r = await toolResult(async () => {
+      throw new SchemaMismatchError('The reply carries fields the schema does not declare: value[0].Новое', {
+        entitySet: 'Catalog_X',
+        fields: ['value[0].Новое'],
+        fingerprint: 'f',
+        cause: new Error('503'),
+      })
+    })
+    expect(text(r)).toMatch(/could not reload the schema for it: run refresh_metadata for this connection later/)
   })
 })

@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { type SchemaEvent, SchemaSource, type SchemaStore } from '@1c-odata/client'
+import { type SchemaEvent, SchemaSource, type SchemaSourceOptions, type SchemaStore } from '@1c-odata/client'
 import { schemaStoreDir } from './config.js'
-import { DEFAULT_METADATA_TIMEOUT_MS } from './constants.js'
 
 /** A temp file older than this was left by a write that died before its `rename`. */
 const ABANDONED_TMP_MS = 3_600_000
@@ -29,8 +29,9 @@ export interface FileSchemaStoreOptions {
  * itself carries the key (service root and user name, never a password) in
  * plain text, as `config.json` beside it does.
  *
- * - **`get`**: the file's text, `undefined` where there is none. Any other
- *   failure to read is thrown — the source reads it as a miss and tells its
+ * - **`get`**: the file's text, `undefined` where there is none. A path that
+ *   is no regular file (a directory, a FIFO — opened non-blocking, so it never
+ *   hangs the read) and any other failure to read is thrown — the source reads it as a miss and tells its
  *   `onEvent` (`store-error`). A file the source cannot read as its own value
  *   (cut short, edited, of another version) is a miss too, and the source's
  *   next write replaces it.
@@ -59,11 +60,18 @@ export class FileSchemaStore implements SchemaStore {
   }
 
   async get(key: string): Promise<string | undefined> {
+    let file: Awaited<ReturnType<typeof open>>
     try {
-      return await readFile(this.pathOf(key), 'utf8')
+      file = await open(this.pathOf(key), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
     } catch (err) {
       if (isCode(err, 'ENOENT')) return undefined
       throw err
+    }
+    try {
+      if (!(await file.stat()).isFile()) throw new Error(`${this.pathOf(key)} is not a regular file`)
+      return await file.readFile('utf8')
+    } finally {
+      await file.close()
     }
   }
 
@@ -96,11 +104,23 @@ export class FileSchemaStore implements SchemaStore {
       if (age === undefined || age === Number.POSITIVE_INFINITY || path === keep) continue
       try {
         const info = await stat(path)
-        if (info.isFile() && now - info.mtimeMs >= age) await unlink(path)
+        if (info.isFile() && now - info.mtimeMs >= age) await this.discard(path, age)
       } catch {
         // Gone already, or not ours to delete: the next write tries again.
       }
     }
+  }
+
+  /**
+   * Delete `path` where it is still older than `age` — moved aside first and
+   * read there: a fresh file another process renamed over it since it was
+   * read is put back rather than deleted.
+   */
+  private async discard(path: string, age: number): Promise<void> {
+    const aside = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    await rename(path, aside)
+    if (Date.now() - (await stat(aside)).mtimeMs >= age) await unlink(aside)
+    else await rename(aside, path)
   }
 }
 
@@ -109,31 +129,36 @@ function isCode(err: unknown, code: string): boolean {
 }
 
 /**
- * The schemas of a data directory's connections — the server's, and the CLI
- * `test`'s: in memory, and between runs in `<dataDir>/schemas`
- * ({@link FileSchemaStore}). A restart reads a base's schema from there while
- * it is within the source's `ttl` (its default, 24 h) instead of downloading
- * it again. A store that fails is a miss, never a failed call: it is told to
- * `warn`, one line — stderr by default, stdout being the MCP protocol's.
+ * The schema-source options of a data directory's connections — the
+ * server's, and the CLI `test`'s pool ({@link ConnectionPoolOptions.schemas}):
+ * schemas kept between runs in `<dataDir>/schemas` ({@link FileSchemaStore}).
+ * A restart reads a base's schema from there while it is within the source's
+ * `ttl` (its default, 24 h) instead of downloading it again. A store that
+ * fails is a miss, never a failed call: it is told to `warn`, one line —
+ * stderr by default, stdout being the MCP protocol's; what `warn` throws or
+ * rejects with is dropped.
  */
-export function dataDirSchemaSource(
+export function dataDirSchemaOptions(
   dataDir: string,
-  warn: (message: string) => void = (message) => process.stderr.write(`${message}\n`),
-): SchemaSource {
+  warn: (message: string) => unknown = (message) => process.stderr.write(`${message}\n`),
+): SchemaSourceOptions {
   // The library's default, read off a source: the store deletes what the source would read as a miss.
   const ttl = new SchemaSource().ttl
-  return new SchemaSource({
+  return {
     ttl,
-    timeout: DEFAULT_METADATA_TIMEOUT_MS,
     store: new FileSchemaStore({ dir: schemaStoreDir(dataDir), maxAge: ttl }),
     onEvent: (event: SchemaEvent) => {
       if (event.type !== 'store-error') return
       const reason = event.error instanceof Error ? event.error.message : String(event.error)
-      warn(
+      const told = warn(
         event.operation === 'get'
           ? `1c-odata-mcp: a stored schema could not be read (${reason}) — loading it from 1С.`
           : `1c-odata-mcp: a schema could not be stored (${reason}) — it is kept in memory only.`,
       )
+      // An async `warn`'s rejection is dropped as its throw is — unhandled, it would end the process.
+      if (typeof (told as PromiseLike<unknown> | undefined)?.then === 'function') {
+        ;(told as PromiseLike<unknown>).then(undefined, () => {})
+      }
     },
-  })
+  }
 }

@@ -1,6 +1,6 @@
 import { ConnectionPool } from '../connection-pool.js'
 import { FileConnectionSource } from '../file-connection-source.js'
-import { dataDirSchemaSource } from '../schema-store.js'
+import { dataDirSchemaOptions } from '../schema-store.js'
 
 export interface TestOptions {
   dataDir: string
@@ -17,7 +17,7 @@ export async function runTest(opts: TestOptions): Promise<void> {
   const pool = new ConnectionPool(
     new FileConnectionSource({ dataDir: opts.dataDir, insecure: opts.insecure ?? false }),
     {
-      schemaSource: dataDirSchemaSource(opts.dataDir),
+      schemas: dataDirSchemaOptions(opts.dataDir),
     },
   )
   process.stdout.write(`Connecting to "${opts.name}"…\n`)

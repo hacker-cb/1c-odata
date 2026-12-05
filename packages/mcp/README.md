@@ -234,9 +234,14 @@ are not expanded and stay a "not absolute" error.
     file older than that is not read, and is deleted at the next write. `refresh_metadata` loads it from 1С at
     once; so does `test <name>`.
   - **One schema per base URL and login.** Connections to one base under one login share it; a new password or
-    a changed `shape` keeps it, a new login or URL loads its own.
-  - **Damage costs a download, never a call.** A file cut short, edited by hand or written by another version is
-    not read: the schema is downloaded and the file written over. A file that cannot be read or written at all
+    a changed `shape` keeps it, a new login or URL loads its own. The schema tools (`list_entities`,
+    `describe_entity`, `list_enums`) answer from it without asking 1С, so a wrong password shows at the first
+    data call (`query`, `get_entity`, `count`, `register_query`) or at `refresh_metadata`, not before — the
+    password is checked by 1С, never by the stored schema.
+  - **Damage costs a download, never a call.** A file that is not a whole schema of this version — cut short, not
+    JSON, written by another version, or an index that fails the library's check — is not read: the schema is
+    downloaded and the file written over. An edit that leaves a valid index (a set deleted by hand) is read as it
+    stands until it ages out; `refresh_metadata` replaces it at once. A file that cannot be read or written at all
     (permissions, a full disk) costs one line on the server's stderr. A file is written to a temp file beside it
     and renamed over, so a reader never sees half of one; servers sharing the data dir need no lock for it — the
     last write stays. Deleting the directory is always safe.

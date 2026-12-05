@@ -1,10 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildMetadataIndex, SchemaSource } from '@1c-odata/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dataDirSchemaSource, FileSchemaStore } from '../../src/schema-store.js'
+import { dataDirSchemaOptions, FileSchemaStore } from '../../src/schema-store.js'
 
 const EDMX = `<?xml version="1.0" encoding="utf-8"?>
 <edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
@@ -78,10 +79,19 @@ describe('FileSchemaStore', () => {
 
   it.skipIf(process.platform === 'win32')('throws a read failure other than a missing file', async () => {
     const store = new FileSchemaStore({ dir })
-    // A directory where the file should be: reading it fails with EISDIR.
+    // A directory where the file should be.
     mkdirSync(store.pathOf('k'))
-    await expect(store.get('k')).rejects.toMatchObject({ code: 'EISDIR' })
+    await expect(store.get('k')).rejects.toThrow(/is not a regular file/)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO at the path at once instead of waiting for a writer',
+    async () => {
+      const store = new FileSchemaStore({ dir })
+      execFileSync('mkfifo', [store.pathOf('k')])
+      await expect(store.get('k')).rejects.toThrow(/is not a regular file/)
+    },
+  )
 
   it('fails a write it cannot rename into place and removes its temp file', async () => {
     const store = new FileSchemaStore({ dir })
@@ -150,9 +160,9 @@ describe('a SchemaSource over a FileSchemaStore', () => {
   })
 })
 
-describe('dataDirSchemaSource', () => {
+describe('dataDirSchemaOptions', () => {
   it('keeps the schemas in <dataDir>/schemas', async () => {
-    const source = dataDirSchemaSource(dir)
+    const source = new SchemaSource(dataDirSchemaOptions(dir))
     const fetch = edmxFetch()
     const { key } = await source.get(conn, { fetch })
     expect(files(join(dir, 'schemas'))).toEqual([`${sha(key)}.json`])
@@ -162,7 +172,7 @@ describe('dataDirSchemaSource', () => {
     const warn = vi.fn()
     // A file where the store's directory should be: every write fails.
     writeFileSync(join(dir, 'schemas'), 'x')
-    const source = dataDirSchemaSource(dir, warn)
+    const source = new SchemaSource(dataDirSchemaOptions(dir, warn))
     const schema = await source.get(conn, { fetch: edmxFetch() })
     expect(schema.index.entitySetToType).toHaveProperty('Catalog_Валюты')
     expect(warn).toHaveBeenCalledTimes(2)
@@ -174,4 +184,25 @@ describe('dataDirSchemaSource', () => {
     )
     for (const [line] of warn.mock.calls) expect(line).not.toContain('Иванов')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'drops what an async warn rejects with — no unhandled rejection',
+    async () => {
+      const rejections: unknown[] = []
+      const onRejection = (reason: unknown) => rejections.push(reason)
+      process.on('unhandledRejection', onRejection)
+      try {
+        writeFileSync(join(dir, 'schemas'), 'x')
+        const warn = vi.fn(async () => {
+          throw new Error('log sink down')
+        })
+        await new SchemaSource(dataDirSchemaOptions(dir, warn)).get(conn, { fetch: edmxFetch() })
+        await new Promise((r) => setTimeout(r, 20))
+        expect(warn).toHaveBeenCalledTimes(2)
+        expect(rejections).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onRejection)
+      }
+    },
+  )
 })

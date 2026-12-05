@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SchemaSource, type SchemaSourceOptions } from '@1c-odata/client'
+import type { SchemaSourceOptions } from '@1c-odata/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadConfig } from '../../src/config.js'
 import { ConnectionPool } from '../../src/connection-pool.js'
 import { removeConnection, upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
-import { dataDirSchemaSource } from '../../src/schema-store.js'
+import { dataDirSchemaOptions } from '../../src/schema-store.js'
 import { secretKey } from '../../src/secret-store.js'
 
 // Isolate from the real OS keychain: upsertConnection / removeConnection delete best-effort there.
@@ -74,7 +74,7 @@ afterEach(() => {
 
 const pool = (schemas: SchemaSourceOptions = {}) =>
   new ConnectionPool(new FileConnectionSource({ dataDir: dir, insecure: true }), {
-    schemaSource: new SchemaSource(schemas),
+    schemas,
   })
 
 describe('ConnectionPool.get', () => {
@@ -120,16 +120,41 @@ describe('ConnectionPool.get', () => {
     expect(downloads).not.toHaveBeenCalled()
   })
 
-  it("refresh() downloads the schema again, and the entry's client reads by the new one", async () => {
+  it('refresh() downloads the schema again, and a client handed out before reads by the new one', async () => {
     const p = pool()
     const built = await p.get('trade')
     const first = built.client.schema
-    await new Promise((r) => setTimeout(r, 2))
     const refreshed = await p.refresh('trade')
-    expect(refreshed).toBe(built)
     expect(downloads).toHaveBeenCalledTimes(2)
-    expect(built.client.schema).not.toBe(first)
-    expect(built.client.schema.loadedAt).toBeGreaterThan(first.loadedAt)
+    expect(refreshed.client.schema).not.toBe(first)
+    expect(built.client.schema).toBe(refreshed.client.schema)
+    await expect(p.get('trade')).resolves.toBe(refreshed)
+  })
+
+  it('refresh() while the first load is under way downloads again once it ends — a load begun before is no refresh', async () => {
+    const p = pool()
+    let release: () => void = () => {}
+    downloads.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => void edmx().then(resolve)
+        }),
+    )
+    const first = p.get('trade')
+    await vi.waitFor(() => expect(downloads).toHaveBeenCalledTimes(1))
+    const refreshing = p.refresh('trade')
+    release()
+    await first
+    await refreshing
+    expect(downloads).toHaveBeenCalledTimes(2)
+  })
+
+  it('refresh() of a connection whose password no longer reads fails as get does with none', async () => {
+    const p = pool()
+    await p.get('trade')
+    write('credentials.json', {})
+    await expect(p.refresh('trade')).rejects.toThrow(/No password for "trade"/)
+    expect(downloads).toHaveBeenCalledTimes(1)
   })
 
   it('refresh() of a connection not loaded yet downloads once', async () => {
@@ -140,7 +165,7 @@ describe('ConnectionPool.get', () => {
   it('refresh() of a schema read from the store goes to 1С', async () => {
     const serve = () =>
       new ConnectionPool(new FileConnectionSource({ dataDir: dir, insecure: true }), {
-        schemaSource: dataDirSchemaSource(dir),
+        schemas: dataDirSchemaOptions(dir),
       })
     await serve().get('trade')
     // A restart: the stored schema, no download.
@@ -149,6 +174,17 @@ describe('ConnectionPool.get', () => {
     expect(downloads).toHaveBeenCalledTimes(1)
     await restarted.refresh('trade')
     expect(downloads).toHaveBeenCalledTimes(2)
+  })
+
+  it('forget() of a connection removed forgets its schema in memory; one still configured keeps it', async () => {
+    const p = pool()
+    const built = await p.get('trade')
+    p.forget('trade')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(p.schemas.peek(built.connection)).toBeDefined()
+    await removeConnection({ dataDir: dir, name: 'trade', insecure: true })
+    p.forget('trade')
+    await vi.waitFor(() => expect(p.schemas.peek(built.connection)).toBeUndefined())
   })
 
   it('forget() drops the client — the next get builds a new one on the schema in memory', async () => {
@@ -245,7 +281,8 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
     await change({})
     const readded = await serve.get('trade')
     expect(readded).not.toBe(built)
-    expect(downloads).toHaveBeenCalledTimes(1)
+    // Removed, its schema was forgotten too: re-added, it loads again.
+    expect(downloads).toHaveBeenCalledTimes(2)
   })
 
   it('keeps an entry whose password no longer reads — a locked keychain reads the same — while its descriptor stands', async () => {
@@ -279,7 +316,8 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
     // Re-added unchanged: the old entry is gone, so it builds anew.
     await change({})
     await expect(serve.get('trade')).resolves.not.toBe(built)
-    expect(downloads).toHaveBeenCalledTimes(1)
+    // Removed, its schema was forgotten too: re-added, it loads again.
+    expect(downloads).toHaveBeenCalledTimes(2)
   })
 
   it('reads a shape with its keys reordered as unchanged', async () => {
@@ -308,7 +346,7 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
 
   it('a listing never fails on one connection whose password cannot be read', async () => {
     const source = new FileConnectionSource({ dataDir: dir, insecure: true })
-    const serve = new ConnectionPool(source, { schemaSource: new SchemaSource() })
+    const serve = new ConnectionPool(source)
     await serve.get('trade')
     vi.spyOn(source, 'getSecret').mockRejectedValue(new Error('decrypt failed'))
     expect((await serve.list()).find((c) => c.name === 'trade')?.loaded).toBe(false)
@@ -316,7 +354,7 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
 
   it('a call still reading when the connection is removed fails as unknown instead of caching it again', async () => {
     const source = new FileConnectionSource({ dataDir: dir, insecure: true })
-    const serve = new ConnectionPool(source, { schemaSource: new SchemaSource() })
+    const serve = new ConnectionPool(source)
     await serve.get('trade')
     const getSecret = source.getSecret.bind(source)
     let release: () => void = () => {}
@@ -337,7 +375,8 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
     await expect(late).rejects.toThrow(/No connection named "trade"/)
     await change({})
     await serve.get('trade')
-    expect(downloads).toHaveBeenCalledTimes(1)
+    // Removed, its schema was forgotten too: re-added, it loads again.
+    expect(downloads).toHaveBeenCalledTimes(2)
   })
 
   it('a call that read the source earlier never replaces an entry built from a later read', async () => {
@@ -354,7 +393,7 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
         return getSecret(name, base)
       })
       .mockImplementation(getSecret)
-    const serve = new ConnectionPool(source, { schemaSource: new SchemaSource() })
+    const serve = new ConnectionPool(source)
     const early = serve.get('trade') // reads Europe/Moscow, then waits on its password
     await vi.waitFor(() => expect(source.getSecret).toHaveBeenCalledTimes(1))
     await change({ serverTimezone: 'Asia/Novosibirsk' })
@@ -377,7 +416,7 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
 
   it('a call whose slot keeps moving under every read answers from its own read and leaves the cache alone', async () => {
     const source = new FileConnectionSource({ dataDir: dir, insecure: true })
-    const serve = new ConnectionPool(source, { schemaSource: new SchemaSource() })
+    const serve = new ConnectionPool(source)
     await serve.get('trade')
     const cache = Reflect.get(serve, 'cache') as Map<string, unknown>
     const getSecret = source.getSecret.bind(source)
@@ -467,8 +506,6 @@ describe('ConnectionPool.abortDownloads (#233)', () => {
     const p = pool()
     const built = await p.get('trade')
     const schema = built.client.schema
-    // A download ended in the very millisecond of the refresh is taken as the refresh: let one pass.
-    await new Promise((r) => setTimeout(r, 2))
     hang()
     const refreshing = p.refresh('trade')
     await vi.waitFor(() => expect(downloads).toHaveBeenCalledTimes(2))
@@ -497,7 +534,7 @@ describe('ConnectionPool.abortDownloads (#233)', () => {
       await gate
       return getSecret(name)
     })
-    const p = new ConnectionPool(source, { schemaSource: new SchemaSource() })
+    const p = new ConnectionPool(source)
     const stale = p.get('trade')
     await vi.waitFor(() => expect(source.getSecret).toHaveBeenCalledTimes(1))
     p.abortDownloads()

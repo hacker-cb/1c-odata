@@ -5,7 +5,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { ConnectionPool } from './connection-pool.js'
 import { FileConnectionSource } from './file-connection-source.js'
 import { type Limits, resolveLimits } from './limits.js'
-import { dataDirSchemaSource } from './schema-store.js'
+import { dataDirSchemaOptions } from './schema-store.js'
 import { registerDataTools } from './tools/data.js'
 import { registerManagementTools } from './tools/management.js'
 import { registerSchemaTools } from './tools/schema.js'
@@ -63,7 +63,7 @@ export function createMcpServer(opts: CreateServerOptions): McpServer {
   const limits = opts.limits ?? resolveLimits()
   const version = opts.version ?? '0.0.0'
   const pool = new ConnectionPool(new FileConnectionSource({ dataDir: opts.dataDir, insecure }), {
-    schemaSource: dataDirSchemaSource(opts.dataDir, opts.warn),
+    schemas: dataDirSchemaOptions(opts.dataDir, opts.warn),
   })
   const server = new PooledMcpServer({ name: '1c-odata', version }, pool)
   registerSchemaTools(server, pool, limits)

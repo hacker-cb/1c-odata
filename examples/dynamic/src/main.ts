@@ -1,4 +1,5 @@
-import { connect } from './client.js'
+import { NetworkError, TimeoutError } from '@1c-odata/client'
+import { connect, STALLED_EXIT_CODE } from './client.js'
 import { listTopCurrencies } from './demos/currencies.js'
 import { showRecentDocumentDates } from './demos/dates.js'
 import { streamItems } from './demos/items-stream.js'
@@ -14,5 +15,6 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   process.stderr.write(`\nDemo failed: ${err instanceof Error ? err.message : String(err)}\n`)
-  process.exit(1)
+  // A base that stopped answering or dropped the connection — worth running again, unlike any other failure.
+  process.exit(err instanceof TimeoutError || err instanceof NetworkError ? STALLED_EXIT_CODE : 1)
 })
