@@ -1,13 +1,18 @@
-import { DEFAULT_RETRY_POLICY } from '@1c-odata/client'
+import { createClient, DEFAULT_RETRY_POLICY, SchemaSource } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { createDynamicClient } from '../../src/dynamic-client.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterAll(() => server.close())
 beforeEach(() => server.resetHandlers())
+
+// A source per test: the process-wide default would carry one test's schema into the next.
+let schemaSource: SchemaSource
+beforeEach(() => {
+  schemaSource = new SchemaSource()
+})
 
 const MINI_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 <edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0">
@@ -40,40 +45,74 @@ function stubMetadata() {
   )
 }
 
-describe('createDynamicClient', () => {
-  it('fetches $metadata and returns a schema-driven client (DateTime parsed via index)', async () => {
+describe('createClient', () => {
+  it('loads $metadata and returns a schema-driven client (DateTime parsed via index)', async () => {
     stubMetadata()
     server.use(
       http.get('http://example.test/odata/Catalog_X', () =>
         HttpResponse.json({ 'odata.metadata': 'meta', value: [{ Ref_Key: 'a', Date: '2025-03-15T15:00:00' }] }),
       ),
     )
-    const client = await createDynamicClient(conn)
+    const client = await createClient(conn, { schemaSource })
     expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
     const { value } = await client.query('Catalog_X').get()
     expect(value[0]?.Date).toBeInstanceOf(Date)
   })
 
-  it('validateOnWrite uses the fetched schema (maxLength caught before any HTTP)', async () => {
+  it('takes the schema from the source: a second client makes no second download', async () => {
+    let n = 0
+    server.use(
+      http.get('http://example.test/odata/$metadata', () => {
+        n++
+        return HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
+      }),
+    )
+    const [a, b] = await Promise.all([createClient(conn, { schemaSource }), createClient(conn, { schemaSource })])
+    const c = await createClient(conn, { schemaSource })
+    expect(n).toBe(1)
+    expect(b.metadataIndex).toBe(a.metadataIndex)
+    expect(c.metadataIndex).toBe(a.metadataIndex)
+  })
+
+  it('validateOnWrite uses the loaded schema (maxLength caught before any HTTP)', async () => {
     stubMetadata()
-    const client = await createDynamicClient(conn, { validateOnWrite: true })
+    const client = await createClient(conn, { schemaSource, validateOnWrite: true })
     await expect(client.entity('Catalog_X').create({ Code: 'TOO-LONG' })).rejects.toThrow(/Validation failed/)
   })
 
-  it('top-level signal becomes the client umbrella signal (one signal cancels everything)', async () => {
+  it('the signal becomes the client umbrella signal (one signal cancels everything)', async () => {
     stubMetadata()
     server.use(
       http.get('http://example.test/odata/Catalog_X', () => HttpResponse.json({ 'odata.metadata': 'meta', value: [] })),
     )
     const controller = new AbortController()
-    const client = await createDynamicClient(conn, { signal: controller.signal })
+    const client = await createClient(conn, { schemaSource, signal: controller.signal })
     controller.abort()
     await expect(client.query('Catalog_X').get()).rejects.toThrow()
   })
+
+  it('an aborted signal starts nothing — no handler is set, so a download would fail otherwise', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('stop'))
+    await expect(createClient(conn, { schemaSource, signal: controller.signal })).rejects.toThrow('stop')
+  })
+
+  it("the connection shape is the client's: the schema is built with the default one", async () => {
+    stubMetadata()
+    const client = await createClient({ ...conn, shape: { int64Mode: 'string' } }, { schemaSource })
+    expect(client.metadataIndex?.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+    expect(client.shape).toEqual({ int64Mode: 'string' })
+  })
+
+  it('takes defaultSchemaSource where no source is given', async () => {
+    stubMetadata()
+    const client = await createClient({ ...conn, baseUrl: 'http://example.test/odata/' })
+    expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
+  })
 })
 
-describe('createDynamicClient — retries (#304)', () => {
-  it('retries the $metadata download by default', async () => {
+describe('createClient — retries', () => {
+  it('the source retries the $metadata download by default', async () => {
     let n = 0
     server.use(
       http.get('http://example.test/odata/$metadata', () =>
@@ -82,12 +121,12 @@ describe('createDynamicClient — retries (#304)', () => {
           : HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } }),
       ),
     )
-    const client = await createDynamicClient(conn)
+    const client = await createClient(conn, { schemaSource })
     expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
     expect(n).toBe(2)
   })
 
-  it('top-level retry: false makes the download a single attempt', async () => {
+  it("the source's retry: false makes the download a single attempt", async () => {
     let n = 0
     server.use(
       http.get('http://example.test/odata/$metadata', () => {
@@ -95,80 +134,75 @@ describe('createDynamicClient — retries (#304)', () => {
         return HttpResponse.text('down', { status: 503 })
       }),
     )
-    await expect(createDynamicClient(conn, { retry: false })).rejects.toMatchObject({ status: 503 })
+    await expect(createClient(conn, { schemaSource: new SchemaSource({ retry: false }) })).rejects.toMatchObject({
+      status: 503,
+    })
     expect(n).toBe(1)
   })
 
-  it('the download’s retry does not reach the client — it keeps no retries unless client.retry is set', async () => {
-    stubMetadata()
+  it("retry is the client's alone — the download keeps the source's", async () => {
     let n = 0
+    let m = 0
     server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        m++ === 0
+          ? HttpResponse.text('down', { status: 503 })
+          : HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } }),
+      ),
       http.get('http://example.test/odata/Catalog_X', () => {
         n++
         return HttpResponse.text('down', { status: 503 })
       }),
     )
     const fast = { ...DEFAULT_RETRY_POLICY, initialDelayMs: 1, maxDelayMs: 1, jitter: 'none' as const }
-    const client = await createDynamicClient(conn, { retry: fast })
+    const client = await createClient(conn, { schemaSource })
+    expect(m).toBe(2) // the download retried, under the source's default policy
     await expect(client.query('Catalog_X').get()).rejects.toMatchObject({ status: 503 })
     expect(n).toBe(1)
 
     n = 0
-    const retrying = await createDynamicClient(conn, { retry: false, client: { retry: fast } })
+    const retrying = await createClient(conn, { schemaSource, retry: fast })
     await expect(retrying.query('Catalog_X').get()).rejects.toMatchObject({ status: 503 })
     expect(n).toBe(1 + fast.maxRetries)
   })
 })
 
-// #320: what the client's constructor would refuse is refused before the `$metadata` download — no handler is
-// set, so a request would fail the test (onUnhandledRequest: 'error') — and named as it was given.
-describe('createDynamicClient checks its input before the download (#320)', () => {
+// What the client's constructor would refuse is refused before the schema is fetched — no handler is set, so a
+// request would fail the test (onUnhandledRequest: 'error') — and named as it was given.
+describe('createClient checks its input before the download', () => {
   it.each([
-    [{ retry: true }, 'client.retry'],
-    [{ retry: { ...DEFAULT_RETRY_POLICY, maxRetries: Number.NaN } }, 'client.retry.maxRetries'],
-    [{ retry: null }, 'client.retry'],
-    // #352: a timeout that is not a finite non-negative number.
-    [{ timeout: '30s' }, 'client.timeout'],
-    [{ timeout: null }, 'client.timeout'],
-    [{ timeout: -1 }, 'client.timeout'],
-  ])('client %j → %s', async (client, argument) => {
-    const err = await createDynamicClient(conn, { client: client as never }).catch((e: unknown) => e)
+    [{ retry: true }, 'retry'],
+    [{ retry: { ...DEFAULT_RETRY_POLICY, maxRetries: Number.NaN } }, 'retry.maxRetries'],
+    [{ retry: null }, 'retry'],
+    [{ timeout: '30s' }, 'timeout'],
+    [{ timeout: null }, 'timeout'],
+    [{ timeout: -1 }, 'timeout'],
+    [{ signal: 'stop' }, 'signal'],
+    [{ schemaSource: {} }, 'schemaSource'],
+  ])('%j → %s', async (opts, argument) => {
+    const err = await createClient(conn, opts as never).catch((e: unknown) => e)
     expect(err).toMatchObject({ name: 'InvalidArgumentError', argument })
-    expect((err as Error).message.startsWith(`${argument} must be`)).toBe(true)
-  })
-
-  // 0.14 removed `filter`; no handler is set, so a download would fail otherwise.
-  it('refuses the removed filter option', async () => {
-    await expect(createDynamicClient(conn, { filter: () => true } as never)).rejects.toMatchObject({
-      name: 'InvalidArgumentError',
-      argument: 'filter',
-    })
   })
 
   it.each([
     [{ ...conn, baseUrl: undefined }, 'baseUrl'],
     [{ ...conn, baseUrl: 'http://example.test/odata ' }, 'baseUrl'],
-  ])('connection %j → %s', async (bad, argument) => {
-    await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
-  })
-
-  // #333: the timezone the constructor would refuse, and a connection with no `auth` or none at all, fail before
-  // the download — no handler is set — as an InvalidArgumentError naming the field.
-  it.each([
     [{ ...conn, serverTimezone: 'Mars/Phobos' }, 'serverTimezone'],
     [{ ...conn, serverTimezone: '' }, 'serverTimezone'],
     [{ ...conn, serverTimezone: undefined }, 'serverTimezone'],
     [{ ...conn, auth: undefined }, 'auth'],
-    // #345: a fixed offset, a ':' in the user name, a typo in shape.
     [{ ...conn, serverTimezone: '+03:00' }, 'serverTimezone'],
     [{ ...conn, auth: { username: 'dom:u', password: 'p' } }, 'auth.username'],
     [{ ...conn, shape: { int64Mode: 'BigInt' } }, 'shape.int64Mode'],
-  ])('connection %j → %s (#333)', async (bad, argument) => {
-    await expect(createDynamicClient(bad as never)).rejects.toMatchObject({ name: 'InvalidArgumentError', argument })
+  ])('connection %j → %s', async (bad, argument) => {
+    await expect(createClient(bad as never, { schemaSource })).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument,
+    })
   })
 
-  it('a null connection is an InvalidArgumentError, not a TypeError (#333)', async () => {
-    await expect(createDynamicClient(null as never)).rejects.toMatchObject({
+  it('a null connection is an InvalidArgumentError, not a TypeError', async () => {
+    await expect(createClient(null as never, { schemaSource })).rejects.toMatchObject({
       name: 'InvalidArgumentError',
       message: 'Connection must be an object',
     })
@@ -176,14 +210,14 @@ describe('createDynamicClient checks its input before the download (#320)', () =
 
   it('still takes a user with an empty password, as the client does', async () => {
     stubMetadata()
-    const client = await createDynamicClient({ ...conn, auth: { username: 'Admin', password: '' } })
+    const client = await createClient({ ...conn, auth: { username: 'Admin', password: '' } }, { schemaSource })
     expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
   })
 })
 
-// #345: the connection is read once — checked, then used for the download and the client both.
-describe('createDynamicClient — one reading of the connection', () => {
-  it('a connection changed during the download changes neither the index nor the client', async () => {
+// The connection is read once — checked, then used for the download and the client both.
+describe('createClient — one reading of the connection', () => {
+  it('a connection changed during the download changes neither the schema nor the client', async () => {
     let authorization: string | null = null
     server.use(
       http.get('http://example.test/odata/$metadata', async () => {
@@ -198,9 +232,9 @@ describe('createDynamicClient — one reading of the connection', () => {
       }),
     )
     const live = { ...conn, auth: { ...conn.auth }, shape: { int64Mode: 'bigint' as 'bigint' | 'string' } }
-    const client = await createDynamicClient(live)
+    const client = await createClient(live, { schemaSource })
     expect(client.baseUrl).toBe('http://example.test/odata')
-    expect(client.metadataIndex?.shape?.int64Mode).toBe('bigint')
+    expect(client.shape).toEqual({ int64Mode: 'bigint' })
     await client.query('Catalog_X').get()
     expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
   })

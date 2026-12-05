@@ -1,11 +1,11 @@
-import { createClient } from './client.js'
+import { connect } from './client.js'
 import { listTopCurrencies } from './demos/currencies.js'
 import { showRecentDocumentDates } from './demos/dates.js'
 import { streamItems } from './demos/items-stream.js'
 import { describeSchema } from './demos/schema.js'
 
 async function main(): Promise<void> {
-  const client = await createClient()
+  const client = await connect()
   describeSchema(client)
   await listTopCurrencies(client)
   await showRecentDocumentDates(client)

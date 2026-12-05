@@ -18,4 +18,29 @@ export { request, requestStream } from './http/transport.js'
 export { setOwn } from './own-key.js'
 export type { CollectionResult } from './parser.js'
 export { MINIMALMETADATA_JSON, NOMETADATA_JSON, readFormat } from './read-format.js'
+export type {
+  EdmxAssociation,
+  EdmxComplexType,
+  EdmxEntityContainer,
+  EdmxEntitySet,
+  EdmxEntityType,
+  EdmxEnumType,
+  EdmxFunctionImport,
+  EdmxModel,
+  EdmxNavigationProperty,
+  EdmxParameter,
+  EdmxProperty,
+} from './schema/ast.js'
+export { classifyEntity, KIND_ORDER, type Kind, tailName } from './schema/classifier.js'
+export { parseEdmx } from './schema/edmx-parser.js'
+export {
+  type FetchMetadataIndexOptions,
+  type FetchMetadataXmlOptions,
+  fetchMetadataIndex,
+  fetchMetadataXml,
+} from './schema/fetch.js'
+export { INDEX_FORMAT_VERSION, schemaFingerprint } from './schema/fingerprint.js'
+export { buildMetadataIndexFromModel } from './schema/index-builder.js'
+export { schemaKey } from './schema/key.js'
+export { detectValueStorage } from './schema/value-storage.js'
 export { schemaOfRef, schemaOfSet, schemaOfType, typeNameOfRef, typeNameOfSet } from './schema-lookup.js'

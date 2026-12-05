@@ -8,8 +8,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@1c-odata/client": "workspace:*",
-    "@1c-odata/metadata": "workspace:*"
+    "@1c-odata/client": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.23.1",

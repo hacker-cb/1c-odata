@@ -58,6 +58,21 @@ export {
   type TurnoversArgs,
 } from './register.js'
 export { clientOptionsFromConnection } from './runtime.js'
+export { type CreateClientOptions, createClient } from './schema/create-client.js'
+export { DEFAULT_METADATA_RETRY_POLICY } from './schema/fetch.js'
+export type { SchemaFingerprint } from './schema/fingerprint.js'
+export { type BuildMetadataIndexOptions, buildMetadataIndex } from './schema/index-builder.js'
+export {
+  defaultSchemaSource,
+  type Schema,
+  type SchemaEvent,
+  type SchemaGetOptions,
+  type SchemaLoadReason,
+  type SchemaRefreshOptions,
+  SchemaSource,
+  type SchemaSourceOptions,
+  type SchemaStore,
+} from './schema/source.js'
 export type { ParseInZoneOptions, ZoneDisambiguation } from './timezone.js'
 export { formatInZone, parseInZone } from './timezone.js'
 export type { Entity, Guid, UntypedEntity, ValueStorage } from './types/core.js'

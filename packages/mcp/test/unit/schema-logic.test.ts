@@ -1,10 +1,10 @@
 import type { MetadataIndex } from '@1c-odata/client'
-import { buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/metadata'
+import { buildMetadataIndexFromModel as buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
 import { describe, expect, it } from 'vitest'
 import { describeEntity, selectEntities } from '../../src/tools/schema-logic.js'
 
 // Minimal index/edmx with intentionally plain-object maps (as built by
-// @1c-odata/metadata), so prototype-chain keys are reachable if not guarded.
+// buildMetadataIndex), so prototype-chain keys are reachable if not guarded.
 const index = { schemas: {}, entitySetToType: {} } as unknown as MetadataIndex
 const edmx = { entityTypes: [] } as unknown as EdmxModel
 

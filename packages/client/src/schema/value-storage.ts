@@ -1,4 +1,4 @@
-import type { EdmxComplexType, EdmxEntityType, EdmxProperty } from '../parser/ast.js'
+import type { EdmxComplexType, EdmxEntityType, EdmxProperty } from './ast.js'
 
 /**
  * Detect ValueStorage base names — `ХранилищеЗначения` reqs in 1C surface as a

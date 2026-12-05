@@ -1,6 +1,6 @@
 # dynamic — the example
 
-Connects to a 1С base with its live schema: `createDynamicClient` downloads `$metadata` at startup, builds the runtime `MetadataIndex`, and returns a fully schema-aware client. No config file, no generated files.
+Connects to a 1С base with its live schema: `createClient` loads it — `$metadata` downloaded on the first call, the runtime `MetadataIndex` built and kept by the process-wide `defaultSchemaSource` — and returns a fully schema-aware client. No config file, no generated files.
 
 Demos (read-only):
 
@@ -18,4 +18,4 @@ pnpm --filter dynamic-example demo
 
 (Or put the variable into `examples/dynamic/.env.local`.) Percent-encode reserved characters in credentials — see [`examples/README.md`](../README.md).
 
-First run takes a few seconds: `$metadata` is 10+ MB on real bases. Long-lived services should cache the index instead of re-downloading — see "Schema sources" in the [root README](../../README.md#schema-sources).
+First run takes a few seconds: `$metadata` is 10+ MB on real bases. A process keeps the schema in memory (24 h by default); to keep it across restarts, give a `SchemaSource` a store — see "Schema sources" in the [root README](../../README.md#schema-sources).

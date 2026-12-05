@@ -1,8 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { request } from '@1c-odata/client/internal'
-import { fetchMetadataXml } from '@1c-odata/metadata'
+import { fetchMetadataXml, request } from '@1c-odata/client/internal'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { runAdd } from '../../src/commands/add.js'
 import { loadConfig, saveConfig } from '../../src/config.js'
@@ -30,16 +29,15 @@ vi.mock('@napi-rs/keyring', () => ({
   },
 }))
 
-// Two paths touch the network: verifyConnectivity (via fetchMetadataXml, stubbed
-// here) and verifyReachability (via the client transport `request`, stubbed below).
-vi.mock('@1c-odata/metadata', () => ({ fetchMetadataXml: vi.fn().mockResolvedValue('<edmx/>') }))
-
-// verifyReachability GETs the service root through the client transport — stub it.
+// Two paths touch the network: verifyConnectivity (via fetchMetadataXml) and
+// verifyReachability, which GETs the service root through the client transport
+// `request` — both stubbed in the client's /internal.
 vi.mock('@1c-odata/client/internal', async (orig) => {
   const actual = await orig<typeof import('@1c-odata/client/internal')>()
   return {
     ...actual,
     request: vi.fn().mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{}', durationMs: 1 }),
+    fetchMetadataXml: vi.fn().mockResolvedValue('<edmx/>'),
   }
 })
 

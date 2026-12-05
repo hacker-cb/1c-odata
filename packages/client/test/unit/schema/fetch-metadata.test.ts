@@ -9,7 +9,7 @@ import {
 import { delay, HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_METADATA_RETRY_POLICY, fetchMetadataIndex, fetchMetadataXml } from '../../src/fetch.js'
+import { DEFAULT_METADATA_RETRY_POLICY, fetchMetadataIndex, fetchMetadataXml } from '../../../src/schema/fetch.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -296,15 +296,6 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
         return HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
       }),
     )
-  })
-
-  // 0.14 removed `filter`: passed from untyped code, it is refused before the download rather than ignored.
-  it('refuses the removed filter option before any request', async () => {
-    await expect(fetchMetadataIndex(conn, { filter: () => true } as never)).rejects.toMatchObject({
-      name: 'InvalidArgumentError',
-      argument: 'filter',
-    })
-    expect(requests).toBe(0)
   })
 
   it.each([

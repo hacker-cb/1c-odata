@@ -1,6 +1,6 @@
+import { createClient, type ODataV3Client, SchemaSource } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
-import { createDynamicClient, fetchMetadataIndex } from '../../../src/index.js'
-import { activeConnections } from '../fixtures.js'
+import { activeConnections } from '../schema/fixtures.js'
 
 // At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
 // ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
@@ -26,8 +26,13 @@ const STALL_TEST = {
 
 for (const { id, conn } of activeConnections()) {
   describe(`live: runtime metadata against ${id}`, () => {
-    it('fetchMetadataIndex builds a full index from live $metadata', STALL_TEST, async () => {
-      const idx = await fetchMetadataIndex(conn, DOWNLOAD)
+    // One source for the base's tests: the client test takes the schema the first one loaded — one download of
+    // the ~15 MB `$metadata` a base, as the shared stand asks; it loads its own only where the first failed.
+    const schemaSource = new SchemaSource(DOWNLOAD)
+
+    it('a SchemaSource builds a full index from live $metadata', STALL_TEST, async () => {
+      const { index: idx, fingerprint } = await schemaSource.get(conn)
+      expect(fingerprint.index).toMatch(/^[0-9a-f]{64}$/)
       expect(idx.schemaNamespace).toBe('StandardODATA')
       expect(Object.keys(idx.schemas).length).toBeGreaterThan(1000)
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
@@ -37,8 +42,8 @@ for (const { id, conn } of activeConnections()) {
       expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
     })
 
-    it('createDynamicClient queries a base with zero generated files', STALL_TEST, async () => {
-      const client = await createDynamicClient(conn, { ...DOWNLOAD, client: { timeout: 30_000 } })
+    it('createClient queries a base with zero generated files', STALL_TEST, async () => {
+      const client = await createClient(conn, { schemaSource, timeout: 30_000 })
       const { value } = await client.query('Catalog_Валюты').top(2).get()
       expect(Array.isArray(value)).toBe(true)
       expect(value.length).toBeGreaterThan(0)
@@ -53,7 +58,7 @@ for (const { id, conn } of activeConnections()) {
 const ENUM_NAME = 'СпособыУстановкиКурсаВалюты'
 const ENUM_FIELD = 'СпособУстановкиКурса'
 
-async function expectEnumRoundtrip(client: Awaited<ReturnType<typeof createDynamicClient>>): Promise<void> {
+async function expectEnumRoundtrip(client: ODataV3Client): Promise<void> {
   const members = new Set(client.metadataIndex?.enums?.[ENUM_NAME]?.members.map((m) => m.name))
   expect(members.size, `live $metadata declares no members of ${ENUM_NAME}`).toBeGreaterThan(0)
   const { value } = await client

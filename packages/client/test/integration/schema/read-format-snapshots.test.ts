@@ -2,14 +2,20 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { MetadataIndex } from '@1c-odata/client'
-import { MINIMALMETADATA_JSON, NOMETADATA_JSON, readFormat, typeNameOfSet } from '@1c-odata/client/internal'
+import {
+  buildMetadataIndexFromModel as buildMetadataIndex,
+  MINIMALMETADATA_JSON,
+  NOMETADATA_JSON,
+  parseEdmx,
+  readFormat,
+  typeNameOfSet,
+} from '@1c-odata/client/internal'
 import { describe, expect, it } from 'vitest'
-import { buildMetadataIndex, parseEdmx } from '../../src/index.js'
 
 // #289 on the real EDMX: only a read whose reply carries a ValueStorage asks 1С for minimalmetadata — the sets
 // measured on the live bases, both ways.
 const here = dirname(fileURLToPath(import.meta.url))
-const snapshotsDir = resolve(here, '../../../../snapshots')
+const snapshotsDir = resolve(here, '../../../../../snapshots')
 
 const CASES = [
   {

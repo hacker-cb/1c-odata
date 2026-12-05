@@ -1,31 +1,19 @@
-import {
-  type AuthOptions,
-  type Connection,
-  connectionAuth,
-  DEFAULT_RETRY_POLICY,
-  MetadataError,
-  type MetadataIndex,
-  normalizeBaseUrl,
-  type RetryPolicy,
-} from '@1c-odata/client'
-import {
-  assertAuthHeader,
-  assertConnection,
-  assertServiceRoot,
-  assertTimeout,
-  pinConnection,
-  requestWithRetry,
-} from '@1c-odata/client/internal'
-import { buildMetadataIndex, refuseRemovedFilter } from './index-builder.js'
-import { parseEdmx } from './parser/edmx-parser.js'
+import { type AuthOptions, assertAuthHeader } from '../auth/basic.js'
+import { assertTimeout, DEFAULT_RETRY_POLICY, type RetryPolicy } from '../client/options.js'
+import { assertConnection, assertServiceRoot, type Connection, connectionAuth, pinConnection } from '../connection.js'
+import { MetadataError } from '../errors.js'
+import { requestWithRetry } from '../http/retry.js'
+import { normalizeBaseUrl } from '../url-builder.js'
+import type { MetadataIndex } from '../validate.js'
+import { parseEdmx } from './edmx-parser.js'
+import { buildMetadataIndexFromModel } from './index-builder.js'
 
 /** Default `$metadata` download timeout (ms). */
 const DEFAULT_FETCH_TIMEOUT = 120_000
 
 /**
  * The retry policy the `$metadata` download uses when none is given
- * (`retry` of {@link fetchMetadataXml}, {@link fetchMetadataIndex} and
- * `createDynamicClient`): `DEFAULT_RETRY_POLICY` from `@1c-odata/client`
+ * (`SchemaSourceOptions.retry`): `DEFAULT_RETRY_POLICY`
  * without `504` — up to 3 retries on a `NetworkError` (connection refused or
  * reset, DNS, TLS) or a `502` / `503`, with pauses of up to 200, 400 and
  * 800 ms (full jitter: each a random part of that).
@@ -33,7 +21,8 @@ const DEFAULT_FETCH_TIMEOUT = 120_000
  * Unlike `ODataV3Client`, whose retries stay off until a policy is given, the
  * download retries by default: it is one idempotent GET at startup, and a
  * short outage of the base or a balancer's `503` would otherwise fail
- * `createDynamicClient` and the MCP server's schema load outright.
+ * `createClient`, a `SchemaSource` load and the MCP server's schema load
+ * outright.
  *
  * What is not retried: a `TimeoutError` (the per-attempt `timeout`), a
  * caller's abort, a non-EDMX body, and every other status — `504` among them,
@@ -58,7 +47,7 @@ export const DEFAULT_METADATA_RETRY_POLICY: Readonly<RetryPolicy> = Object.freez
 /**
  * Options for {@link fetchMetadataXml}.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export interface FetchMetadataXmlOptions {
   /** Service root — no query string or fragment (`InvalidArgumentError`). */
@@ -95,7 +84,7 @@ export interface FetchMetadataXmlOptions {
  * `@1c-odata/client`'s transport pipeline — see `mapResponseToError`. The
  * thrown error's message includes the status code.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   // `$metadata` is appended to the root as written: a query or fragment would come before it (#309), whitespace
@@ -175,7 +164,7 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
 /**
  * Options for {@link fetchMetadataIndex}.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export interface FetchMetadataIndexOptions {
   /** Download timeout (ms). Default: 120 000. What it takes: `FetchMetadataXmlOptions.timeout`. */
@@ -192,20 +181,16 @@ export interface FetchMetadataIndexOptions {
 /**
  * Download `$metadata` from the connection's base and build a runtime
  * {@link MetadataIndex} in one step: `fetchMetadataXml` → `parseEdmx` →
- * `buildMetadataIndex` (with `conn.shape` applied).
+ * `buildMetadataIndexFromModel` (with `conn.shape` applied). What
+ * `SchemaSource` loads a base's schema with; the public way is
+ * `defaultSchemaSource.get(conn)`, which caches it.
  *
- * The result is plain JSON-serializable data — cache it with
- * `JSON.stringify` and revive with `parseMetadataIndex` from
- * `@1c-odata/client` to skip the (~seconds for a 15 MB EDMX) re-download
- * and re-parse on subsequent startups.
- *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
-  refuseRemovedFilter(opts, 'filter')
   // What the download uses, before it — the rules of `validateConnection`
   // for the object, the root, `auth` and `shape`, an empty password allowed (a
   // user of 1С may have one): a missing `auth` or a `null` connection from
@@ -228,7 +213,7 @@ export async function fetchMetadataIndex(
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
-  return buildMetadataIndex(model, shape !== undefined ? { shape } : {})
+  return buildMetadataIndexFromModel(model, shape !== undefined ? { shape } : {})
 }
 
 /**

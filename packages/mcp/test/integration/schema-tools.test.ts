@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { MetadataIndex } from '@1c-odata/client'
-import { buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/metadata'
+import { buildMetadataIndexFromModel as buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { describeEntity, selectEntities } from '../../src/tools/schema-logic.js'
 
 // Offline coverage of the schema-tool logic against a committed EDMX snapshot —
-// the same fixtures the codegen integration tests pin. No network.
+// the same snapshots the client's schema integration tests parse. No network.
 const here = dirname(fileURLToPath(import.meta.url))
 const snapshot = resolve(here, '../../../../snapshots/trade_v11.5.xml')
 

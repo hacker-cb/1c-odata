@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { activeConnections } from '../integration/fixtures.js'
+import { activeConnections } from '../../integration/schema/fixtures.js'
 
 // #335: the metadata live suite parses its fixtures itself; the same contract as the client's activeFixtures.
 describe('activeConnections', () => {

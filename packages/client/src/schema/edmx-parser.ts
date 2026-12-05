@@ -1,5 +1,5 @@
-import { MetadataError } from '@1c-odata/client'
 import { XMLParser } from 'fast-xml-parser'
+import { MetadataError } from '../errors.js'
 import type {
   EdmxAssociation,
   EdmxComplexType,

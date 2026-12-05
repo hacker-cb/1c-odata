@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyEntity, KIND_ORDER, type Kind } from '../../src/parser/classifier.js'
+import { classifyEntity, KIND_ORDER, type Kind } from '../../../src/schema/classifier.js'
 
 describe('classifier', () => {
   it('maps each prefix to its expected kind', () => {

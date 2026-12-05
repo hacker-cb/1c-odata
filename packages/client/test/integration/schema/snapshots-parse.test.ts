@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildMetadataIndexFromModel as buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { buildMetadataIndex, type EdmxModel, parseEdmx } from '../../src/index.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const snapshotsDir = resolve(here, '../../../../snapshots')
+const snapshotsDir = resolve(here, '../../../../../snapshots')
 
 interface SnapshotExpected {
   /** File name inside `snapshots/`. */
