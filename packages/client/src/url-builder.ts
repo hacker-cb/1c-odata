@@ -26,9 +26,8 @@ export const MINIMALMETADATA_JSON = 'application/json;odata=minimalmetadata'
  * record keys it as it came. Those that do not: the empty date, read as
  * `null` (pass `ONEC_EMPTY_DATE`); an `Edm.Int64` past 2^53 read as a
  * `number` (read it with `int64Mode: 'bigint'` or `'string'`); a wall-clock
- * time a daylight-saving switch skips, which a `Date` cannot hold, and a
- * string field the schema-less date heuristic took for a date-time (read
- * with a schema, or with `dateMode: 'string'`).
+ * time a daylight-saving switch skips, which a `Date` cannot hold (read it
+ * with `dateMode: 'string'`).
  *
  * @public
  */

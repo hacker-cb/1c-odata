@@ -597,42 +597,41 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
   })
 })
 
-// #345: a shape off its list was baked into an index parseMetadataIndex then refused.
-describe('buildMetadataIndex — shape', () => {
-  it.each([
-    [{ int64Mode: 'BigInt' }, 'shape.int64Mode'],
-    [{ dateMode: 'Date' }, 'shape.dateMode'],
-    ['bigint', 'shape'],
-  ])('refuses %j', (shape, argument) => {
-    let err: unknown
-    try {
-      buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: shape as never })
-    } catch (e) {
-      err = e
-    }
-    expect(err).toBeInstanceOf(InvalidArgumentError)
-    expect((err as InvalidArgumentError).argument).toBe(argument)
+/** `buildMetadataIndex` as untyped code calls it — with the options 0.14 removed. */
+const buildWith = buildMetadataIndex as unknown as (edmxXml: string, opts: unknown) => unknown
+
+// 0.14 (#367): the index is the schema alone — the data shape is the client's.
+describe('buildMetadataIndex — no shape', () => {
+  it('builds an index without shape', () => {
+    expect(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX))).not.toHaveProperty('shape')
+    expect(buildMetadataIndex(PROTO_EDMX)).not.toHaveProperty('shape')
   })
 
-  it('takes a valid shape, and null as none', () => {
-    expect(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: { int64Mode: 'bigint' } }).shape).toEqual({
-      int64Mode: 'bigint',
-      dateMode: 'date',
-    })
-    expect(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: null as never }).shape).toEqual({
-      int64Mode: 'number',
-      dateMode: 'date',
-    })
+  it.each([[{ int64Mode: 'bigint' }], [{ int64Mode: 'BigInt' }], ['bigint'], [null]])(
+    'refuses the removed shape option %j, naming it and the client option',
+    (shape) => {
+      let err: unknown
+      try {
+        buildWith(PROTO_EDMX, { shape })
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(InvalidArgumentError)
+      expect((err as InvalidArgumentError).argument).toBe('shape')
+      expect((err as Error).message).toMatch(/ClientOptions\.shape \/ Connection\.shape/)
+    },
+  )
+
+  it('takes no options, an empty one or undefined ones', () => {
+    expect(buildWith(PROTO_EDMX, undefined)).toEqual(buildMetadataIndex(PROTO_EDMX))
+    expect(buildWith(PROTO_EDMX, {})).toEqual(buildMetadataIndex(PROTO_EDMX))
+    expect(buildWith(PROTO_EDMX, { shape: undefined, filter: undefined })).toEqual(buildMetadataIndex(PROTO_EDMX))
   })
 })
 
 describe('buildMetadataIndex — from EDMX text', () => {
   it('builds what the model path builds from the same text', () => {
     expect(buildMetadataIndex(PROTO_EDMX)).toEqual(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX)))
-    expect(buildMetadataIndex(PROTO_EDMX, { shape: { int64Mode: 'string' } }).shape).toEqual({
-      int64Mode: 'string',
-      dateMode: 'date',
-    })
   })
 
   it.each([
@@ -651,7 +650,7 @@ describe('buildMetadataIndex — from EDMX text', () => {
 
   // 0.14 removed `filter`: passed from untyped code, it is refused rather than ignored.
   it('refuses the removed filter option', () => {
-    expect(() => buildMetadataIndex(PROTO_EDMX, { filter: () => true } as never)).toThrow(
+    expect(() => buildWith(PROTO_EDMX, { filter: () => true })).toThrow(
       expect.objectContaining({ name: 'InvalidArgumentError', argument: 'filter' }),
     )
   })

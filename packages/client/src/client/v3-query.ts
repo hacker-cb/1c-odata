@@ -1,7 +1,7 @@
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
+import { requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
-import { schemaOfPath, typeNameOfPath } from '../schema-lookup.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
@@ -21,15 +21,15 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   /**
    * The schema of the rows the query reads, for `filter()`'s field types — the
    * entity set's, or a virtual table's row type (`Register_X/SliceLast()`,
-   * #300) — `undefined` without an index or for a path it does not record.
-   * Own keys only: an inherited name (`constructor`) is no set and no schema.
+   * #300). A path the index holds no type for is refused here, at `filter()`
+   * (`requirePathSchema`). Own keys only: an inherited name (`constructor`) is
+   * no set and no schema.
    *
    * @internal
    */
-  protected override filterSchema(): { metadataIndex: MetadataIndex; entity: EntitySchema } | undefined {
+  protected override filterSchema(): { metadataIndex: MetadataIndex; entity: EntitySchema } {
     const metadataIndex = this.client.metadataIndex
-    const entity = schemaOfPath(metadataIndex, this.entitySet)
-    return metadataIndex !== undefined && entity !== undefined ? { metadataIndex, entity } : undefined
+    return { metadataIndex, entity: requirePathSchema(metadataIndex, this.entitySet).schema }
   }
 
   /** Execute the query and return parsed `{ value, count?, odataMetadata }`. */
@@ -42,6 +42,8 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Escape hatch — return native `Response` without parsing. */
   async raw(opts: RequestOptions = {}): Promise<Response> {
+    // Its reply is not read, but its path is checked as every request's is.
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
     return this.client.transportFetch(url, opts)
   }
@@ -59,10 +61,11 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    */
   async count(opts: RequestOptions = {}): Promise<number> {
     const index = this.client.metadataIndex
+    const { schema } = requirePathSchema(index, this.entitySet)
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
-      wireSelect(index, typeNameOfPath(index, this.entitySet), this.state.select, this.state.expand),
+      wireSelect(index, schema, this.state.select, this.state.expand),
     )
     const raw = await this.client.transportGet(url, opts)
     return parseV3Count(raw.body)
@@ -144,7 +147,7 @@ function queryWire(
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
   const index = client.metadataIndex
-  const typeName = typeNameOfPath(index, q.entitySet)
-  const select = wireSelect(index, typeName, q.state.select, q.state.expand)
-  return { select, format: readFormat(index, typeName, { select: select ?? q.state.select, expand: q.state.expand }) }
+  const { schema } = requirePathSchema(index, q.entitySet)
+  const select = wireSelect(index, schema, q.state.select, q.state.expand)
+  return { select, format: readFormat(index, schema, { select: select ?? q.state.select, expand: q.state.expand }) }
 }

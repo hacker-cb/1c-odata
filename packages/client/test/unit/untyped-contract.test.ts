@@ -1,11 +1,12 @@
-import { BasicAuth, InvalidArgumentError, ODataV3Client, ONEC_EMPTY_DATE, type UntypedEntity } from '@1c-odata/client'
+import { BasicAuth, ODataV3Client, ONEC_EMPTY_DATE, type UntypedEntity } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex } from '../fixtures/schema.js'
 
-// End-to-end contract of "what the client guarantees WITHOUT a row type of
-// the caller's own and WITHOUT a metadataIndex" (STABILITY.md "Schema-less (untyped) contract").
-// Each case goes through the public client API against an MSW-stubbed server.
+// End-to-end contract of "what the client guarantees WITHOUT a row type of the caller's own" (`UntypedEntity`):
+// every value read and written by the type the schema declares — the client always has one (STABILITY.md "The
+// schema is required", #367). Each case goes through the public client API against an MSW-stubbed server.
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -15,25 +16,50 @@ beforeEach(() => server.resetHandlers())
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
 
+const metadataIndex = testIndex({
+  sets: {
+    Document_X: {
+      Ref_Key: 'Edm.Guid',
+      Date: 'Edm.DateTime',
+      Cleared: 'Edm.DateTime',
+      ДатаОплаты: 'Edm.DateTime',
+      BigNum: 'Edm.Int64',
+      Контрагент: 'Edm.String',
+    },
+    Catalog_Файлы: {
+      Ref_Key: 'Edm.Guid',
+      ФайлХранилище: 'Edm.Stream',
+      ФайлХранилище_Base64Data: 'Edm.Binary',
+      ФайлХранилище_Type: 'Edm.String',
+    },
+    Catalog_Валюты: { Ref_Key: 'Edm.Guid', X: 'Edm.Int16' },
+    AccumulationRegister_Остатки: { Recorder: 'Edm.String' },
+  },
+  entities: { AccumulationRegister_Остатки_Balance: { Товар_Key: 'Edm.Guid', КоличествоBalance: 'Edm.Double' } },
+  functions: {
+    AccumulationRegister_Остатки: { Balance: 'AccumulationRegister_Остатки_Balance' },
+    Catalog_Валюты: { SomeReadFi: 'Catalog_Валюты' },
+  },
+})
+
 function makeClient(shape?: { dateMode?: 'date' | 'string'; int64Mode?: 'number' | 'bigint' | 'string' }) {
   return new ODataV3Client({
     baseUrl,
     auth,
     serverTimezone: 'Europe/Moscow',
+    metadataIndex,
     ...(shape !== undefined ? { shape } : {}),
   })
 }
 
-describe('schema-less READ contract', () => {
-  it('DateTime strings parse to Date via the regex heuristic; sentinel → null; Int64 stays a string', async () => {
+describe('READ contract without a row type of your own', () => {
+  it('Edm.DateTime parses to Date via serverTimezone; sentinel → null; Edm.Int64 per int64Mode', async () => {
     server.use(
       http.get(`${baseUrl}/Document_X`, () =>
         HttpResponse.json({
           'odata.metadata': 'meta',
           'odata.count': '2',
-          value: [
-            { Ref_Key: 'a', Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00', BigNum: '9007199254740993' },
-          ],
+          value: [{ Ref_Key: 'a', Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00', BigNum: '42' }],
         }),
       ),
     )
@@ -43,8 +69,8 @@ describe('schema-less READ contract', () => {
     expect(row?.Date).toBeInstanceOf(Date)
     expect((row!.Date as Date).toISOString()).toBe('2025-03-15T12:00:00.000Z')
     expect(row?.Cleared).toBeNull()
-    // Edm.Int64 needs a schema — stays a wire string without one.
-    expect(row?.BigNum).toBe('9007199254740993')
+    // Edm.Int64 by the schema — a number by DEFAULT_SHAPE.
+    expect(row?.BigNum).toBe(42)
     // odata.count (string on the wire) → number.
     expect(count).toBe(2)
   })
@@ -63,7 +89,7 @@ describe('schema-less READ contract', () => {
     expect(value[0]?.Cleared).toBe(ONEC_EMPTY_DATE)
   })
 
-  it('ValueStorage triples stay flat without a schema (no grouping)', async () => {
+  it('ValueStorage triples group by the schema', async () => {
     // Cyrillic entity-set names arrive percent-encoded — match via RegExp
     // (same convention as transport-write.test.ts for parenthesised URLs).
     server.use(
@@ -75,14 +101,14 @@ describe('schema-less READ contract', () => {
       ),
     )
     const { value } = await makeClient().query('Catalog_Файлы').get()
-    expect(value[0]?.ФайлХранилище_Base64Data).toBe('AAEC')
-    expect(value[0]?.ФайлХранилище_Type).toBe('image/png')
-    expect(value[0]).not.toHaveProperty('ФайлХранилище')
+    expect(value[0]?.ФайлХранилище).toEqual({ contentType: 'image/png', base64Data: 'AAEC' })
+    expect(value[0]).not.toHaveProperty('ФайлХранилище_Base64Data')
+    expect(value[0]).not.toHaveProperty('ФайлХранилище_Type')
   })
 })
 
-describe('schema-less WRITE contract', () => {
-  it('create(): Date → naive ISO; null stays null; explicit sentinel passes through; response parses', async () => {
+describe('WRITE contract without a row type of your own', () => {
+  it('create(): Date → naive ISO; null date → sentinel; other null stays; explicit sentinel passes; response parses', async () => {
     let capturedBody: unknown
     server.use(
       http.post(`${baseUrl}/Document_X`, async ({ request }) => {
@@ -97,28 +123,24 @@ describe('schema-less WRITE contract', () => {
       .entity<UntypedEntity>('Document_X')
       .create({
         Date: new Date('2025-03-15T12:00:00Z'),
+        Cleared: null,
         Контрагент: null,
         ДатаОплаты: ONEC_EMPTY_DATE,
       })
     expect(capturedBody).toEqual({
       Date: '2025-03-15T15:00:00',
+      Cleared: ONEC_EMPTY_DATE,
       Контрагент: null,
       ДатаОплаты: ONEC_EMPTY_DATE,
     })
-    // The 201 response is parsed with the same read heuristics.
+    // The 201 response is parsed by the same schema.
     expect(created.Ref_Key).toBe('new-guid')
     expect(created.Date).toBeInstanceOf(Date)
   })
-
-  it('validateOnWrite without a metadataIndex throws InvalidArgumentError at construction', () => {
-    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', validateOnWrite: true })).toThrow(
-      InvalidArgumentError,
-    )
-  })
 })
 
-describe('schema-less register / functions smoke', () => {
-  it('register().balance() builds the FI URL and parses the response array', async () => {
+describe('register / functions smoke', () => {
+  it('register().balance() builds the FI URL and parses the response array by the row type', async () => {
     // Cyrillic set name is percent-encoded in the URL — match the FI suffix.
     server.use(
       http.get(/AccumulationRegister_.*\/Balance\(/, () =>

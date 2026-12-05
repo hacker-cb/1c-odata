@@ -2,6 +2,7 @@ import { BasicAuth, ODataV3Client } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const base = 'http://1c.test/odata/standard.odata'
 const server = setupServer()
@@ -14,6 +15,7 @@ const client = new ODataV3Client({
   baseUrl: base,
   auth: BasicAuth({ username: 'u', password: 'p' }),
   serverTimezone: 'Europe/Moscow',
+  metadataIndex: testIndex(withCommonSets()),
 })
 
 describe('stream() async iterator', () => {

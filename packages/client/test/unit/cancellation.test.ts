@@ -3,6 +3,7 @@ import { HttpResponse, http } from 'msw'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { requestWithRetry } from '../../src/http/retry.js'
 import { createMswServer } from '../fixtures/msw-server.js'
+import { TEST_INDEX } from '../fixtures/schema.js'
 
 const server = createMswServer()
 
@@ -33,7 +34,7 @@ describe('client.signal with a call of its own signal (#203)', () => {
   const calls: [string, (c: ODataV3Client, signal: AbortSignal) => Promise<unknown>][] = [
     ['query().get (transportGet)', (c, signal) => c.query('Catalog_X').get({ signal })],
     ['query().raw (transportFetch)', (c, signal) => c.query('Catalog_X').raw({ signal })],
-    ['entity().create (transportWrite)', (c, signal) => c.entity('Catalog_X').create({ A: 1 }, { signal })],
+    ['entity().create (transportWrite)', (c, signal) => c.entity('Catalog_X').create({ Code: '1' }, { signal })],
     [
       'entity().readStream (transportStream)',
       (c, signal) => c.entity('Catalog_X', GUID).readStream('Файл', { signal }),
@@ -45,6 +46,7 @@ describe('client.signal with a call of its own signal (#203)', () => {
     server.use(http.all(/\/Catalog_X/, hanging(aborted, 'req')))
     const clientCtrl = new AbortController()
     const client = new ODataV3Client({
+      metadataIndex: TEST_INDEX,
       baseUrl: base,
       auth,
       serverTimezone: 'Europe/Moscow',
@@ -60,6 +62,7 @@ describe('client.signal with a call of its own signal (#203)', () => {
   it.each(calls)('%s: its own abort still aborts it, with its reason', async (_name, call) => {
     server.use(http.all(/\/Catalog_X/, hanging([], 'req')))
     const client = new ODataV3Client({
+      metadataIndex: TEST_INDEX,
       baseUrl: base,
       auth,
       serverTimezone: 'Europe/Moscow',
@@ -86,6 +89,7 @@ describe('client.signal with a call of its own signal (#203)', () => {
     )
     const clientCtrl = new AbortController()
     const client = new ODataV3Client({
+      metadataIndex: TEST_INDEX,
       baseUrl: base,
       auth,
       serverTimezone: 'Europe/Moscow',

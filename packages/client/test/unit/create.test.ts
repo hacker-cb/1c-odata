@@ -2,6 +2,7 @@ import { BasicAuth, InvalidArgumentError, ODataV3Client } from '@1c-odata/client
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -10,6 +11,7 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(withCommonSets({}))
 
 describe('V3EntitySetHandle.create', () => {
   it('POST to entity-set URL returns full entity with auto Ref_Key + DataVersion', async () => {
@@ -29,7 +31,7 @@ describe('V3EntitySetHandle.create', () => {
         )
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.entity<{ Ref_Key: string; Code: string; DataVersion: string }>('Catalog_X').create({ Code: 'A' })
     expect(receivedBody).toEqual({ Code: 'A' })
     expect(r.Ref_Key).toBe('auto-guid')
@@ -49,7 +51,7 @@ describe('V3EntitySetHandle.create', () => {
         }),
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c
       .entity<{ Ref_Key: string; Code: string }>('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .get()
@@ -59,9 +61,11 @@ describe('V3EntitySetHandle.create', () => {
 
 describe('ODataV3Client constructor — serverTimezone validation', () => {
   it('rejects an invalid IANA timezone (not just a missing one)', () => {
-    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Mars/Phobos' })).toThrow(InvalidArgumentError)
+    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Mars/Phobos', metadataIndex })).toThrow(
+      InvalidArgumentError,
+    )
     try {
-      new ODataV3Client({ baseUrl, auth, serverTimezone: 'Mars/Phobos' })
+      new ODataV3Client({ baseUrl, auth, serverTimezone: 'Mars/Phobos', metadataIndex })
     } catch (e) {
       expect((e as InvalidArgumentError).argument).toBe('opts.serverTimezone')
       expect((e as Error).message).toMatch(/IANA/i)
@@ -69,13 +73,13 @@ describe('ODataV3Client constructor — serverTimezone validation', () => {
   })
 
   it('accepts a valid IANA timezone', () => {
-    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })).not.toThrow()
+    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })).not.toThrow()
   })
 })
 
 describe('V3EntitySetHandle.create — entity set as one path segment', () => {
   it.each(['..', '.', ''])('rejects the entity set %j before posting', async (set) => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(c.entity(set).create({})).rejects.toThrow(InvalidArgumentError)
   })
 
@@ -87,7 +91,7 @@ describe('V3EntitySetHandle.create — entity set as one path segment', () => {
         return HttpResponse.json({ Ref_Key: 'r' }, { status: 201 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.entity('Catalog_Валюты').create({})
     expect(url).toBe(`${baseUrl}/${encodeURIComponent('Catalog_Валюты')}`)
   })

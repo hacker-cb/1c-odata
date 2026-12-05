@@ -1,8 +1,8 @@
 // A GUID string compared with a field holding a GUID is written `guid'…'` (#228):
 // 1С matches no rows for `Ref_Key eq '…'` and fails `Идентификатор eq '…'` on an
 // Edm.Guid attribute (live GET, trade 11.5), while `Recorder` — an Edm.String —
-// fails the other way, on `guid'…'`. The schema decides where the query has one;
-// otherwise the 1С naming rule `*_Key` does; `guid()` covers the rest.
+// fails the other way, on `guid'…'`. Only the schema decides — since 0.14 no GUID
+// is read off a `*_Key` name (#367); `guid()` covers a computed operand.
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { InvalidArgumentError } from '../../../src/errors.js'
@@ -35,6 +35,10 @@ const metadataIndex: MetadataIndex = {
         Code: { type: 'Edm.String', nullable: false },
         Товары: { type: 'Collection(StandardODATA.InformationRegister_X_Товары_RowType)', nullable: true },
       },
+      navigation: { Номенклатура: { type: 'Catalog_Номенклатура' } },
+    },
+    Catalog_Номенклатура: {
+      properties: { Ref_Key: { type: 'Edm.Guid', nullable: false }, Code: { type: 'Edm.String', nullable: true } },
     },
     InformationRegister_X_Товары_RowType: {
       properties: {
@@ -50,14 +54,15 @@ const metadataIndex: MetadataIndex = {
     InformationRegister_X: 'InformationRegister_X',
     Catalog_Odd: 'Catalog_Odd',
   },
+  functions: { InformationRegister_X: { SliceLast: { type: 'InformationRegister_X' } } },
 }
 
-function client(index?: MetadataIndex) {
+function client(index: MetadataIndex) {
   return new ODataV3Client({
     baseUrl: 'http://1c.test/odata',
     auth: BasicAuth({ username: 'u', password: 'p' }),
     serverTimezone: 'Europe/Moscow',
-    ...(index !== undefined ? { metadataIndex: index } : {}),
+    metadataIndex: index,
   })
 }
 
@@ -87,7 +92,7 @@ describe('filter DSL — a GUID string for a GUID field (#228)', () => {
       expect(withIndex('InformationRegister_X', (f) => f.Code.eq(G))).toBe(`Code eq '${G}'`)
     })
 
-    it('the schema outranks the *_Key name rule', () => {
+    it('a *_Key name the schema types otherwise stays a string', () => {
       const q = client(metadataIndex)
         .query<{ Внешний_Key: string }>('Catalog_Odd')
         .filter((f) => f.Внешний_Key.eq('not-a-guid'))
@@ -103,35 +108,44 @@ describe('filter DSL — a GUID string for a GUID field (#228)', () => {
       )
     })
 
-    it('a field the schema does not list falls back to the *_Key name rule', () => {
+    it('a field the schema does not list reads no GUID off its *_Key name (#367)', () => {
       const q = client(metadataIndex)
         .query<{ Контрагент_Key: string; Прочее: string }>('InformationRegister_X')
         .filter((f) => f.Контрагент_Key.eq(G))
-      expect(toFilterString(q.state.filter as FilterExpression)).toBe(`Контрагент_Key eq guid'${G}'`)
+      expect(toFilterString(q.state.filter as FilterExpression)).toBe(`Контрагент_Key eq '${G}'`)
     })
 
-    it('an entity set the index does not list falls back to the *_Key name rule', () => {
-      expect(withIndex('Catalog_Unknown', (f) => f.Ref_Key.eq(G))).toBe(`Ref_Key eq guid'${G}'`)
-      expect(withIndex('Catalog_Unknown', (f) => f.Идентификатор.eq(G))).toBe(`Идентификатор eq '${G}'`)
-    })
-  })
-
-  describe('without a schema: the *_Key name rule', () => {
-    it('a *_Key field writes a GUID string as guid — top level and in a lambda', () => {
-      expect(noIndex((f) => f.Ref_Key.eq(G))).toBe(`Ref_Key eq guid'${G}'`)
-      expect(noIndex((f) => f.Номенклатура_Key.ne(G))).toBe(`Номенклатура_Key ne guid'${G}'`)
-      expect(noIndex((f) => any(f.Товары, (t) => t.Номенклатура_Key.eq(G)))).toBe(
-        `Товары/any(t0: t0/Номенклатура_Key eq guid'${G}')`,
-      )
+    it('a path is typed by the schema its segments lead to — a navigation, a tabular part', () => {
+      const path = (fn: (f: Record<string, { eq(v: string): FilterExpression }>) => FilterExpression | undefined) =>
+        toFilterString(
+          client(metadataIndex)
+            .query<Record<string, string>>('InformationRegister_X')
+            .filter(fn as never).state.filter as FilterExpression,
+        )
+      expect(path((f) => f['Номенклатура/Ref_Key']?.eq(G))).toBe(`Номенклатура/Ref_Key eq guid'${G}'`)
+      expect(path((f) => f['Номенклатура/Code']?.eq(G))).toBe(`Номенклатура/Code eq '${G}'`)
+      expect(path((f) => f['Нет/Ref_Key']?.eq(G))).toBe(`Нет/Ref_Key eq '${G}'`)
     })
 
-    it('a path ending in *_Key (an untyped key with a slash) reads the last segment', () => {
-      const c = compileFilter<Record<string, string>>('UTC', (f) => f['Контрагент/Ref_Key']?.eq(G) as FilterExpression)
-      expect(c).toBe(`Контрагент/Ref_Key eq guid'${G}'`)
+    it('an entity set the index does not list is refused at filter() (#367)', () => {
+      expect(() => withIndex('Catalog_Unknown', (f) => f.Ref_Key.eq(G))).toThrow(InvalidArgumentError)
     })
 
     it('upper-case hex is a GUID too', () => {
-      expect(noIndex((f) => f.Ref_Key.eq(G.toUpperCase()))).toBe(`Ref_Key eq guid'${G.toUpperCase()}'`)
+      expect(withIndex('InformationRegister_X', (f) => f.Ref_Key.eq(G.toUpperCase()))).toBe(
+        `Ref_Key eq guid'${G.toUpperCase()}'`,
+      )
+    })
+  })
+
+  describe('with no schema (a builder with no client): nothing read off a name (#367)', () => {
+    it('a *_Key field keeps a GUID string quoted — top level, in a lambda, at the end of a path', () => {
+      expect(noIndex((f) => f.Ref_Key.eq(G))).toBe(`Ref_Key eq '${G}'`)
+      expect(noIndex((f) => any(f.Товары, (t) => t.Номенклатура_Key.eq(G)))).toBe(
+        `Товары/any(t0: t0/Номенклатура_Key eq '${G}')`,
+      )
+      const c = compileFilter<Record<string, string>>('UTC', (f) => f['Контрагент/Ref_Key']?.eq(G) as FilterExpression)
+      expect(c).toBe(`Контрагент/Ref_Key eq '${G}'`)
     })
 
     it('any other field keeps a GUID string quoted', () => {
@@ -150,10 +164,10 @@ describe('filter DSL — a GUID string for a GUID field (#228)', () => {
   })
 
   describe('a string that is not a GUID, for a GUID field', () => {
-    it('is an InvalidArgumentError naming the field — by the *_Key rule', () => {
+    it('is an InvalidArgumentError naming the field', () => {
       let err: unknown
       try {
-        noIndex((f) => f.Ref_Key.eq('8af68945'))
+        withIndex('InformationRegister_X', (f) => f.Ref_Key.eq('8af68945'))
       } catch (e) {
         err = e
       }
@@ -224,44 +238,54 @@ describe('filter DSL — a GUID string for a GUID field (#228)', () => {
   describe('a boxed string is read as the string it holds', () => {
     it('a String object on a GUID field is checked and written as guid', () => {
       const boxed = (s: string) => new String(s) as unknown as string
-      expect(noIndex((f) => f.Ref_Key.eq(boxed(G)))).toBe(`Ref_Key eq guid'${G}'`)
-      expect(() => noIndex((f) => f.Ref_Key.eq(boxed('not-a-guid')))).toThrow(InvalidArgumentError)
+      expect(withIndex('InformationRegister_X', (f) => f.Ref_Key.eq(boxed(G)))).toBe(`Ref_Key eq guid'${G}'`)
+      expect(() => withIndex('InformationRegister_X', (f) => f.Ref_Key.eq(boxed('not-a-guid')))).toThrow(
+        InvalidArgumentError,
+      )
       // Another realm's String object too.
       const foreign = runInNewContext(`new String('${G}')`) as string
       expect(withIndex('InformationRegister_X', (f) => f.Идентификатор.eq(foreign))).toBe(`Идентификатор eq guid'${G}'`)
     })
   })
 
-  describe('a plain QueryBuilder has no schema — the *_Key rule alone', () => {
-    it('writes a *_Key field as guid', () => {
+  describe('a plain QueryBuilder has no schema — no GUID read off a name (#367)', () => {
+    it('keeps a *_Key field quoted', () => {
       const q = new QueryBuilder<Row>('InformationRegister_X', 'UTC').filter((f) => f.Ref_Key.eq(G))
-      expect(toFilterString(q.state.filter as FilterExpression)).toBe(`Ref_Key eq guid'${G}'`)
+      expect(toFilterString(q.state.filter as FilterExpression)).toBe(`Ref_Key eq '${G}'`)
     })
   })
 
   describe('an index naming an inherited key is no schema', () => {
-    it('a set mapped to "constructor" falls back to the *_Key rule instead of a TypeError', () => {
+    it('a set mapped to "constructor" is refused at filter() instead of a TypeError (#367)', () => {
       const odd: MetadataIndex = {
         schemaNamespace: 'StandardODATA',
         schemas: {},
         entitySetToType: { Catalog_X: 'constructor' },
       }
-      const q = client(odd)
-        .query<Row>('Catalog_X')
-        .filter((f) => f.Ref_Key.eq(G))
-      expect(toFilterString(q.state.filter as FilterExpression)).toBe(`Ref_Key eq guid'${G}'`)
-      const proto = client(metadataIndex)
-        .query<Row>('constructor')
-        .filter((f) => f.Ref_Key.eq(G))
-      expect(toFilterString(proto.state.filter as FilterExpression)).toBe(`Ref_Key eq guid'${G}'`)
+      expect(() =>
+        client(odd)
+          .query<Row>('Catalog_X')
+          .filter((f) => f.Ref_Key.eq(G)),
+      ).toThrow(InvalidArgumentError)
+      expect(() =>
+        client(metadataIndex)
+          .query<Row>('constructor')
+          .filter((f) => f.Ref_Key.eq(G)),
+      ).toThrow(InvalidArgumentError)
     })
   })
 
-  describe('a virtual-table path has no schema of its own — the *_Key rule', () => {
-    it('writes a *_Key field as guid and leaves another GUID field to guid()', () => {
+  describe('a virtual-table path is typed by its row type (#300)', () => {
+    it('writes an Edm.Guid field of the row as guid, whatever its name', () => {
       expect(withIndex('InformationRegister_X/SliceLast()', (f) => f.Ref_Key.eq(G))).toBe(`Ref_Key eq guid'${G}'`)
-      expect(withIndex('InformationRegister_X/SliceLast()', (f) => f.Идентификатор.eq(guid(G)))).toBe(
+      expect(withIndex('InformationRegister_X/SliceLast()', (f) => f.Идентификатор.eq(G))).toBe(
         `Идентификатор eq guid'${G}'`,
+      )
+    })
+
+    it('one the index does not record is refused at filter() (#367)', () => {
+      expect(() => withIndex('InformationRegister_X/SliceFirst()', (f) => f.Ref_Key.eq(G))).toThrow(
+        InvalidArgumentError,
       )
     })
   })

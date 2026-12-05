@@ -97,10 +97,10 @@ describe('createClient', () => {
     await expect(createClient(conn, { schemaSource, signal: controller.signal })).rejects.toThrow('stop')
   })
 
-  it("the connection shape is the client's: the schema is built with the default one", async () => {
+  it("the connection shape is the client's: the schema holds none (#367)", async () => {
     stubMetadata()
     const client = await createClient({ ...conn, shape: { int64Mode: 'string' } }, { schemaSource })
-    expect(client.metadataIndex?.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+    expect(client.metadataIndex).not.toHaveProperty('shape')
     expect(client.shape).toEqual({ int64Mode: 'string' })
   })
 

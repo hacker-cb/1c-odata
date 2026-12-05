@@ -8,9 +8,10 @@ import {
   NOMETADATA_JSON,
   parseEdmx,
   readFormat,
-  typeNameOfSet,
 } from '@1c-odata/client/internal'
 import { describe, expect, it } from 'vitest'
+import { schemaOfPath } from '../../../src/schema-lookup.js'
+import type { EntitySchema } from '../../../src/validate.js'
 
 // #289 on the real EDMX: only a read whose reply carries a ValueStorage asks 1С for minimalmetadata — the sets
 // measured on the live bases, both ways.
@@ -47,11 +48,16 @@ describe('integration: readFormat over the snapshot indexes (#289)', () => {
   for (const c of CASES) {
     describe(c.file, () => {
       const index: MetadataIndex = buildMetadataIndex(parseEdmx(readFileSync(resolve(snapshotsDir, c.file), 'utf8')))
-      const typeOf = (set: string) => typeNameOfSet(index, set)
+      // The schema a read of the path resolves (`requirePathSchema`) — a set, or a virtual table's row type.
+      const typeOf = (path: string): EntitySchema => {
+        const schema = schemaOfPath(index, path)
+        if (schema === undefined) throw new Error(`${path}: not in the snapshot's schema`)
+        return schema
+      }
 
       it('reads a set with a storage in minimalmetadata — a whole row, its base or a half selected', () => {
         const type = typeOf(c.storage.set)
-        expect(index.schemas[type ?? '']?.valueStorages).toContain(c.storage.base)
+        expect(type.valueStorages).toContain(c.storage.base)
         expect(readFormat(index, type)).toBe(MINIMALMETADATA_JSON)
         expect(readFormat(index, type, { select: ['Ref_Key', c.storage.base] })).toBe(MINIMALMETADATA_JSON)
         expect(readFormat(index, type, { select: [`${c.storage.base}_Base64Data`] })).toBe(MINIMALMETADATA_JSON)
@@ -61,7 +67,7 @@ describe('integration: readFormat over the snapshot indexes (#289)', () => {
       it('reads a document whose tabular rows carry a storage in minimalmetadata (#290)', () => {
         const { set, part, base } = c.tabular
         const type = typeOf(set)
-        expect(index.schemas[type ?? '']?.valueStorages).toBeUndefined()
+        expect(type.valueStorages).toBeUndefined()
         expect(readFormat(index, type)).toBe(MINIMALMETADATA_JSON)
         expect(readFormat(index, type, { select: ['**'] })).toBe(NOMETADATA_JSON)
         expect(readFormat(index, type, { select: ['Ref_Key', `${part}/${base}`] })).toBe(MINIMALMETADATA_JSON)

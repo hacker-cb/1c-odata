@@ -15,10 +15,10 @@
 - **`schema.fingerprint`** — SHA-256 of the index's canonical JSON, whole (`index`) and per entity set (`sets`), the index format version included: record which schema a read ran under. Fingerprints compare within one index format version.
 - `peek(conn)` (memory only) and `delete(conn)`; `defaultSchemaSource` holds every base's schema until `delete()`. The index of a schema is frozen: every client of it reads the same one.
 - The `$metadata` download takes `fetch` from the source's options, or from the `get` / `refresh` / `createClient` call that starts it. A body that is no EDMX is quoted in its `MetadataError` with the request's own credentials scrubbed.
-- The index is built with the default data shape; the connection's `shape` goes to the client, which applies it over the index's, as before.
+- The index holds no data shape; the connection's `shape` goes to the client (see the note on the required schema).
 - The `$metadata` download takes `timeout` (default 120 000 ms) and `retry` (default `DEFAULT_METADATA_RETRY_POLICY`) from the source's options. A store's `get` / `set` taking over 10 s counts as failed.
 
-**`buildMetadataIndex(edmxXml, opts?)`** now takes EDMX text — a small fragment for tests without a live base — and refuses anything else (`InvalidArgumentError`, `argument: 'edmxXml'`).
+**`buildMetadataIndex(edmxXml)`** now takes EDMX text — a small fragment for tests without a live base — and refuses anything else (`InvalidArgumentError`, `argument: 'edmxXml'`).
 
 **Public API is minimal:** from `@1c-odata/client` — `createClient`, `SchemaSource` and its types, `defaultSchemaSource`, `buildMetadataIndex`, `DEFAULT_METADATA_RETRY_POLICY`. Moved to `@1c-odata/client/internal` (not semver-stable): `parseEdmx` and the `Edmx*` types, the build from a parsed model (`buildMetadataIndexFromModel`), `fetchMetadataXml`, `fetchMetadataIndex`, `classifyEntity` / `tailName` / `KIND_ORDER` / `Kind`, `detectValueStorage`, `schemaKey`, `schemaFingerprint`.
 
@@ -26,7 +26,7 @@
 
 - Imports: `@1c-odata/metadata` → `@1c-odata/client`; drop the dependency.
 - `createDynamicClient(conn, { timeout, retry, signal, validateOnWrite, client: { timeout, retry, hooks, signal } })` → `createClient(conn, { timeout, retry, hooks, signal, validateOnWrite })` with the client's own options at the top level. **Mind the top-level `timeout` / `retry`:** `createDynamicClient` gave them to the `$metadata` download, `createClient` gives them to the client's requests; the download's move to the source: `createClient(conn, { schemaSource: new SchemaSource({ timeout, retry }) })`. The `signal` no longer cancels the download itself — it is shared — only this call's wait for it. A second `createClient` of the same base and user no longer downloads `$metadata` again.
-- `fetchMetadataIndex(conn)` → `(await defaultSchemaSource.get(conn)).index` (or a source of your own). The index now carries the default `shape`; pass the connection's to the client (`clientOptionsFromConnection(conn)` does).
+- `fetchMetadataIndex(conn)` → `(await defaultSchemaSource.get(conn)).index` (or a source of your own). Pass the connection's `shape` to the client (`clientOptionsFromConnection(conn)` does).
 - A cache of the index kept by hand (`fetchMetadataIndex` + `JSON.stringify` / `parseMetadataIndex`) → a `SchemaStore` over the same storage: `new SchemaSource({ store: { get: (k) => cache.get(k), set: (k, v) => cache.set(k, v) } })`.
 - `buildMetadataIndex(parseEdmx(xml))` → `buildMetadataIndex(xml)`.
 - `parseEdmx`, `fetchMetadataXml`, the classifier and the `Edmx*` types: from `@1c-odata/client/internal`, knowing it may break in a minor release.

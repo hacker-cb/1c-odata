@@ -11,6 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { credentialScrub, REDACTED } from '../../src/http/secrets.js'
 import { request, requestStream } from '../../src/http/transport.js'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const base = 'http://1c.test/odata/standard.odata'
 // Non-ASCII, `/`, `&`, `>`: every spelling the scrub knows differs from the plain one.
@@ -19,6 +20,20 @@ const auth = BasicAuth({ username: 'robot', password: PASSWORD })
 const token = auth.header.slice('Basic '.length)
 const decoded = `robot:${PASSWORD}`
 const GUID = '11111111-2222-3333-4444-555555555555'
+/** Catalog_X with a storage `Файл` — the set every request of this file goes to. */
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Catalog_X: {
+        Ref_Key: { type: 'Edm.Guid', nullable: false },
+        Code: 'Edm.String',
+        Файл: 'Edm.Stream',
+        Файл_Base64Data: 'Edm.Binary',
+        Файл_Type: 'Edm.String',
+      },
+    },
+  }),
+)
 // The password as a JSON encoder escaping for HTML (System.Text.Json) and as an HTML encoder write it.
 const PASSWORD_JSON_U = '\\u041F\\u0430\\u0440\\u043E\\u043B\\u044C\\u002F\\u0026\\u043Fw?\\u003E'
 const PASSWORD_HTML_NAMED = 'Пароль/&amp;пw?&gt;'
@@ -52,6 +67,7 @@ function client(fetch: FetchFn | undefined, extra: Record<string, unknown> = {})
     baseUrl: base,
     auth,
     serverTimezone: 'Europe/Moscow',
+    metadataIndex,
     ...(fetch !== undefined ? { fetch } : {}),
     ...extra,
   })
@@ -197,7 +213,11 @@ describe('ClientOptions.fetch (#360)', () => {
   })
 
   it('keeps the schema options an options object answers through its prototype', () => {
-    const index = { entitySetToType: {}, schemas: {} } as unknown as import('@1c-odata/client').MetadataIndex
+    const index = {
+      schemaNamespace: 'StandardODATA',
+      entitySetToType: {},
+      schemas: {},
+    } as unknown as import('@1c-odata/client').MetadataIndex
     class Opts {
       baseUrl = base
       auth = auth
@@ -376,6 +396,7 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
         baseUrl: base,
         auth: own,
         serverTimezone: 'Europe/Moscow',
+        metadataIndex,
         fetch: async () => new Response(body, { status: 500, headers: { 'content-type': 'application/json' } }),
       })
         .query('Catalog_X')
@@ -448,6 +469,7 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
       baseUrl: base,
       auth: quoted,
       serverTimezone: 'Europe/Moscow',
+      metadataIndex,
       fetch: async () => new Response(echo, { status: 502, headers: { 'content-type': 'application/problem+json' } }),
     })
       .query('Catalog_X')
@@ -488,6 +510,7 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
       baseUrl: base,
       auth: BasicAuth({ username: 'robot', password: 'html' }),
       serverTimezone: 'Europe/Moscow',
+      metadataIndex,
       fetch: async () => new Response(page, { status: 400, headers: { 'content-type': 'text/html' } }),
     })
       .query('Catalog_X')

@@ -304,7 +304,8 @@ export class ConnectionPool implements ReadPool {
       signal,
     })
     const edmx = parseEdmx(xml)
-    const index = buildMetadataIndexFromModel(edmx, connection.shape !== undefined ? { shape: connection.shape } : {})
+    // The index is the schema alone; the connection's shape is the client's (`clientOptionsFromConnection`).
+    const index = buildMetadataIndexFromModel(edmx)
     const client = new ODataV3Client({ ...clientOptionsFromConnection(connection), metadataIndex: index })
 
     return { name, connection, edmx, index, client }

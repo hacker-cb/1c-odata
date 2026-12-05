@@ -9,6 +9,7 @@ import {
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -17,6 +18,25 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Catalog_X: {
+        Ref_Key: { type: 'Edm.Guid', nullable: false },
+        DataVersion: 'Edm.String',
+        DeletionMark: 'Edm.Boolean',
+        Code: 'Edm.String',
+        Файл: 'Edm.Stream',
+        Файл_Base64Data: 'Edm.Binary',
+        Файл_Type: 'Edm.String',
+        ФайлХранилище: 'Edm.Stream',
+        ФайлХранилище_Base64Data: 'Edm.Binary',
+        ФайлХранилище_Type: 'Edm.String',
+      },
+      InformationRegister_Курсы: { Валюта_Key: 'Edm.Guid', Курс: 'Edm.Double' },
+    },
+  }),
+)
 
 describe('V3EntityHandle expectVersion option', () => {
   it('proceeds with PATCH when server DataVersion matches', async () => {
@@ -43,7 +63,7 @@ describe('V3EntityHandle expectVersion option', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c
       .entity<{ Ref_Key: string; DataVersion: string; Code: string }>(
         'Catalog_X',
@@ -71,7 +91,7 @@ describe('V3EntityHandle expectVersion option', () => {
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const err = await c
       .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
@@ -102,7 +122,7 @@ describe('V3EntityHandle expectVersion option', () => {
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(
       c
         .entity<{ Ref_Key: string; DataVersion: string; Code: string }>(
@@ -129,7 +149,7 @@ describe('V3EntityHandle expectVersion option', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(
       c.entity('Catalog_X', '00000000-0000-0000-0000-00000000000a').delete({ expectVersion: 'vCLIENT' }),
     ).rejects.toBeInstanceOf(ConcurrencyError)
@@ -151,7 +171,7 @@ describe('V3EntityHandle expectVersion option', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(
       c
         .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
@@ -195,7 +215,13 @@ describe('expectVersion — the guarded write is never retried', () => {
         return unavailable()
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: DEFAULT_RETRY_POLICY })
+    const c = new ODataV3Client({
+      baseUrl,
+      auth,
+      serverTimezone: 'Europe/Moscow',
+      metadataIndex,
+      retry: DEFAULT_RETRY_POLICY,
+    })
     const err = await c
       .entity('Catalog_X', key)
       .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
@@ -219,7 +245,7 @@ describe('expectVersion — the guarded write is never retried', () => {
           : HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex, retry: noPause })
     await c.entity('Catalog_X', key).patch({ Code: 'NEW' })
     expect(hits.PATCH).toBe(2)
   })
@@ -236,7 +262,7 @@ describe('expectVersion — the guarded write is never retried', () => {
         return unavailable()
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(
       c.entity('Catalog_X', key).put({ Code: 'NEW' }, { expectVersion: 'v1', retry: noPause }),
     ).rejects.toMatchObject({ status: 503 })
@@ -259,7 +285,7 @@ describe('expectVersion — the guarded write is never retried', () => {
         return unavailable()
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex, retry: noPause })
     const handle = c.entity('Catalog_X', key)
     await expect(handle.delete({ expectVersion: 'v1' })).rejects.toMatchObject({ status: 503 })
     await expect(
@@ -295,7 +321,7 @@ describe('expectVersion — the guarded write is never retried', () => {
         return HttpResponse.json({ Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(c.entity('Catalog_X', key).patch({ Code: 'NEW' }, new Opts())).rejects.toMatchObject({
       name: 'AbortError',
     })
@@ -310,7 +336,7 @@ describe('expectVersion — the guarded write is never retried', () => {
         return HttpResponse.json({ Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const handle = c.entity('Catalog_X', key).withHeader('X-Mode', 'first')
     const first = handle.patch({ Code: 'A' })
     handle.withHeader('X-Mode', 'second')
@@ -330,7 +356,7 @@ describe('expectVersion — the guarded write is never retried', () => {
         return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', retry: noPause })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex, retry: noPause })
     await c.entity('Catalog_X', key).patch({ Code: 'NEW' }, { expectVersion: 'v1' })
     expect(hits).toMatchObject({ GET: 2, PATCH: 1 })
   })
@@ -366,7 +392,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
         return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const handle = c.entity('Catalog_X', key).withHeader('authorization', 'Bearer other').withHeader('X-Mode', 'first')
     const pending = handle.patch({ Code: 'NEW' }, { expectVersion: 'v1' })
     // A header set while the check is in flight reaches neither request: both go as the call found the handle.
@@ -402,7 +428,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
       http.patch(entityUrl, () => new HttpResponse(null, { status: 204 })),
       http.delete(entityUrl, () => new HttpResponse(null, { status: 204 })),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await call(c.entity('Catalog_X', key).withHeader('Authorization', 'Bearer other'))
     expect(gets).toEqual(['Bearer other'])
   })
@@ -420,7 +446,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
         return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c
       .entity('Catalog_X', key)
       .withHeader('Accept', 'application/atom+xml')
@@ -442,7 +468,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const input = { contentType: 'image/png', base64Data: 'QQ==' }
     const pending = c.entity('Catalog_X', key).writeStream('Файл', input, { expectVersion: 'v1' })
     input.contentType = 'text/plain'
@@ -466,7 +492,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
         return HttpResponse.json({ 'odata.metadata': element, Ref_Key: key })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const opts: { expectVersion: string; signal: AbortSignal } = { expectVersion: 'v1', signal: first.signal }
     const pending = c.entity('Catalog_X', key).patch({ Code: 'NEW' }, opts)
     opts.signal = later.signal
@@ -475,7 +501,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
 
   it('a DataVersion that is not a string counts as none: ConcurrencyError without actualVersion', async () => {
     server.use(http.get(entityUrl, () => HttpResponse.json({ 'odata.metadata': element, DataVersion: null })))
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const err = await c
       .entity('Catalog_X', key)
       .patch({ Code: 'NEW' }, { expectVersion: 'v1' })
@@ -507,7 +533,7 @@ describe('expectVersion and writeStream — the handle headers and the version r
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const err = await c
       .entity('InformationRegister_Курсы', { Валюта_Key: key })
       .patch({ Курс: 2 }, { expectVersion: 'v1' })

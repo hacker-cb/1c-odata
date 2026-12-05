@@ -92,10 +92,10 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * names.
    *
    * A string compared with a field holding a GUID is written `guid'…'`, as 1С
-   * needs it: an `Edm.Guid` field by the client's `MetadataIndex`, or — without
-   * one, or for a field it does not list — a reference named `*_Key`. Such a
-   * string must have the GUID form (`InvalidArgumentError` otherwise); for any
-   * other GUID field use `guid()` from `@1c-odata/client/filter`.
+   * needs it: a field the client's `MetadataIndex` types `Edm.Guid` — by name,
+   * or at the end of a path (`'Контрагент/Ref_Key'`). Such a string must have
+   * the GUID form (`InvalidArgumentError` otherwise); for a computed operand
+   * use `guid()` from `@1c-odata/client/filter`.
    *
    * The callback must return a filter expression. Anything else is an
    * `InvalidArgumentError`, and a filter set before stays as it was — where

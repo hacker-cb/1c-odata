@@ -1,4 +1,4 @@
-import { BasicAuth, ODataV3Client } from '@1c-odata/client'
+import { BasicAuth, type MetadataIndex, ODataV3Client } from '@1c-odata/client'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -49,12 +49,25 @@ function hangingOneC(expected: number) {
  * client's `notifications/cancelled`, the SDK's `extra.signal`, the tool, the
  * 1С client, `fetch`.
  */
+/** The schema of what the calls read — 0.14 reads no set the schema does not hold. */
+const index: MetadataIndex = {
+  schemaNamespace: 'StandardODATA',
+  schemas: {
+    Catalog_Валюты: { properties: { Ref_Key: { type: 'Edm.Guid', nullable: false } } },
+    AccumulationRegister_X: { properties: { Recorder: { type: 'Edm.String', nullable: false } } },
+    AccumulationRegister_X_Balance: { properties: { Сумма: { type: 'Edm.Double', nullable: true } } },
+  },
+  entitySetToType: { Catalog_Валюты: 'Catalog_Валюты', AccumulationRegister_X: 'AccumulationRegister_X' },
+  functions: { AccumulationRegister_X: { Balance: { type: 'AccumulationRegister_X_Balance' } } },
+}
+
 async function connect() {
   const server = new McpServer({ name: 'test', version: '0.0.0' })
   const client1c = new ODataV3Client({
     baseUrl: 'http://1c.test/odata/standard.odata',
     auth: BasicAuth({ username: 'u', password: 'p' }),
     serverTimezone: 'Europe/Moscow',
+    metadataIndex: index,
   })
   const pool = { get: async () => ({ client: client1c }) as unknown as PoolEntry } as unknown as ReadPool
   registerDataTools(server, pool, DEFAULT_LIMITS)

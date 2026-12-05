@@ -1,11 +1,7 @@
+import { InvalidArgumentError } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import type { EntitySchema, MetadataIndex } from '../../src/validate.js'
-import {
-  serializeWriteBody,
-  splitValueStorages,
-  transformDatesToWire,
-  transformDateValuesUntyped,
-} from '../../src/write-transform.js'
+import { serializeWriteBody, splitValueStorages, transformDatesToWire } from '../../src/write-transform.js'
 
 const TZ = 'Europe/Moscow'
 
@@ -32,7 +28,6 @@ const baseMetadata: MetadataIndex = {
     Document_X_Товары_RowType: documentXTovary,
   },
   entitySetToType: { Document_X: 'Document_X' },
-  shape: { dateMode: 'date', int64Mode: 'number' },
 }
 
 describe('transformDatesToWire — dateMode=date', () => {
@@ -204,16 +199,13 @@ describe('transformDatesToWire — dateMode=string', () => {
   })
 })
 
-describe('transformDatesToWire — fields missing from the schema (forward-compat)', () => {
-  it('applies the value heuristic to an undeclared field', () => {
-    const out = transformDatesToWire(
-      { НоваяДата: new Date('2025-03-15T12:00:00Z'), НовоеЧисло: 5 },
-      documentX,
-      TZ,
-      baseMetadata,
-      'date',
-    )
-    expect(out.НоваяДата).toBe('2025-03-15T15:00:00')
+describe('transformDatesToWire — fields missing from the schema', () => {
+  // 0.14 (#367): no type is guessed for a field the schema does not declare — it is left as given, and
+  // `serializeWriteBody` refuses it by its path.
+  it('leaves an undeclared field as given — a Date is not converted', () => {
+    const when = new Date('2025-03-15T12:00:00Z')
+    const out = transformDatesToWire({ НоваяДата: when, НовоеЧисло: 5 }, documentX, TZ, baseMetadata, 'date')
+    expect(out.НоваяДата).toBe(when)
     expect(out.НовоеЧисло).toBe(5)
   })
 
@@ -223,53 +215,49 @@ describe('transformDatesToWire — fields missing from the schema (forward-compa
   })
 })
 
-describe('transformDateValuesUntyped — schema-less value heuristic', () => {
-  it('converts a top-level Date to naive ISO in server tz', () => {
-    expect(transformDateValuesUntyped(new Date('2025-03-15T12:00:00Z'), TZ)).toBe('2025-03-15T15:00:00')
-  })
-
-  it('recurses into plain objects and arrays of objects', () => {
-    const out = transformDateValuesUntyped(
-      {
-        Date: new Date('2025-03-15T12:00:00Z'),
-        Товары: [{ Срок: new Date('2025-06-01T00:00:00Z'), Кол: 2 }],
-      },
-      TZ,
-    ) as Record<string, unknown>
-    expect(out.Date).toBe('2025-03-15T15:00:00')
-    expect((out.Товары as Record<string, unknown>[])[0]?.Срок).toBe('2025-06-01T03:00:00')
-    expect((out.Товары as Record<string, unknown>[])[0]?.Кол).toBe(2)
-  })
-
-  it('leaves null untouched (no sentinel without a schema)', () => {
-    const out = transformDateValuesUntyped({ Date: null }, TZ) as Record<string, unknown>
-    expect(out.Date).toBeNull()
-  })
-
-  it('leaves ISO-looking strings untouched (strings are never re-parsed)', () => {
-    const out = transformDateValuesUntyped({ Date: '2025-03-15T12:00:00' }, TZ) as Record<string, unknown>
-    expect(out.Date).toBe('2025-03-15T12:00:00')
-  })
-
-  it('passes primitives and exotic objects through unchanged', () => {
-    expect(transformDateValuesUntyped(42, TZ)).toBe(42)
-    expect(transformDateValuesUntyped('text', TZ)).toBe('text')
-    const map = new Map([['a', 1]])
-    expect(transformDateValuesUntyped(map, TZ)).toBe(map)
-  })
-
-  it('omits undefined object fields (matches JSON.stringify semantics)', () => {
-    const out = transformDateValuesUntyped({ a: undefined, b: 1 }, TZ) as Record<string, unknown>
-    expect(out).not.toHaveProperty('a')
-    expect(out.b).toBe(1)
-  })
-})
-
 describe('serializeWriteBody', () => {
+  const serialize = (body: unknown) => serializeWriteBody(body, documentX, baseMetadata)
+  /** The `InvalidArgumentError` serializing `body` throws. */
+  const refusal = (body: unknown): InvalidArgumentError => {
+    try {
+      serialize(body)
+    } catch (e) {
+      if (e instanceof InvalidArgumentError) return e
+      throw e
+    }
+    throw new Error('expected a refusal')
+  }
+
   it('serializes bigint values as decimal strings via JSON.stringify', () => {
-    expect(serializeWriteBody({ BigNum: 123456789012345678901234n, N: 1 })).toBe(
+    const schema: EntitySchema = {
+      properties: { BigNum: { type: 'Edm.Int64', nullable: true }, N: { type: 'Edm.Int64', nullable: true } },
+    }
+    expect(serializeWriteBody({ BigNum: 123456789012345678901234n, N: 1 }, schema, baseMetadata)).toBe(
       '{"BigNum":"123456789012345678901234","N":1}',
     )
+  })
+
+  it('writes the declared fields at any depth, an undefined field left out as JSON leaves it', () => {
+    expect(serialize({ Ref_Key: 'g', Нет: undefined, Товары: [{ LineNumber: 1, ДатаОтгрузки: null }] })).toBe(
+      '{"Ref_Key":"g","Товары":[{"LineNumber":1,"ДатаОтгрузки":null}]}',
+    )
+  })
+
+  it('refuses a field the schema does not declare, naming its path', () => {
+    expect(refusal({ Нет: 1 }).argument).toBe('Нет')
+    expect(refusal({ Товары: [{ LineNumber: 1 }, { Нет: 1 }] }).argument).toBe('Товары[1].Нет')
+    expect(refusal({ 'odata.metadata': 'x' }).message).toMatch(/protocol annotation/)
+  })
+
+  it('checks what is sent: a toJSON result, never the fields it hides', () => {
+    expect(serialize({ toJSON: () => ({ Сумма: 1 }), Нет: 1 })).toBe('{"Сумма":1}')
+    expect(refusal({ toJSON: () => ({ Нет: 1 }) }).argument).toBe('Нет')
+  })
+
+  it('refuses a value whose form does not fit its declared type', () => {
+    expect(refusal({ Сумма: { a: 1 } }).message).toMatch(/expected a value of Edm\.Double, got an object/)
+    expect(refusal({ Товары: { LineNumber: 1 } }).argument).toBe('Товары')
+    expect(refusal({ Товары: [[1]] }).argument).toBe('Товары[0]')
   })
 })
 

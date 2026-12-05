@@ -14,11 +14,10 @@ export const EMPTY_GUID = '00000000-0000-0000-0000-000000000000' as const
 /**
  * Default value for 1C `Edm.DateTime` (the 1C platform "дата начала отсчёта").
  * Used as the wire-level marker for "no date" in Nullable fields.
- * Library auto-maps this to `null` for Nullable Edm.DateTime fields by default;
- * see spec §2.4 «Значение по умолчанию `Edm.DateTime`».
- *
- * When writing WITHOUT a schema (no `metadataIndex`), `null` is not turned
- * into this sentinel automatically — pass it explicitly to clear a date:
+ * Library auto-maps this to `null` for Nullable Edm.DateTime fields by default,
+ * and writes a `null` date as it; see spec §2.4 «Значение по умолчанию
+ * `Edm.DateTime`». Under `dateMode: 'string'` neither happens — pass it
+ * explicitly to clear a date:
  *
  * @example
  * ```ts

@@ -61,7 +61,7 @@ export { clientOptionsFromConnection } from './runtime.js'
 export { type CreateClientOptions, createClient } from './schema/create-client.js'
 export { DEFAULT_METADATA_RETRY_POLICY } from './schema/fetch.js'
 export type { SchemaFingerprint } from './schema/fingerprint.js'
-export { type BuildMetadataIndexOptions, buildMetadataIndex } from './schema/index-builder.js'
+export { buildMetadataIndex } from './schema/index-builder.js'
 export {
   defaultSchemaSource,
   type Schema,

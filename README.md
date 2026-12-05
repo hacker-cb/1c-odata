@@ -57,20 +57,19 @@ See [`examples/dynamic`](./examples/dynamic) for a runnable end-to-end consumer.
 
 **The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor, `createClient` and `SchemaSource` throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
 
-**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createClient`, and `SchemaSource` for all but the timezone, which the schema does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.dateMode` `'date'` or `'string'` — a typo fails at once rather than leaving Int64 a string; `buildMetadataIndex` checks its `shape` the same way.
+**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createClient`, and `SchemaSource` for all but the timezone, which the schema does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.dateMode` `'date'` or `'string'` — a typo fails at once rather than leaving Int64 a string. `shape` is the client's setting, not the schema's: the index holds none.
 
 ## Schema sources
 
-Every schema-driven runtime feature (DateTime / Int64 / ValueStorage handling, `validateOnWrite`) is powered by a `MetadataIndex`. The client doesn't care where it comes from — these are **peer sources, all producing identical runtime behavior**:
+The client always has a schema — a `MetadataIndex`: every value it reads and every field it writes goes by the type the schema declares (DateTime / Int64 / ValueStorage handling, `validateOnWrite`); there is no client without one, and no type is guessed from a value or a name. The client doesn't care where the schema comes from — these are **peer sources, all producing identical runtime behavior**:
 
 | Source | How |
 |---|---|
 | **Live, cached** | `createClient(conn)` — the schema from a `SchemaSource` (the process-wide `defaultSchemaSource` unless you pass one): downloaded from `$metadata` on a base's first call, kept in memory, optionally in a store of your own (the [Quick start](#quick-start) above) |
 | **Your own EDMX** | `buildMetadataIndex(xml)` over EDMX text you hold — a small fragment for tests, a stored copy |
 | **A revived index** | `parseMetadataIndex(JSON.parse(text))` — an index you stored yourself |
-| **None (schema-less)** | just a URL + credentials — `UntypedEntity` |
 
-Compile-time types are your own in every case: pass a row type to `query<T>()` and a `Functions` interface to `createClient<F>()` / `ODataV3Client<F>`. The live and schema-less modes below are both runnable in [`examples/dynamic`](./examples/dynamic).
+Compile-time types are your own in every case: pass a row type to `query<T>()` and a `Functions` interface to `createClient<F>()` / `ODataV3Client<F>`. The live source below is runnable in [`examples/dynamic`](./examples/dynamic).
 
 ### The schema source: any base, zero generated files
 
@@ -108,35 +107,23 @@ audit.schema = schema.fingerprint.index // the schema this client reads with —
 
 `defaultSchemaSource` holds every base's schema until `delete(conn)`; a process walking many bases or users deletes those it is done with, or uses a source of its own. For tests without a live base, build the index from a small EDMX fragment: `new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: buildMetadataIndex(xml) })`.
 
-### Fully schema-less: just a URL and credentials
+### The schema is required
 
-```ts
-import { BasicAuth, ODataV3Client, type UntypedEntity } from '@1c-odata/client'
+A request goes only where the schema has it: a read or a write of an entity set or virtual table the index does not hold is refused with `InvalidArgumentError` before any request — check the name, or `refresh()` the schema if the base gained it. Inside, the schema decides each value:
 
-const client = new ODataV3Client({
-  baseUrl: 'http://1c.example.com/base/odata/standard.odata',
-  auth: BasicAuth({ username: 'user', password: 'pass' }),
-  serverTimezone: 'Europe/Moscow',
-})
+| Capability | By the schema |
+|---|---|
+| IDE completion / field-name safety | with row types of your own (`UntypedEntity` — an open index signature — otherwise) |
+| `Edm.Int64` on read | `number` / `bigint` / the wire string per `int64Mode` |
+| `Edm.DateTime` on read / write | `Date` via `serverTimezone`, the empty date ↔ `null` (`dateMode: 'string'` passes the wire string both ways) |
+| ValueStorage triples on read | grouped into `{ contentType, base64Data }` |
+| `$select` on the wire | a ValueStorage `<X>` goes as `<X>_Base64Data,<X>_Type`; an `$expand` through a composite reference (`Договор/Document_X/…`) adds its `Договор_Type` |
+| Tabular parts, complex values, expanded entities, a composite reference's `Договор_Expanded` | read with their own type's schema; where it is not found, or a value's form does not fit its type, the read is a `ParseError` naming the field and the type |
+| A field of a write body | must be one the schema declares — a navigation, a `<P>_Expanded`, an `odata.*` key or an unknown name is refused with `InvalidArgumentError` naming its path |
+| `validateOnWrite` | ✅ |
+| GUID strings in the filter DSL | `guid'…'` for a field the schema types `Edm.Guid`, by name or at the end of a path (`'Контрагент/Ref_Key'`); `guid('…')` for a computed operand |
 
-const { value } = await client.query<UntypedEntity>('Catalog_Номенклатура').top(10).get()
-await client.entity('Document_Заказ', key).patch({ Дата: new Date() }) // → naive ISO in serverTimezone
-```
-
-Everything URL-shaped works without a schema: query builder + filter DSL, CRUD, registers, function imports, ValueStorage streams, retries/hooks. Dates are handled by value: reads recognize `Edm.DateTime` strings heuristically (sentinel → `null`), writes convert `Date` instances to naive ISO in `serverTimezone` and serialize `bigint` as the wire string. What you give up without a schema:
-
-| Capability | With a `MetadataIndex` | Schema-less |
-|---|---|---|
-| IDE completion / field-name safety | with row types of your own | `UntypedEntity` (open index signature) |
-| `Edm.Int64` on read | `number` / `bigint` per `int64Mode` | stays a wire **string** |
-| ValueStorage triples on read | grouped into `{ contentType, base64Data }` | flat `<X>_Base64Data` + `<X>_Type` fields |
-| `$select` on the wire | a ValueStorage `<X>` goes as `<X>_Base64Data,<X>_Type`; an `$expand` through a composite reference (`Договор/Document_X/…`) adds its `Договор_Type` | as given |
-| Entity a composite reference brings (`Договор_Expanded`) | read with the schema of the type its row names in `Договор_Type` | schema-less |
-| Clearing a date on write | `null` → sentinel automatically | pass `ONEC_EMPTY_DATE` explicitly (`null` stays `null`) |
-| `validateOnWrite` | ✅ | ❌ (throws at construction) |
-| GUID strings in the filter DSL | `guid'…'` for every `Edm.Guid` field the index lists (past it, as schema-less) | `guid'…'` for `*_Key` references; `guid('…')` for any other GUID field |
-
-Daylight saving: 1С stores wall-clock time without checking it against the zone, so a time a switch skips reads moved forward by the gap and a time passed twice reads as the earlier instant (`Temporal`'s `'compatible'` rule); `parseInZone(naive, zone, { disambiguation: 'reject' })` refuses a skipped time instead. A string that names no real date-time (`2026-02-30T00:00:00`) is a `ParseError` in a field the schema types `Edm.DateTime`, and stays a string where only the schema-less heuristic matched it.
+Daylight saving: 1С stores wall-clock time without checking it against the zone, so a time a switch skips reads moved forward by the gap and a time passed twice reads as the earlier instant (`Temporal`'s `'compatible'` rule); `parseInZone(naive, zone, { disambiguation: 'reject' })` refuses a skipped time instead. A string that names no real date-time (`2026-02-30T00:00:00`) in a field the schema types `Edm.DateTime` is a `ParseError`.
 
 A composite key (registers, tabular rows) is an object whose values go by JS type, as the 1С docs write them: a GUID string → `guid'…'`, another string → a quoted literal, a `number` / `bigint` bare, a `boolean` → `true` / `false`, a `Date` → `datetime'…'` in `serverTimezone`. So a row read back keys itself:
 

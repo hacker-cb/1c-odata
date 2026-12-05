@@ -2,6 +2,7 @@ import { BasicAuth, InvalidArgumentError, type MetadataIndex, ODataV3Client } fr
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -10,6 +11,18 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Catalog_Файлы: {
+        Ref_Key: { type: 'Edm.Guid', nullable: false },
+        ФайлХранилище: 'Edm.Stream',
+        ФайлХранилище_Base64Data: 'Edm.Binary',
+        ФайлХранилище_Type: 'Edm.String',
+      },
+    },
+  }),
+)
 
 describe('readStream', () => {
   it('GET <entity>/<prop>/$value returns body + contentType', async () => {
@@ -29,7 +42,7 @@ describe('readStream', () => {
         },
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const stream = await c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').readStream('ФайлХранилище')
     expect(stream.contentType).toBe('image/jpeg')
     const reader = stream.body.getReader()
@@ -50,7 +63,7 @@ describe('readStream', () => {
         },
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const stream = await c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').readStream('X')
     expect(stream.contentType).toBe('application/octet-stream')
     expect(stream.body).toBeDefined()
@@ -74,7 +87,7 @@ describe('writeStream', () => {
         },
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').writeStream('ФайлХранилище', {
       contentType: 'image/jpeg',
       base64Data: 'AQID',
@@ -96,7 +109,7 @@ describe('writeStream', () => {
         },
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c
       .entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a')
       .withHeader('1C_OData-DataLoadMode', 'true')
@@ -107,7 +120,7 @@ describe('writeStream', () => {
 
 describe('ValueStorage property as one 1С name', () => {
   it.each(['A B', 'X/../Y', ''])('rejects the property %j before any request', async (prop) => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').readStream(prop)).rejects.toThrow(
       InvalidArgumentError,
     )
@@ -166,8 +179,8 @@ describe('a read whose reply carries a ValueStorage asks for minimalmetadata (#2
       }),
     )
   })
-  const client = (index?: MetadataIndex) =>
-    new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', ...(index ? { metadataIndex: index } : {}) })
+  const client = (index: MetadataIndex) =>
+    new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex: index })
   const grouped = {
     Ref_Key: '00000000-0000-0000-0000-00000000000a',
     ФайлХранилище: { contentType: 'image/png', base64Data: 'aGk=' },
@@ -201,11 +214,10 @@ describe('a read whose reply carries a ValueStorage asks for minimalmetadata (#2
     ])
   })
 
-  it('stays nometadata for a set without storages, a $select without them, and without an index', async () => {
+  it('stays nometadata for a set without storages and a $select without them', async () => {
     await client(metadataIndex).query('Catalog_X').get()
     await client(metadataIndex).query('Catalog_Файлы').select('Ref_Key').get()
-    await client().query('Catalog_Файлы').get()
-    expect(seen).toEqual(Array(3).fill(['GET', NONE, NONE]))
+    expect(seen).toEqual(Array(2).fill(['GET', NONE, NONE]))
   })
 })
 
@@ -289,17 +301,15 @@ describe('select() of a ValueStorage field asks 1С for its halves (#286)', () =
     expect(seen).toEqual(['Ref_Key,ФайлХранилище_Base64Data,ФайлХранилище_Type'])
   })
 
-  it('sends the names as given without an index, or for a set it does not list', async () => {
-    await new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
-      .query('Catalog_Файлы')
-      .select('ФайлХранилище')
-      .get()
+  it('refuses a set the index does not list before any request (0.14: the schema is required)', async () => {
     const other: MetadataIndex = { ...metadataIndex, entitySetToType: {} }
-    await new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex: other })
-      .query('Catalog_Файлы')
-      .select('ФайлХранилище')
-      .get()
-    expect(seen).toEqual(['ФайлХранилище', 'ФайлХранилище'])
+    await expect(
+      new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex: other })
+        .query('Catalog_Файлы')
+        .select('ФайлХранилище')
+        .get(),
+    ).rejects.toThrow(InvalidArgumentError)
+    expect(seen).toEqual([])
   })
 })
 

@@ -1,7 +1,7 @@
 import type { DateMode } from './connection.js'
 import { InvalidArgumentError } from './errors.js'
 import { setOwn } from './own-key.js'
-import { schemaOfRef } from './schema-lookup.js'
+import { isEnumType, schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import { isDate } from './url-builder.js'
@@ -15,58 +15,23 @@ function transformDateTime(v: unknown, tz: string): unknown {
 }
 
 /**
- * Value-based write fallback for fields/bodies with no schema: convert every
- * `Date` — any realm's (`node:vm`) — to naive ISO in the server timezone, recursing into plain
- * objects and arrays. Mirror of the read-side regex heuristic (parser.ts) —
- * a `Date` in a write payload can only mean an `Edm.DateTime` field, the
- * sole Date-shaped type in 1С EDMX.
- *
- * Unlike the schema-driven path, `null` is NOT turned into the
- * `ONEC_EMPTY_DATE` sentinel — without a schema `null` is valid for any
- * nullable field; pass `ONEC_EMPTY_DATE` explicitly to clear a date.
- *
- * @internal
- */
-export function transformDateValuesUntyped(v: unknown, tz: string): unknown {
-  if (isDate(v)) return formatInZone(v, tz)
-  if (Array.isArray(v)) return v.map((item) => transformDateValuesUntyped(item, tz))
-  // Recurse into plain objects only — of any realm (`node:vm`), so their dates
-  // convert too. Exotic objects (Map, Buffer, class instances, a custom
-  // prototype) and an object serializing itself (`toJSON`) keep the old
-  // passthrough behavior and serialize as before.
-  if (typeof v === 'object' && v !== null) {
-    if (!isPlainObject(v)) return v
-    if (typeof (v as { toJSON?: unknown }).toJSON === 'function') return v
-    // fromEntries defines each key as its own — an own `__proto__` field included.
-    return Object.fromEntries(
-      Object.entries(v)
-        .filter(([, value]) => value !== undefined)
-        .map(([name, value]) => [name, transformDateValuesUntyped(value, tz)]),
-    )
-  }
-  return v
-}
-
-/**
- * An object literal of any realm (`node:vm`): its prototype is none, or a
- * realm's own `Object.prototype` — the root of the chain, whose own
- * `constructor` is that realm's `Object`. A custom prototype, a null-prototype
- * one included, is not.
- */
-function isPlainObject(v: object): boolean {
-  const proto: unknown = Object.getPrototypeOf(v)
-  if (proto === null) return true
-  if (typeof proto !== 'object' || Object.getPrototypeOf(proto) !== null) return false
-  const ctor: unknown = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value
-  return typeof ctor === 'function' && ctor.name === 'Object' && (ctor as { prototype?: unknown }).prototype === proto
-}
-
-/**
  * A write body as the JSON 1С receives — `bigint` as its decimal string (the
  * wire form of `Edm.Int64`; `JSON.stringify` throws on one otherwise, breaking
  * the `int64Mode: 'bigint'` read → write round-trip), `JSON.stringify`'s own
  * rules for everything else. `Date` is the transforms' above: its `toJSON`
  * runs before a replacer sees it.
+ *
+ * Every field is checked against `schema` — the set's — as it is written, at
+ * any depth: a tabular part's rows by their row type, a complex value by its
+ * type. A field the schema does not declare — a navigation an `$expand`
+ * brought, a composite reference's `<P>_Expanded`, a protocol key (`odata.*`,
+ * `…@…`), or a name the base does not have — is an `InvalidArgumentError`
+ * whose `argument` is its path: without a type no value can be written (0.14:
+ * the schema is required), and none is dropped without a word. So is a value
+ * whose form does not fit its declared type (an object or array in an `Edm.*`
+ * field, no array in a collection). The check sees what is sent: a `toJSON`'s
+ * result, never a field it hides; an `undefined` field, which no JSON carries,
+ * is none.
  *
  * A number that is not finite (`NaN`, `±Infinity`, a `Number` object holding
  * one) anywhere — what a `toJSON` returns included — is an
@@ -80,21 +45,156 @@ function isPlainObject(v: object): boolean {
  *
  * @internal
  */
-export function serializeWriteBody(body: unknown): string | undefined {
+export function serializeWriteBody(
+  body: unknown,
+  schema: EntitySchema,
+  metadataIndex: MetadataIndex,
+): string | undefined {
   // The path of each object or array the serialization has entered, by identity — what a field's is built on.
   const paths = new WeakMap<object, string>()
+  // What each entered object or array holds: an entity of a schema, or the items of a collection type.
+  const kinds = new WeakMap<object, WriteKind>()
   const json: string | undefined = JSON.stringify(body, function (this: unknown, key: string, v: unknown): unknown {
     const at = pathOf(paths, this, key)
+    // A field no JSON carries is none: `JSON.stringify` leaves it out.
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') return v
+    const kind = kindOf(kinds, this, key, at, v, schema, metadataIndex)
     const n = typeof v === 'number' ? v : numberObjectValue(v)
     if (n !== undefined) {
       if (!Number.isFinite(n)) throw nonFiniteError(at, n)
       return n // a Number object as the number it holds — its `valueOf` read once
     }
     if (typeof v === 'bigint') return String(v)
-    if (typeof v === 'object' && v !== null) paths.set(v, at)
+    if (typeof v === 'object' && v !== null) {
+      paths.set(v, at)
+      if (kind !== undefined) kinds.set(v, kind)
+    }
     return v
   })
   return json
+}
+
+/**
+ * The kind of `v`, written under `key` of `holder` — the body itself (whose holder is `JSON.stringify`'s own
+ * wrapper, of no kind) an entity of `schema`.
+ */
+function kindOf(
+  kinds: WeakMap<object, WriteKind>,
+  holder: unknown,
+  key: string,
+  at: string,
+  v: unknown,
+  schema: EntitySchema,
+  index: MetadataIndex,
+): WriteKind | undefined {
+  const of = typeof holder === 'object' && holder !== null ? kinds.get(holder) : undefined
+  return of === undefined ? { schema } : kindOfField(of, key, at, v, index)
+}
+
+/**
+ * What an object or array of a write body holds: an entity whose fields the
+ * schema types, or the items of a `Collection(…)` field of `type`.
+ */
+type WriteKind = { schema: EntitySchema } | { items: string }
+
+/**
+ * The kind of the value `v` written under `key` of a holder of `holder`'s kind
+ * — `undefined` for a scalar — or an `InvalidArgumentError` where the schema
+ * declares no such field, or the value's form does not fit its type.
+ */
+function kindOfField(
+  holder: WriteKind,
+  key: string,
+  at: string,
+  v: unknown,
+  index: MetadataIndex,
+): WriteKind | undefined {
+  let type: string
+  if ('items' in holder) {
+    type = holder.items
+  } else {
+    const { schema } = holder
+    if (!Object.hasOwn(schema.properties, key)) {
+      // A reference written by its entity's URI — `<Navigation>@odata.bind` (docs 17.4.13.1.3) — is no field of
+      // its own: a string beside a navigation the schema declares.
+      if (isBind(schema, key) && typeof v === 'string' && v !== '') return undefined
+      throw outsideSchema(schema, key, at)
+    }
+    type = (schema.properties[key] as { type: string }).type
+  }
+  // `JSON.stringify` writes a `Number`, `String` or `Boolean` object as the scalar it holds — after the replacer.
+  if (typeof v !== 'object' || v === null || isBoxedScalar(v)) {
+    // A scalar fits an `Edm.*` type or an enumeration; `null` fits any. A complex value or a collection wants an
+    // object or array.
+    if (v === null || type.startsWith('Edm.') || (!type.startsWith('Collection(') && isEnumType(index, type))) {
+      return undefined
+    }
+    throw formMismatch(at, type, v)
+  }
+  const items = /^Collection\((.*)\)$/.exec(type)?.[1]
+  if (items !== undefined) {
+    if (!Array.isArray(v)) throw formMismatch(at, type, v)
+    return { items }
+  }
+  if (type.startsWith('Edm.') || Array.isArray(v)) throw formMismatch(at, type, v)
+  const inner = schemaOfRef(index, type)
+  if (inner === undefined) {
+    throw new InvalidArgumentError(`Cannot write field ${JSON.stringify(at)}: no schema for its type ${type}`, {
+      argument: at,
+    })
+  }
+  return { schema: inner }
+}
+
+/** The suffix of a reference written by its entity's URI (docs 17.4.13.1.3). */
+const ODATA_BIND = '@odata.bind'
+
+/** Whether `key` is `<navigation>@odata.bind` for a navigation `schema` declares. */
+function isBind(schema: EntitySchema, key: string): boolean {
+  if (!key.endsWith(ODATA_BIND) || schema.navigation === undefined) return false
+  return Object.hasOwn(schema.navigation, key.slice(0, -ODATA_BIND.length))
+}
+
+/**
+ * Whether `v` is a `Number`, `String` or `Boolean` object of any realm — what `JSON.stringify` unwraps. Told by
+ * its internal slot alone: no `valueOf` of its own is called, so the serialization reads it once.
+ */
+function isBoxedScalar(v: object): boolean {
+  const unboxers: ((this: unknown) => unknown)[] = [
+    Number.prototype.valueOf,
+    String.prototype.valueOf,
+    Boolean.prototype.valueOf,
+  ]
+  for (const unbox of unboxers) {
+    try {
+      unbox.call(v) // throws for anything but that kind of object
+      return true
+    } catch {
+      // not this kind
+    }
+  }
+  return false
+}
+
+/** A field a write body carries and the schema does not declare — named for what it most likely is. */
+function outsideSchema(schema: EntitySchema, key: string, at: string): InvalidArgumentError {
+  const what =
+    schema.navigation !== undefined && Object.hasOwn(schema.navigation, key)
+      ? `a navigation an $expand brought, which is not written — drop it from the body (a reference is written as its ${JSON.stringify(`${key}${ODATA_BIND}`)}, or its _Key field)`
+      : key.endsWith('_Expanded')
+        ? 'the entity an $expand of a composite reference brought, which is not written — drop it from the body'
+        : key.startsWith('odata.') || key.includes('@')
+          ? 'a protocol annotation, no field — drop it from the body'
+          : 'not a field of the entity in the schema — check the name, or refresh the schema if the base gained it'
+  return new InvalidArgumentError(`Cannot write field ${JSON.stringify(at)}: ${what}`, { argument: at })
+}
+
+/** A write value whose form does not fit the type the schema declares for its field. */
+function formMismatch(at: string, type: string, v: unknown): InvalidArgumentError {
+  const got = Array.isArray(v) ? 'an array' : v === null ? 'null' : typeof v === 'object' ? 'an object' : typeof v
+  return new InvalidArgumentError(`Cannot write field ${JSON.stringify(at)}: expected a value of ${type}, got ${got}`, {
+    argument: at,
+  })
 }
 
 /** The path of `key` under `holder` — `''` for the body itself (its holder is `JSON.stringify`'s own wrapper). */
@@ -144,11 +244,14 @@ function transformCollection(
   metadataIndex: MetadataIndex,
   dateMode: DateMode,
 ): unknown {
+  // A collection of date-times is written item by item, as one date-time is (1С declares none; the read path reads one).
+  if (propType === 'Collection(Edm.DateTime)') return v.map((item) => transformDateTime(item, tz))
   const innerSchema = schemaOfRef(metadataIndex, propType)
-  // A row type the index does not hold is written as without an index — `Date`s found by value.
-  if (innerSchema === undefined) return transformDateValuesUntyped(v, tz)
+  // A row type the index does not hold: written as given, for `serializeWriteBody` to refuse.
+  if (innerSchema === undefined) return v
+  // Only a row object is a row: an array in its place goes as given, for `serializeWriteBody` to refuse.
   return v.map((item) =>
-    typeof item === 'object' && item !== null
+    typeof item === 'object' && item !== null && !Array.isArray(item)
       ? transformDatesToWire(item as Record<string, unknown>, innerSchema, tz, metadataIndex, dateMode)
       : item,
   )
@@ -163,7 +266,7 @@ function transformNestedComplex(
   dateMode: DateMode,
 ): unknown {
   const innerSchema = schemaOfRef(metadataIndex, propType)
-  if (innerSchema === undefined) return transformDateValuesUntyped(v, tz)
+  if (innerSchema === undefined) return v
   return transformDatesToWire(v, innerSchema, tz, metadataIndex, dateMode)
 }
 
@@ -177,10 +280,10 @@ function transformNestedComplex(
  * - undefined → omit field (do not include in output)
  *
  * Schema-declared fields: only Edm.DateTime is transformed, other declared
- * types pass through unchanged (the schema knows best). Fields ABSENT from
- * the schema (forward-compat: a newer server added a field) fall back to the
- * value heuristic — `Date` instances convert via `transformDateValuesUntyped`.
- * Recursive for nested entities (tabular parts and single nested ComplexType).
+ * types pass through unchanged (the schema knows best). A field ABSENT from
+ * the schema is left as given: no type is guessed for it, and
+ * `serializeWriteBody` refuses it. Recursive for nested entities (tabular
+ * parts and single nested ComplexType).
  *
  * ValueStorage fields are not this function's: {@link splitValueStorages}
  * writes them back as their wire halves, in every `dateMode`.
@@ -196,7 +299,9 @@ export function transformDatesToWire(
   metadataIndex: MetadataIndex,
   dateMode: DateMode,
 ): Record<string, unknown> {
-  if (dateMode === 'string') return body
+  // A body that serializes itself (`toJSON`) goes as it serializes — its own fields are not what is sent — as
+  // `splitValueStorages` leaves it; `serializeWriteBody` checks what its `toJSON` returns.
+  if (dateMode === 'string' || serializesItself(body)) return body
 
   // Every key of the body is written as the payload's own field — `__proto__` included (a row read back
   // carries it as one; plain assignment would swap the payload's prototype for it and drop the field).
@@ -210,10 +315,9 @@ export function transformDatesToWire(
       continue
     }
 
-    // Unknown field (newer server schema) — value heuristic, same as the
-    // schema-less write path.
+    // A field the schema does not declare goes as given — `serializeWriteBody` refuses it by name.
     if (propType === undefined) {
-      setOwn(out, name, transformDateValuesUntyped(v, tz))
+      setOwn(out, name, v)
       continue
     }
 

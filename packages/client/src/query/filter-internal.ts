@@ -1,7 +1,7 @@
 // packages/client/src/query/filter-internal.ts
 import { InvalidArgumentError, ODataError } from '../errors.js'
 import { formatNumberLiteral } from '../format-number.js'
-import { schemaOfRef } from '../schema-lookup.js'
+import { schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
 import type { Guid } from '../types/core.js'
 import { formatScalarLiteral, GUID_RE } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
@@ -247,24 +247,20 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string): strin
 }
 
 /**
- * What the field at `path` holds — on a GUID field comparisons write a
- * GUID string as `guid'…'`, which 1С needs: a quoted `'…'` against a reference
- * matches nothing, silently, and against another `Edm.Guid` field fails. The
- * schema decides where it has the field (`propType`); otherwise the 1С naming
- * rule does — a reference is `<X>_Key` (every `*_Key` property of the 1С bases
- * checked is `Edm.Guid`), read on the last segment of the path. A path through
- * a navigation property (`'Ответственный/Идентификатор'`) is not in the
- * entity's schema, so it too goes by the name.
+ * What a field of the declared type `propType` holds — on a GUID field
+ * comparisons write a GUID string as `guid'…'`, which 1С needs: a quoted `'…'`
+ * against a reference matches nothing, silently, and against another
+ * `Edm.Guid` field fails. Only the schema decides: no type is read off a
+ * field's name.
  */
-function guidKind(path: string, propType: string | undefined): GuidKind {
-  if (propType !== undefined) return propType === 'Edm.Guid' ? 'guid' : 'other'
-  // The suffix holds no '/': the last segment's is the path's.
-  return path.endsWith('_Key') ? 'guid' : 'unknown'
+function guidKind(propType: string | undefined): GuidKind {
+  if (propType === undefined) return 'unknown'
+  return propType === 'Edm.Guid' ? 'guid' : 'other'
 }
 
 /**
- * What a field is known to hold: a GUID (`Edm.Guid` by the schema, or a `*_Key`
- * name), something else by the schema, or — no schema for it, or a computed
+ * What a field is known to hold: a GUID (`Edm.Guid` by the schema), something
+ * else by the schema, or — a name the schema does not type, or a computed
  * expression — unknown.
  */
 type GuidKind = 'guid' | 'other' | 'unknown'
@@ -318,8 +314,7 @@ function formatGuidComparand(v: unknown, ctx: CompileContext, argument: string):
   if (s === undefined) return formatLiteral(v, ctx, argument)
   if (!GUID_RE.test(s)) {
     throw new InvalidArgumentError(
-      `Filter value for "${argument}" must be a GUID (8-4-4-4-12 hex form): the field is an Edm.Guid ` +
-        '(by the schema, or a 1С reference named *_Key)',
+      `Filter value for "${argument}" must be a GUID (8-4-4-4-12 hex form): the schema types the field Edm.Guid`,
       { argument, received: v },
     )
   }
@@ -328,9 +323,9 @@ function formatGuidComparand(v: unknown, ctx: CompileContext, argument: string):
 
 /**
  * A GUID literal for a filter value: `guid'…'`, as a field expression the DSL
- * built, so any comparison takes it as is. For a field the DSL cannot tell is
- * an `Edm.Guid` — one the schema does not list and not named `*_Key`
- * (`Идентификатор` queried schema-less, or through a navigation path).
+ * built, so any comparison takes it as is. For an operand the DSL cannot type
+ * from the schema — a computed expression (`cast()`), or a name the schema
+ * does not type.
  *
  * @throws InvalidArgumentError — `value` is not a GUID in the 8-4-4-4-12 hex form.
  * @internal
@@ -352,13 +347,13 @@ export function makeGuidLiteral(value: string): FieldExpr<Guid> {
  * lambda's fields — resolved from its declared `Collection(<ns>.<Row>)` type
  * through the context's index with `schema-lookup.ts` — the same rule
  * `parser.ts` uses for the type of a nested value.
- * `undefined` without an index, for a field the proxy built with no schema, or
- * for a row type the index does not hold.
+ * `undefined` for a field the proxy built with no schema (a builder with no
+ * client), or for a row type the index does not hold.
  *
  * @internal
  */
 export function rowSchemaOf(field: object, ctx: CompileContext): EntitySchema | undefined {
-  return schemaOfRef(ctx.metadataIndex, fieldTypes.get(field))
+  return ctx.metadataIndex === undefined ? undefined : schemaOfRef(ctx.metadataIndex, fieldTypes.get(field))
 }
 
 /**
@@ -569,7 +564,10 @@ function dateUnit(unit: unknown, argument: string): string {
  * field expression with all method surfaces; TS narrowing via FieldExprFor<V>
  * controls which methods are visible at the type level. `schema` — the
  * entity's (or a tabular row's) where the query has one — gives each field its
- * declared type: whether its comparisons write a GUID string as `guid'…'`.
+ * declared type: whether its comparisons write a GUID string as `guid'…'`. A
+ * path (`'Контрагент/Ref_Key'`, `'Договор/Document_X/Ref_Key'`) is typed by the
+ * schema its segments lead to — a navigation's target, a tabular part's rows,
+ * a composite reference's type.
  *
  * @internal
  */
@@ -578,13 +576,26 @@ export function makeFieldProxy<T>(prefix: string, ctx: CompileContext, schema?: 
     get(_, key) {
       if (typeof key !== 'string') return undefined
       if (key === '_expr' || key === '_phantom' || key === '_ctx') return undefined
-      const propType =
-        schema !== undefined && Object.hasOwn(schema.properties, key) ? schema.properties[key]?.type : undefined
-      const field = wrapField<unknown>(prefix + key, ctx, guidKind(prefix + key, propType))
+      const propType = fieldType(ctx, schema, key)
+      const field = wrapField<unknown>(prefix + key, ctx, guidKind(propType))
       if (propType !== undefined) fieldTypes.set(field, propType)
       return field
     },
   })
+}
+
+/**
+ * The declared type of the field `key` names from `schema` — a property, or the
+ * last segment of a path its other segments lead to — else `undefined`.
+ */
+function fieldType(ctx: CompileContext, schema: EntitySchema | undefined, key: string): string | undefined {
+  const segments = key.split('/')
+  const last = segments.pop() as string
+  let owner = schema
+  if (segments.length > 0) {
+    owner = ctx.metadataIndex === undefined ? undefined : schemaOfPathSegments(ctx.metadataIndex, schema, segments)
+  }
+  return owner !== undefined && Object.hasOwn(owner.properties, last) ? owner.properties[last]?.type : undefined
 }
 
 function wrapField<V>(

@@ -7,7 +7,7 @@ import type { ODataV3Client } from '@1c-odata/client'
  * does before issuing queries.
  */
 export function describeSchema<F>(client: ODataV3Client<F>): void {
-  const sets = Object.keys(client.metadataIndex?.entitySetToType ?? {})
+  const sets = Object.keys(client.metadataIndex.entitySetToType)
   const byPrefix = new Map<string, number>()
   for (const set of sets) {
     const prefix = set.split('_', 1)[0] ?? '?'

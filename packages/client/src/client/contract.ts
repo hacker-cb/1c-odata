@@ -1,3 +1,5 @@
+import type { DataShape } from '../connection.js'
+import type { MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
 
 /**
@@ -15,6 +17,10 @@ import type { RequestOptions } from './options.js'
 export interface TransportClient {
   readonly baseUrl: string
   readonly serverTimezone: string
+  /** The schema a reply the helper reads is parsed by. */
+  readonly metadataIndex: MetadataIndex
+  /** The client's data shape; `undefined` — `DEFAULT_SHAPE`. */
+  readonly shape?: DataShape | undefined
   transportGet(
     url: string,
     callOpts: RequestOptions,

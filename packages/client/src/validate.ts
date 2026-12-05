@@ -1,4 +1,4 @@
-import type { DataShape, DateMode } from './connection.js'
+import type { DateMode } from './connection.js'
 import { ODataError, type ODataErrorOptions } from './errors.js'
 
 /**
@@ -24,8 +24,7 @@ export interface EntitySchema {
   valueStorages?: string[]
   /**
    * Navigation properties by name — what an `$expand` of that name brings
-   * into the row. Absent where the type has none, and in an index built
-   * before it was recorded: an expanded entity is then read schema-less.
+   * into the row. Absent where the type has none.
    */
   navigation?: Record<string, NavigationSchema>
 }
@@ -34,8 +33,7 @@ export interface EntitySchema {
  * A navigation property of an {@link EntitySchema}: the EntityType its
  * `$expand` brings — a local name, keyed like `MetadataIndex.schemas` — and
  * `collection: true` where it brings a collection of them (absent for a single
- * entity, the only kind 1С declares). A `type` the index holds no schema for
- * reads the expanded value schema-less.
+ * entity, the only kind 1С declares).
  *
  * @public
  */
@@ -61,8 +59,6 @@ export interface MetadataIndex {
   schemas: Record<string, EntitySchema>
   /** EntitySet name -> EntityType localName. */
   entitySetToType: Record<string, string>
-  /** The DataShape decisions baked in when the index was built. Used by the runtime parser. */
-  shape?: DataShape
   /**
    * Enum catalog from EDMX. Each entry: list of members (1С EDMX doesn't emit
    * explicit `Value=` attributes, but member order is the canonical 0-indexed
@@ -79,8 +75,8 @@ export interface MetadataIndex {
    * virtual table (`SliceLast`, `Balance`, `Turnovers`, …) — keyed by the set,
    * then by the function: `<Set>/<Function>(…)` returns rows of `type`. Built
    * from each bindable `FunctionImport` whose `ReturnType` is
-   * `Collection(<ns>.<a type the index holds>)` (#300). Absent in an index
-   * built before it was recorded: such rows read schema-less.
+   * `Collection(<ns>.<a type the index holds>)` (#300). Absent where the
+   * schema declares no such function.
    *
    * @public
    */
@@ -89,8 +85,7 @@ export interface MetadataIndex {
 
 /**
  * A read function of {@link MetadataIndex.functions}: the local name of the
- * type its rows have, keyed like `MetadataIndex.schemas`. A `type` the index
- * holds no schema for reads the rows schema-less.
+ * type its rows have, keyed like `MetadataIndex.schemas`.
  *
  * @public
  */
@@ -209,6 +204,8 @@ function fieldIssue(
   // name reads as before — a getter or a field a `toJSON` adds included.
   const v = Object.hasOwn(Object.prototype, name) && !Object.hasOwn(entity, name) ? undefined : entity[name]
   if (v === undefined && ignoreMissing) return undefined
+  // A reference written by its entity's URI (`<X>@odata.bind`, docs 17.4.13.1.3) sets its `<X>_Key`.
+  if (v === undefined && name.endsWith('_Key') && boundByUri(entity, name.slice(0, -'_Key'.length))) return undefined
   // A null date goes as the empty date of 1С under `dateMode: 'date'` — the usual way to clear one.
   if (v === null && prop.type === 'Edm.DateTime' && opts.dateMode === 'date') return undefined
   if (v === undefined || v === null) return prop.nullable ? undefined : { kind: 'required', field: name }
@@ -250,6 +247,14 @@ export function numberObjectValue(v: unknown): number | undefined {
     return undefined
   }
   return Number(v)
+}
+
+/** Whether `entity` carries `<reference>@odata.bind` — a non-empty URI string — as its own enumerable field. */
+function boundByUri(entity: Record<string, unknown>, reference: string): boolean {
+  const key = `${reference}@odata.bind`
+  return (
+    Object.prototype.propertyIsEnumerable.call(entity, key) && typeof entity[key] === 'string' && entity[key] !== ''
+  )
 }
 
 /** Property names belonging to a ValueStorage triple — excluded from validation. */

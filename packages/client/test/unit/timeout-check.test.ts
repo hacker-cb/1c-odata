@@ -11,6 +11,7 @@ import { assertTimeout } from '@1c-odata/client/internal'
 import { HttpResponse, http } from 'msw'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createMswServer } from '../fixtures/msw-server.js'
+import { TEST_INDEX } from '../fixtures/schema.js'
 
 const server = createMswServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -19,7 +20,7 @@ afterAll(() => server.close())
 
 const base = 'http://1c.test/odata/standard.odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
-const opts = { baseUrl: base, auth, serverTimezone: 'Europe/Moscow' }
+const opts = { metadataIndex: TEST_INDEX, baseUrl: base, auth, serverTimezone: 'Europe/Moscow' }
 const GUID = '00000000-0000-0000-0000-00000000000a'
 
 /** What untyped code or a config may hand in where a timeout goes — none of it a usable one. */

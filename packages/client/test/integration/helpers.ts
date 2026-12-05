@@ -1,4 +1,8 @@
-import { type AuthOptions, BasicAuth, ODataV3Client, parseConnectionUrl } from '@1c-odata/client'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { type AuthOptions, BasicAuth, type MetadataIndex, ODataV3Client, parseConnectionUrl } from '@1c-odata/client'
+import { buildMetadataIndexFromModel, parseEdmx } from '@1c-odata/client/internal'
 
 export interface FixtureConfig {
   id: string
@@ -116,9 +120,27 @@ export function authFor(f: FixtureConfig): AuthOptions {
   return BasicAuth({ username: f.username, password: f.password })
 }
 
+const snapshotsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../snapshots')
+const snapshotIndexes = new Map<string, MetadataIndex>()
+
 /**
- * Single point of `ODataV3Client` construction for integration tests.
- * Per-client `proxy` is gone from the production API; integration tests
+ * The schema of a fixture's base as its snapshot (`snapshots/<id>.xml`) records it — built once per fixture and
+ * kept. 0.14 has no client without a schema (#367); the snapshot spares every live suite a download of the
+ * ~15 MB `$metadata` from the shared stand. A field the live base gained since the snapshot reads as one
+ * outside the schema; `live/schema.test.ts` covers the live `$metadata` itself (`createClient`).
+ */
+export function snapshotIndex(fixture: FixtureConfig): MetadataIndex {
+  let index = snapshotIndexes.get(fixture.id)
+  if (index === undefined) {
+    index = buildMetadataIndexFromModel(parseEdmx(readFileSync(resolve(snapshotsDir, `${fixture.id}.xml`), 'utf8')))
+    snapshotIndexes.set(fixture.id, index)
+  }
+  return index
+}
+
+/**
+ * Single point of `ODataV3Client` construction for integration tests — on the fixture's
+ * {@link snapshotIndex}. Per-client `proxy` is gone from the production API; integration tests
  * route through `HTTP_PROXY` via `test/setup.ts`'s `setGlobalDispatcher`,
  * which is test-only and not part of the published bundle.
  */
@@ -127,5 +149,6 @@ export function makeClient(fixture: FixtureConfig): ODataV3Client {
     baseUrl: fixture.baseUrl,
     auth: authFor(fixture),
     serverTimezone: 'Europe/Moscow',
+    metadataIndex: snapshotIndex(fixture),
   })
 }

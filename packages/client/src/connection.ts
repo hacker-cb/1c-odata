@@ -18,21 +18,20 @@ export type Int64Mode = 'number' | 'bigint' | 'string'
  */
 export type DateMode = 'date' | 'string'
 
-/** Whether `v` is an {@link Int64Mode} — the one rule for a connection's `shape` and a loaded index's. */
+/** Whether `v` is an {@link Int64Mode} — the one rule for a connection's and a client's `shape`. */
 export function isInt64Mode(v: unknown): v is Int64Mode {
   return v === 'number' || v === 'bigint' || v === 'string'
 }
 
-/** Whether `v` is a {@link DateMode} — the one rule for a connection's `shape` and a loaded index's. */
+/** Whether `v` is a {@link DateMode} — the one rule for a connection's and a client's `shape`. */
 export function isDateMode(v: unknown): v is DateMode {
   return v === 'date' || v === 'string'
 }
 
 /**
  * Data-shape contract — how `Edm.*` types and 1С composites map onto JS values.
- * MUST be identical in the index (`buildMetadataIndex` bakes it in) and at
- * runtime (parser output). Lives in @1c-odata/client because both layers
- * consume it.
+ * A setting of the client (`ODataV3ClientOptions.shape`, `Connection.shape`), never
+ * of the schema: one `MetadataIndex` serves clients with different shapes.
  *
  * @public
  */
@@ -66,10 +65,9 @@ export interface DataShape {
 }
 
 /**
- * The resolved `DataShape` defaults — the single source of truth for the
- * `int64Mode: 'number'` / `dateMode: 'date'` choices applied independently by
- * `buildMetadataIndex` and the runtime parser. Changing a default here keeps
- * both in lock-step.
+ * The resolved `DataShape` defaults — the `int64Mode: 'number'` /
+ * `dateMode: 'date'` choices a client with no `shape` (or one without a key)
+ * reads and writes by.
  *
  * Frozen and `readonly`: it's a public export, so a consumer mutating it would
  * otherwise silently retune the library's default conversions process-wide.
@@ -116,9 +114,9 @@ export interface Connection {
   /**
    * Data-mapping contract for this base — how `Edm.*` types and 1С composites
    * map onto JS values. The single home for `shape` across all paths:
-   * `clientOptionsFromConnection` forwards it to the client, over the index's
-   * own (a `SchemaSource` builds every index with the default shape). `int64Mode` and `dateMode` are
-   * checked against their values — a typo (`'BigInt'`) is refused.
+   * `clientOptionsFromConnection` forwards it to the client (the index holds
+   * none). `int64Mode` and `dateMode` are checked against their values — a
+   * typo (`'BigInt'`) is refused.
    */
   shape?: DataShape
 }

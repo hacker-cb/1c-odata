@@ -1,6 +1,6 @@
-import { isDateMode, isInt64Mode } from './connection.js'
 import { MetadataError } from './errors.js'
-import type { MetadataIndex } from './validate.js'
+import { isEnumType } from './schema-lookup.js'
+import type { EntitySchema, MetadataIndex } from './validate.js'
 
 /**
  * Runtime-validate an already-parsed `MetadataIndex` value — a cache entry
@@ -8,9 +8,16 @@ import type { MetadataIndex } from './validate.js'
  * or any other transport.
  *
  * Validates structural shape: `schemaNamespace`, `schemas`, `entitySetToType`,
- * optional `shape`, optional `enums`, optional `functions` — and that every `entitySetToType` value
+ * optional `enums`, optional `functions` — and that every `entitySetToType` value
  * names a type `schemas` holds as its own key (an inherited name such as
- * `constructor` is none). Mismatches throw `MetadataError` with a
+ * `constructor` is none), and that a property's `maxLength` is a non-negative
+ * integer.
+ *
+ * An index carrying `shape` — one 0.13 built, the data shape baked in — is
+ * refused: since 0.14 the index is the schema alone and the shape a setting
+ * of the client (`ODataV3ClientOptions.shape` / `Connection.shape`). Ignoring it
+ * would read the base under another shape without a word (a stored
+ * `int64Mode: 'bigint'` turned into numbers); rebuild the index instead. Mismatches throw `MetadataError` with a
  * JSON-path breadcrumb pointing at the offending node (e.g.
  * `$.schemas.Catalog_X.properties.Y.type`). `source` is only used in error
  * messages to say where the data came from.
@@ -49,8 +56,15 @@ function assertPropertySchema(v: unknown, filePath: string, path: string): void 
   assertPlainObject(v, filePath, path)
   assertString(v.type, filePath, `${path}.type`)
   assertBoolean(v.nullable, filePath, `${path}.nullable`)
-  if (v.maxLength !== undefined && typeof v.maxLength !== 'number')
-    fail(filePath, `${path}.maxLength`, 'number', v.maxLength)
+  // A negative or fractional length would refuse every write of a string into the field under
+  // `validateOnWrite`: a damaged stored entry must fail here, not block writes later.
+  const max = v.maxLength
+  if (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 0)) {
+    const got = typeof max === 'number' ? String(max) : max === null ? 'null' : typeof max
+    throw new MetadataError(
+      `Invalid metadata at ${filePath} ${path}.maxLength: expected a non-negative integer, got ${got}`,
+    )
+  }
 }
 
 function assertEntitySchema(v: unknown, filePath: string, path: string): void {
@@ -70,10 +84,7 @@ function assertEntitySchema(v: unknown, filePath: string, path: string): void {
   }
 }
 
-/**
- * A navigation entry's shape. A `type` naming no schema of the index is no refusal: the expanded value reads
- * schema-less (`schema-lookup.ts`), and one dangling navigation is no reason to fail the whole index.
- */
+/** A navigation entry's shape; whether its `type` is a schema of the index is {@link danglingReference}'s. */
 function assertNavigationSchema(v: unknown, filePath: string, path: string): void {
   assertPlainObject(v, filePath, path)
   assertString(v.type, filePath, `${path}.type`)
@@ -81,8 +92,8 @@ function assertNavigationSchema(v: unknown, filePath: string, path: string): voi
 }
 
 /**
- * The virtual tables' row types — by set, then by function, each `{ type }`. A `type` naming no schema of the
- * index is no refusal, as a navigation's is not: those rows read schema-less.
+ * The virtual tables' row types — by set, then by function, each `{ type }`; whether a `type` is a schema of the
+ * index is {@link danglingReference}'s.
  */
 function assertFunctions(v: unknown, filePath: string, path: string): void {
   assertPlainObject(v, filePath, path)
@@ -92,19 +103,6 @@ function assertFunctions(v: unknown, filePath: string, path: string): void {
       assertPlainObject(fn, filePath, `${path}.${set}.${name}`)
       assertString(fn.type, filePath, `${path}.${set}.${name}.type`)
     }
-  }
-}
-
-function assertDataShape(v: unknown, filePath: string, path: string): void {
-  assertPlainObject(v, filePath, path)
-  // The values `validateConnection` takes in a connection's `shape` (`isInt64Mode` / `isDateMode`).
-  const i64 = v.int64Mode
-  if (i64 !== undefined && !isInt64Mode(i64)) {
-    fail(filePath, `${path}.int64Mode`, "'number' | 'bigint' | 'string'", i64)
-  }
-  const dm = v.dateMode
-  if (dm !== undefined && !isDateMode(dm)) {
-    fail(filePath, `${path}.dateMode`, "'date' | 'string'", dm)
   }
 }
 
@@ -135,8 +133,8 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
   assertPlainObject(v.entitySetToType, filePath, `${path}.entitySetToType`)
   for (const [name, type] of Object.entries(v.entitySetToType)) {
     assertString(type, filePath, `${path}.entitySetToType.${name}`)
-    // Every reader looks a set's schema up by this name; one `schemas` lacks leaves the set schema-less
-    // at best — an inherited name (`constructor`) would hand the reader `Object` for a schema. Enumerable
+    // Every reader looks a set's schema up by this name; one `schemas` lacks leaves the set without one
+    // — an inherited name (`constructor`) would hand the reader `Object` for a schema. Enumerable
     // own keys only: those are the schemas the loop above validated.
     if (!Object.prototype.propertyIsEnumerable.call(v.schemas, type)) {
       throw new MetadataError(
@@ -145,7 +143,75 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
       )
     }
   }
-  if (v.shape !== undefined) assertDataShape(v.shape, filePath, `${path}.shape`)
+  if (v.shape !== undefined) {
+    throw new MetadataError(
+      `Invalid metadata at ${filePath} ${path}.shape: the index holds no data shape since 0.14 — ` +
+        'set ODataV3ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
+    )
+  }
   if (v.enums !== undefined) assertEnumCatalog(v.enums, filePath, `${path}.enums`)
   if (v.functions !== undefined) assertFunctions(v.functions, filePath, `${path}.functions`)
+  const dangling = danglingReference(v as unknown as MetadataIndex)
+  if (dangling !== undefined) {
+    throw new MetadataError(
+      `Invalid metadata at ${filePath} ${path}.${dangling.at}: ${dangling.in === 'schemas' ? 'type' : 'set'} ${JSON.stringify(dangling.type)} is not in ${path}.${dangling.in}`,
+    )
+  }
+}
+
+/**
+ * The first reference of `index` leading nowhere — a property typed `<ns>.T`
+ * or `Collection(<ns>.T)` where `T` is neither a schema nor an enumeration of
+ * the index, a navigation's target or a virtual table's row type it holds no
+ * schema for, a virtual table of a set `entitySetToType` does not list — with
+ * its path below the index root and the table it is missing from, else
+ * `undefined`.
+ * Every value the index types is read by the schema it names (0.14: no value is
+ * read without one), so a reference leading nowhere is a broken index, refused
+ * when it is loaded rather than met in a reply. `Edm.*` types, and collections
+ * of them, are no references. Own enumerable keys of `schemas` only.
+ *
+ * @internal
+ */
+export function danglingReference(
+  index: MetadataIndex,
+): { at: string; type: string; in: 'schemas' | 'entitySetToType' } | undefined {
+  const holds = (local: string): boolean => Object.prototype.propertyIsEnumerable.call(index.schemas, local)
+  // An enumeration's type is a scalar's, no schema's: a property may name it.
+  const typed = (local: string): boolean => holds(local) || isEnumType(index, `${index.schemaNamespace}.${local}`)
+  for (const [typeName, schema] of Object.entries(index.schemas)) {
+    const found = danglingInSchema(schema, `${index.schemaNamespace}.`, typed, holds)
+    if (found !== undefined) return { at: `schemas.${typeName}.${found.at}`, type: found.type, in: 'schemas' }
+  }
+  for (const [set, fns] of Object.entries(index.functions ?? {})) {
+    // A virtual table is reached through its set: one whose set the index does not list leads nowhere.
+    if (!Object.prototype.propertyIsEnumerable.call(index.entitySetToType, set)) {
+      return { at: `functions.${set}`, type: set, in: 'entitySetToType' }
+    }
+    for (const [name, fn] of Object.entries(fns)) {
+      if (!holds(fn.type)) return { at: `functions.${set}.${name}.type`, type: fn.type, in: 'schemas' }
+    }
+  }
+  return undefined
+}
+
+/** {@link danglingReference} within one schema — its properties' types, its navigations' targets. */
+function danglingInSchema(
+  schema: EntitySchema,
+  prefix: string,
+  typed: (local: string) => boolean,
+  holds: (local: string) => boolean,
+): { at: string; type: string } | undefined {
+  for (const [name, prop] of Object.entries(schema.properties)) {
+    const inner = /^Collection\((.*)\)$/.exec(prop.type)?.[1] ?? prop.type
+    if (inner.startsWith('Edm.')) continue
+    // A bare local name is read as the schema's own, as `typeNameOfRef` reads it.
+    if (!typed(inner.startsWith(prefix) ? inner.slice(prefix.length) : inner)) {
+      return { at: `properties.${name}.type`, type: prop.type }
+    }
+  }
+  for (const [name, nav] of Object.entries(schema.navigation ?? {})) {
+    if (!holds(nav.type)) return { at: `navigation.${name}.type`, type: nav.type }
+  }
+  return undefined
 }
