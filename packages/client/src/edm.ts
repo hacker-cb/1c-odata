@@ -655,5 +655,5 @@ function describe(v: unknown): string {
     const t = replyScrub(v)
     return `string ${JSON.stringify(t.length > 50 ? `${t.slice(0, 50)}…` : t)}`
   }
-  return `${typeof v} ${String(v)}`
+  return `${typeof v} ${replyScrub(String(v))}`
 }

@@ -226,7 +226,7 @@ function describeJson(v: unknown): string {
   if (typeof v === 'object') return 'an object'
   // A string is cut before it is quoted — never serialized whole, never split inside a character or an escape.
   if (typeof v === 'string') return `string ${JSON.stringify(clip(scrubbed(v), 50))}`
-  return `${typeof v} ${String(v)}`
+  return `${typeof v} ${scrubbed(String(v))}`
 }
 
 /** `s` cut to its first `max` characters (code points), `…` marking a cut. */

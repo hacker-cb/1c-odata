@@ -713,6 +713,24 @@ describe('credentials in what a reply’s parse reports (#364)', () => {
     expect(e.message).not.toMatch(/98765/)
   })
 
+  it('scrubs a short number of another type, read as a plain number', async () => {
+    const short = new ODataV3Client({
+      baseUrl: conn.baseUrl,
+      auth: BasicAuth({ username: 'user', password: '1234' }),
+      serverTimezone: conn.serverTimezone,
+      metadataIndex: testIndex({ sets: { Catalog_X: { Ref_Key: 'Edm.Guid', Имя: 'Edm.String' } } }),
+      fetch: vi.fn(
+        async () =>
+          new Response(`{"value":[{"Ref_Key":"${G}","Имя":1234}]}`, {
+            headers: { 'content-type': 'application/json' },
+          }),
+      ),
+    })
+    const e = await failed(short)
+    expect(e.message).toMatch(/Имя/)
+    expect(e.message).not.toMatch(/1234/)
+  })
+
   it('scrubs an odata.error code sent as a long number by its text', async () => {
     const e = await failed(digits('{"odata.error":{"code":98765432109876543210,"message":{"value":"x"}}}'))
     expect(e.message).toMatch(/odata\.error envelope/)
