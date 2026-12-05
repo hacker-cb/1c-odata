@@ -198,7 +198,15 @@ for await (const page of client.query<Row>('Catalog_X').pages({ pageSize: 500, c
 
 ## 9. `@1c-odata/mcp`
 
-<!-- Filled after #383 (MCP on SchemaSource) lands. -->
+Nothing to change in `config.json` or in how the server is started; what an agent sees changes.
+
+- **Schemas survive a restart** ([#383](https://github.com/hacker-cb/1c-odata/pull/383)). The server's clients are `createClient` clients of one `SchemaSource`; each schema downloaded is kept in the data directory (`schemas/<sha256 of base URL + login>.json`, `0600`, fresh for 24 h), so a restart no longer downloads a base's 10+ MB `$metadata` again. A damaged file costs a download, never a call; deleting the directory is always safe.
+- **`refresh_metadata`** loads the connection's schema from 1С now (never from the file), replacing it in memory and on disk. Changing a connection's `shape` or password no longer downloads the schema (it is kept per base URL and login), so the schema tools answer without asking 1С — a wrong password shows at the first data call. `1c-odata-mcp test <name>` always downloads `$metadata` and stores it.
+- **Names the base does not have are refused before 1С** — a `select`, `expand`, `orderBy` or entity set the schema does not hold fails the tool call with similar names in the message, instead of 1С's 400 ([#374](https://github.com/hacker-cb/1c-odata/pull/374)).
+- **A reply with a field the schema lacks** reloads the schema once (at most once a minute) and is read by the new one; where that does not settle it, the error says to run `refresh_metadata` or to leave the fields out with `select` ([#379](https://github.com/hacker-cb/1c-odata/pull/379)).
+- **Values:** a date is output as its wire text `YYYY-MM-DDTHH:mm:ss` (it was the ISO instant `…Z`); `Edm.Int64` stays the wire string; fractional numbers stay numbers (`decimalMode: 'number'`), and one a `number` does not hold exactly fails the call, its message naming the field — set `decimalMode: 'string'` in the connection's `shape`, or leave the field out with `select`. A `dateMode` left in a stored `shape` is ignored ([#373](https://github.com/hacker-cb/1c-odata/pull/373)).
+- **`describe_entity`** reads the index alone: a navigation's `targetType` is the local type name (`Catalog_Валюты`, was `StandardODATA.Catalog_Валюты`), with `collection: true` where its `$expand` brings a collection; a register's virtual-table rows show the navigations the index derives for them.
+- **`@1c-odata/mcp/internal`** (an alternate host; not semver-stable): `PoolEntry` is `{ name, connection, client }` — the schema is `entry.client.schema`; `ReadPool.refresh(name)` loads from 1С and resolves to the entry, `ConnectionPool.forget(name)` drops the client; `ConnectionPoolOptions.fetchTimeout` → `schemas` (the source's `SchemaSourceOptions`); `FileSchemaStore` is exported; `ConnectionPool.abortDownloads()` aborts the source's downloads in flight.
 
 ## 10. Checklist
 

@@ -6,8 +6,8 @@ Demos (read-only):
 
 - `schema.ts` — runtime schema introspection: entity-set counts per 1С kind, straight from the fetched index
 - `currencies.ts` — untyped query with the same fluent API (`query<UntypedEntity>`, `orderBy`, `top`)
-- `dates.ts` — `Edm.DateTime` fields arrive as real JS `Date` objects thanks to the runtime schema
-- `items-stream.ts` — the filter DSL over a row type of your own, and `stream()` pagination in pages of 5
+- `dates.ts` — `Edm.DateTime` fields arrive as `OneCDateTime`: the base's own clock, no zone — `.date` / `.time`, `.toDate()` the instant by `serverTimezone`, its JSON the wire text
+- `items-pages.ts` — the filter DSL over a row type of your own, and `pages()` in pages of 5 with `consistency: 'checked'` (the read ordered by the key, counted before and after, every page anchored on the last row read)
 
 ## Run
 
