@@ -247,7 +247,7 @@ for await (const page of client.query<Row>('Catalog_Номенклатура').p
 ```
 
 - The read is ordered by the rows' key (`EntitySchema.key` — a catalog's `Ref_Key`, a register's record set's `Recorder`, `Recorder_Type`); an `orderBy()` or `select()` of your own must name every key field.
-- The set's `$count` (its `$filter` alone) is taken before the first page and after the last; every page after the first opens with the last row read (its anchor) — that row not there, the page boundary moved.
+- The set's `$count` (its `$filter` alone) is taken before the first page and after the last; every page after the first opens with the last row read (its anchor) — that row not there, the page boundary moved; a page of that row alone ends the read.
 - **Guarantee:** every row that existed through the whole read is handed out exactly once, else a `ConsistencyError` (`counted`, `countedAfter`, `distinct`, `duplicates`, `expected`). The rows handed out before it stand as read — read again, or refuse them. The one change no offset read tells: a row crossing the cursor (a change of a field the read is ordered by — never with the default order by the key) offset by another change before the cursor between the same two pages.
 - A path whose rows have no key — a register's virtual table, a tabular part — is refused before any request.
 - **Cost:** two `$count` requests and one row more per page, and 1С sorts the set for every page — about 2.3–2.7 s a page on a 30 000-record `_RecordType` whatever the page's size (УТ 11.5, measured): on a large set take a large `pageSize`.

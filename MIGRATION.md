@@ -66,13 +66,23 @@ const client = await createClient(conn, { hooks }) // the schema from $metadata,
   - EDMX text (a small fragment for tests, no live base) — `buildMetadataIndex(xml)` (it now takes the text; `buildMetadataIndex(parseEdmx(xml))` → `buildMetadataIndex(xml)`);
   - an index you stored yourself — `parseMetadataIndex(JSON.parse(text), path)`.
 - **`loadMetadataIndex` is removed** (it read the codegen's `__metadata.json`): use one of the above. A missing file now throws `readFile`'s own error and broken JSON a `SyntaxError` — only a malformed index is a `MetadataError`.
-- **`createDynamicClient` → `createClient`**, with the client's options (`timeout`, `retry`, `hooks`, `signal`, `fetch`, `validateOnWrite`) at the top level. Mind that `createDynamicClient`'s top-level `timeout` / `retry` applied to the `$metadata` download; in 0.14 those belong to the source: `createClient(conn, { schemaSource: new SchemaSource({ timeout, retry }) })`. Its `client` and `filter` options are refused.
-- **`SchemaSource`** — one load at a time per base, freshness by age (`ttl`, default 24 h; 1С sends no cache headers), `refresh(conn, { ifOlderThan? })`, `peek`, `delete`, and an optional `SchemaStore` (`get` / `set` of JSON text) to keep schemas between runs:
+- **`createDynamicClient` → `createClient`**, with the client's options (`timeout`, `retry`, `hooks`, `signal`, `fetch`, `validateOnWrite`) at the top level. Mind that `createDynamicClient`'s top-level `timeout` / `retry` applied to the `$metadata` download; in 0.14 those belong to the source: `createClient(conn, { schemaSource: new SchemaSource({ timeout, retry }) })`. Its `signal` ends this call's wait for the schema, not the download — shared by every caller, it goes on. Its `client` and `filter` options are refused.
+- **`SchemaSource`** — one load at a time per base, freshness by age (`ttl`, default 24 h; 1С sends no cache headers), `refresh(conn, { ifOlderThan? })`, `peek`, `delete`, and an optional `SchemaStore` (async `get` / `set` of JSON text) to keep schemas between runs:
 
   ```ts
-  const schemaSource = new SchemaSource({ store: { get: (k) => cache.get(k), set: (k, v) => cache.set(k, v) } })
+  const cache = new Map<string, string>() // or a file, a database, Redis…
+  const schemaSource = new SchemaSource({
+    store: {
+      get: async (k) => cache.get(k),
+      set: async (k, v) => {
+        cache.set(k, v)
+      },
+    },
+  })
   const client = await createClient(conn, { schemaSource })
   ```
+
+- **`refresh(conn)` after the base changed** loads from 1С anew: an explicit call never takes a load whose request left for 1С before it (a background load past `ttl`, another caller's `get` begun before the change) — it waits that one out and starts its own ([#385](https://github.com/hacker-cb/1c-odata/pull/385)). The same holds for MCP's `refresh_metadata`. A refresh with `ifOlderThan` (the client's own, after a reply that departs from the schema) joins any load under way.
 
 - **The data shape is the client's**, not the index's: `MetadataIndex.shape` is removed; pass `shape` to the client or put it in `Connection.shape`. `buildMetadataIndex(xml, { shape })` and `{ filter }` are refused.
 - **A stored index from 0.13 is refused** by `parseMetadataIndex` (`MetadataError`, it carries `shape`) — build it again. The index format is now 4 (`INDEX_FORMAT_VERSION`): a `SchemaStore` entry of an older version is a miss and loads anew, and every fingerprint changes. An index carries each EntityType's key (`EntitySchema.key`).
@@ -112,9 +122,9 @@ String(row.Date)      // '2026-01-15T10:30:00' — the wire text; toJSON() gives
 OneCDateTime.isOneCDateTime(v) // instead of v instanceof Date
 ```
 
-- The empty date `0001-01-01T00:00:00` still reads as `null`; write `null` (or `ONEC_EMPTY_DATE`) for it.
+- The empty date `0001-01-01T00:00:00` reads as `null` — under `dateMode: 'string'` 0.13 gave its wire text; where you exported that text, write `row.Date?.toJSON() ?? ONEC_EMPTY_DATE` (not `String(row.Date)`, which gives `'null'`). Write `null` (or `ONEC_EMPTY_DATE`) for it.
 - Writes, filters and keys take a `OneCDateTime`, its wire text or a `Date` (its clock in `serverTimezone`). A written `Date` loses its milliseconds (1С keeps whole seconds).
-- **`dateMode` is removed.** `DataShape` is `{ int64Mode?, decimalMode? }`; a `shape` carrying `dateMode` is refused. Drop it.
+- **`dateMode` is removed.** `DataShape` is `{ int64Mode?, decimalMode? }`; a `shape` carrying `dateMode` is refused. Drop it — from `validateEntity`'s options too (`ValidateEntityOptions.dateMode` is removed): a `null` in a non-nullable `Edm.DateTime` is no issue there now, it writes the empty date.
 
 **Numbers — checked, never rounded.**
 
@@ -149,7 +159,7 @@ try {
 
 ## 6. Replies that depart from the schema
 
-A reply carrying a data field the schema does not declare, or a value of another JSON type than its field's, means the base changed. The client refreshes its schema source once and reads **the same reply** again — no request is repeated; read so, `hooks.schemaRefreshed` is told with `cause: 'response'`. Otherwise it is a **`SchemaMismatchError`** (a `ParseError`) with `entitySet`, `fields`, `fingerprint` and, in a read by pages, `offset`. A client built with its index alone has no source and fails at once.
+A reply carrying a data field the schema does not declare, or a value of another JSON type than its field's, means the base changed. The client refreshes its schema source once — not sooner than `refreshWindow` (default 60 s) after the last attempt; within it the schema held is read again — and reads **the same reply** again — no request is repeated; read so, `hooks.schemaRefreshed` is told with `cause: 'response'`. Otherwise it is a **`SchemaMismatchError`** (a `ParseError`) with `entitySet`, `fields`, `fingerprint` and, in a read by pages, `offset`. A client built with its index alone has no source and fails at once.
 
 **The reply of a write.** Any `ParseError` reading the entity a `create()` / `patch()` / `put()` got back has `written: true` — the write was made, only its reply was lost — and `entityKey`: the call's own key, or for `create()` the reply's fields of the key the schema declares (a register's record set: `{ Recorder, Recorder_Type }`). An abort during the refresh keeps it (the abort its `cause`).
 
@@ -157,15 +167,14 @@ A reply carrying a data field the schema does not declare, or a value of another
 try {
   await client.entity('Document_Заказ').create(body)
 } catch (e) {
-  if (e instanceof ParseError && e.written) {
-    // Do NOT repeat the create: 1С made the document. Read it by its key, after a refresh.
-    await schemaSource.refresh(conn)
-    if (e.entityKey !== undefined) await client.entity('Document_Заказ', e.entityKey).get()
-  }
+  if (!(e instanceof ParseError && e.written)) throw e // 1С refused it, or the call failed: nothing was written
+  // Do NOT repeat the create: 1С made the document. Read it by its key, after a refresh.
+  await schemaSource.refresh(conn)
+  if (e.entityKey !== undefined) await client.entity('Document_Заказ', e.entityKey).get()
 }
 ```
 
-The credentials sent are scrubbed out of every error quoting a reply — `HTTPError`, `NetworkError`, `ParseError`, `SchemaMismatchError` — and a key read off a reply that quotes them is not handed on.
+The credentials sent are scrubbed out of what an error quotes of a reply — `HTTPError.message`, `.rawBody`, `.odata`, `.statusText`, a `NetworkError`'s message, a `ParseError`'s and a `SchemaMismatchError`'s message and fields — and a key read off a reply that quotes them is not handed on. A `cause` from the platform (or from a `fetch` of your own) is passed on unchanged: mind it before logging an error whole.
 
 ## 7. Reading by pages
 
@@ -182,7 +191,7 @@ for await (const page of client.query<Row>('Catalog_X').pages({ pageSize: 500, c
 
 - **`stream()` ends on an empty page only** — a short page mid-set no longer ends it silently; a read whose last page is short makes one request more. Cap a read with `.top()`.
 - **`withCount()` with `stream()` / `pages()` is refused** (`$inlinecount` makes 1С ignore `$skip` / `$top`); take the count from `count()`.
-- **`consistency: 'checked'`** orders by the rows' key, takes `$count` before and after, opens every page after the first with the last row read, and throws a **`ConsistencyError`** (`reason`: `'shift'`, `'count'` or `'rows'`) where the set changed while it was read: every row that existed through the read is handed out exactly once, or the read fails. The rows handed out before the error stand — read again or refuse them. An `orderBy()` / `select()` of your own must name every key field; a virtual table (no key) is refused. 1С sorts the set for every page — take a large `pageSize` on a large set.
+- **`consistency: 'checked'`** orders by the rows' key, takes `$count` before and after, opens every page after the first with the last row read, and throws a **`ConsistencyError`** (`reason`: `'shift'`, `'count'` or `'rows'`) where the set changed while it was read: every row that existed through the read is handed out exactly once, or the read fails — save a row crossing the cursor whose move another change before it offsets between two pages, which takes an `orderBy()` by a field that changes (keep a checked read ordered by the key where the full guarantee matters). The rows handed out before the error stand — read again or refuse them. An `orderBy()` / `select()` of your own must name every key field; a virtual table (no key) is refused. 1С sorts the set for every page — take a large `pageSize` on a large set.
 
 ## 8. Network and credentials
 
@@ -201,7 +210,7 @@ for await (const page of client.query<Row>('Catalog_X').pages({ pageSize: 500, c
 Nothing to change in `config.json` or in how the server is started; what an agent sees changes.
 
 - **Schemas survive a restart** ([#383](https://github.com/hacker-cb/1c-odata/pull/383)). The server's clients are `createClient` clients of one `SchemaSource`; each schema downloaded is kept in the data directory (`schemas/<sha256 of base URL + login>.json`, `0600`, fresh for 24 h), so a restart no longer downloads a base's 10+ MB `$metadata` again. A damaged file costs a download, never a call; deleting the directory is always safe.
-- **`refresh_metadata`** loads the connection's schema from 1С now (never from the file), replacing it in memory and on disk. Changing a connection's `shape` or password no longer downloads the schema (it is kept per base URL and login), so the schema tools answer without asking 1С — a wrong password shows at the first data call. `1c-odata-mcp test <name>` always downloads `$metadata` and stores it.
+- **`refresh_metadata`** loads the connection's schema from 1С now (never from the file), replacing it in memory and on disk. Changing a connection's `shape` or password keeps the schema (it is kept per base URL and login; `set-credentials` still checks the new password against 1С), so the schema tools answer without asking 1С — a wrong password shows at the first data call. `1c-odata-mcp test <name>` always downloads `$metadata` and stores it.
 - **Names the base does not have are refused before 1С** — a `select`, `expand`, `orderBy` or entity set the schema does not hold fails the tool call with similar names in the message, instead of 1С's 400 ([#374](https://github.com/hacker-cb/1c-odata/pull/374)).
 - **A reply with a field the schema lacks** reloads the schema once (at most once a minute) and is read by the new one; where that does not settle it, the error says to run `refresh_metadata` or to leave the fields out with `select` ([#379](https://github.com/hacker-cb/1c-odata/pull/379)).
 - **Values:** a date is output as its wire text `YYYY-MM-DDTHH:mm:ss` (it was the ISO instant `…Z`); `Edm.Int64` stays the wire string; fractional numbers stay numbers (`decimalMode: 'number'`), and one a `number` does not hold exactly fails the call, its message naming the field — set `decimalMode: 'string'` in the connection's `shape`, or leave the field out with `select`. A `dateMode` left in a stored `shape` is ignored ([#373](https://github.com/hacker-cb/1c-odata/pull/373)).
@@ -218,6 +227,6 @@ For a consumer moving a service (Nexus and the like) from 0.13 to 0.14:
 4. **Exact values:** choose `int64Mode: 'string'` or `'bigint'` where an `Edm.Int64` may pass 2^53, and `decimalMode: 'string'` where a fractional value must stay exact ([4](#4-the-type-contract)).
 5. **Errors:** catch `UnknownSchemaNameError` for a name the schema lacks, `SchemaMismatchError` for a base that changed under you ([5](#5-requests-are-checked-against-the-schema), [6](#6-replies-that-depart-from-the-schema)).
 6. **Writes:** check `err.written` before repeating a `create()` / `patch()` / `put()` whose reply failed to read; read the entity by `err.entityKey` instead ([6](#6-replies-that-depart-from-the-schema)).
-7. **Provenance:** record `client.schema.fingerprint` with what a read produced — which schema it ran under ([2](#2-creating-a-client-the-schema-is-required)).
+7. **Provenance:** record which schema a read ran under — `client.schema.fingerprint` read just before the call (a call is built and read by the snapshot it starts with), and `hooks.schemaRefreshed` with `cause: 'response'` for the rare call whose reply moved the client to a newer one ([2](#2-creating-a-client-the-schema-is-required), [5](#5-requests-are-checked-against-the-schema)).
 8. **Paging:** review `stream()` calls (one request more at the end; `withCount()` refused); use `pages({ consistency: 'checked' })` where a read must be whole ([7](#7-reading-by-pages)).
 9. **Tests:** build the index from a small EDMX fragment (`buildMetadataIndex(xml)`) declaring the sets and fields a test touches — no live base, no 15 MB snapshot — and pass a stub as `ClientOptions.fetch` instead of a global mock ([2](#2-creating-a-client-the-schema-is-required), [8](#8-network-and-credentials)).

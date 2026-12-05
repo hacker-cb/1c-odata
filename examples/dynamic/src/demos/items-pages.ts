@@ -10,22 +10,22 @@ interface Item {
 
 /**
  * Filter + reading by pages: 20 items (folders filtered out) in pages of 5.
- * `.top(20)` caps the read, `pageSize: 5` is the rows per request; the read
- * ends on an empty page, never on a short one.
+ * `.top(20)` caps the read — no request past the 20th row; without it the
+ * read would end on an empty page, never on a short one. `pageSize: 5` is the
+ * rows per request.
  *
  * `consistency: 'checked'` reads the set whole or fails with a
- * `ConsistencyError`: the read is ordered by the key (`Ref_Key` — named in the
- * `orderBy()` after `Code`, and in the `select()`), the set's `$count` is taken
- * before and after, and every page after the first opens with the last row
- * read. `stream()` takes the same options and yields the rows one by one.
+ * `ConsistencyError`: ordered by the key (`Ref_Key` — the default order, so no
+ * `orderBy()`: an order by a field that changes, such as `Code`, weakens the
+ * guarantee), the set's `$count` taken before and after, every page after the
+ * first opening with the last row read. A `select()` names the key.
+ * `stream()` takes the same options and yields the rows one by one.
  */
 export async function pageItems<F>(client: ODataV3Client<F>): Promise<void> {
   const pages = client
     .query<Item>('Catalog_Номенклатура')
     .filter((f) => f.IsFolder.eq(false))
     .select('Ref_Key', 'Code', 'Description')
-    .orderBy('Code', 'asc')
-    .orderBy('Ref_Key', 'asc')
     .top(20)
     .pages({ pageSize: 5, consistency: 'checked' })
 
@@ -33,6 +33,6 @@ export async function pageItems<F>(client: ODataV3Client<F>): Promise<void> {
   let n = 0
   for await (const page of pages) {
     n++
-    process.stdout.write(`  page ${n}: ${page.map((it) => it.Code ?? '?').join(', ')}\n`)
+    for (const it of page) process.stdout.write(`  page ${n}: ${it.Code ?? '?'} — ${it.Description ?? ''}\n`)
   }
 }
