@@ -1,8 +1,8 @@
 import { type Schema, type SchemaEvent, SchemaSource, type SchemaStore } from '@1c-odata/client'
-import { INDEX_FORMAT_VERSION, schemaFingerprint, schemaKey } from '@1c-odata/client/internal'
+import { INDEX_FORMAT_VERSION, schemaFingerprint, schemaKey, selfHealing } from '@1c-odata/client/internal'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -98,6 +98,7 @@ describe('SchemaSource.get', () => {
     const gate = deferred()
     const s = stub([edmx()], gate.promise)
     const schemas = source()
+    // One synchronous block: the gets' request leaves after the refresh is called, so the refresh takes it (#384).
     const all = Promise.all([schemas.get(conn), schemas.get(conn), schemas.refresh(conn)])
     await settle()
     gate.resolve()
@@ -717,5 +718,150 @@ describe('SchemaSource — Copilot review fixes', () => {
     await settle()
     const stored = JSON.parse(data.get(schemaKey(conn)) as string)
     expect(stored.index.schemas.Catalog_X.properties).toHaveProperty('Code2')
+  })
+})
+
+/**
+ * `$metadata` of example.test whose every answer — the i-th the EDMX with field `Code<i>` — waits until the test
+ * releases it: `release(i)`; `calls()` counts requests.
+ */
+function heldStub() {
+  const gates: ReturnType<typeof deferred>[] = []
+  let n = 0
+  let over = false
+  // Whatever the test asserted, nothing stays held past it.
+  onTestFinished(() => {
+    over = true
+    for (const gate of gates) gate?.resolve()
+  })
+  server.use(
+    http.get('http://example.test/odata/$metadata', async () => {
+      const i = n++
+      const gate = deferred()
+      gates[i] = gate
+      if (!over) await gate.promise
+      return HttpResponse.text(edmx(`Code${i}`), { headers: { 'Content-Type': 'application/xml' } })
+    }),
+  )
+  return {
+    calls: () => n,
+    async release(i: number) {
+      await vi.waitFor(() => expect(gates[i]).toBeDefined())
+      gates[i]?.resolve()
+    },
+  }
+}
+
+const fields = (schema: Schema) => Object.keys(schema.index.schemas.Catalog_X?.properties ?? {})
+
+describe('SchemaSource.refresh — which load it joins (#384)', () => {
+  it('an explicit refresh takes no load that went to 1С before it: it waits that one out and loads anew', async () => {
+    const s = heldStub()
+    const schemas = source()
+    // A load under way before the base changed — a first get here; a background load past ttl alike.
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const refreshed = schemas.refresh(conn)
+    await s.release(0)
+    expect(fields(await before)).toContain('Code0')
+    await s.release(1)
+    expect(fields(await refreshed)).toContain('Code1')
+    expect(s.calls()).toBe(2)
+    expect(schemas.peek(conn)).toBe(await refreshed)
+  })
+
+  it('an explicit refresh called after another explicit request left starts its own load after it', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const first = schemas.refresh(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    // The base may have changed since A's request left: B takes none of it.
+    const second = schemas.refresh(conn)
+    await s.release(0)
+    expect(fields(await first)).toContain('Code0')
+    await s.release(1)
+    expect(fields(await second)).toContain('Code1')
+    expect(s.calls()).toBe(2)
+  })
+
+  it('an explicit refresh aborted while it waits out an older load rejects, and starts no load of its own', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const ac = new AbortController()
+    const refreshed = schemas.refresh(conn, { signal: ac.signal }).catch((e: unknown) => e)
+    const reason = new Error('stop')
+    ac.abort(reason)
+    expect(await refreshed).toBe(reason)
+    await s.release(0)
+    await before
+    await settle()
+    expect(s.calls()).toBe(1)
+  })
+
+  it('explicit refreshes called before the request left join it', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const [a, b] = [schemas.refresh(conn), schemas.refresh(conn)]
+    await s.release(0)
+    expect(await b).toBe(await a)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('a refresh with ifOlderThan — the self-healing one — joins a load that went before it', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const healing = schemas.refresh(conn, { ifOlderThan: schemas.refreshWindow })
+    await s.release(0)
+    expect(await healing).toBe(await before)
+    expect(s.calls()).toBe(1)
+  })
+
+  it("the client's self-healing refresh joins a load that went before it, its refreshWindow of 0 notwithstanding", async () => {
+    const s = heldStub()
+    const schemas = source({ refreshWindow: 0 })
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const healing = schemas.refresh(conn, selfHealing({ ifOlderThan: schemas.refreshWindow }))
+    await s.release(0)
+    expect(await healing).toBe(await before)
+    expect(s.calls()).toBe(1)
+  })
+
+  it('an explicit refresh with ifOlderThan: 0 is one, as with none', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const refreshed = schemas.refresh(conn, { ifOlderThan: 0 })
+    await s.release(0)
+    await before
+    await s.release(1)
+    expect(fields(await refreshed)).toContain('Code1')
+    expect(s.calls()).toBe(2)
+  })
+
+  it('an explicit refresh joins a load that goes to 1С after it was called', async () => {
+    const s = heldStub()
+    const storeRead = deferred()
+    const store: SchemaStore = {
+      async get() {
+        await storeRead.promise
+        return undefined // a miss: the load goes on to 1С
+      },
+      async set() {},
+    }
+    const schemas = source({ store })
+    // A get reading the store when refresh() is called: it reaches 1С only after the call.
+    const reading = schemas.get(conn)
+    await settle()
+    const refreshed = schemas.refresh(conn)
+    storeRead.resolve()
+    await s.release(0)
+    expect(await refreshed).toBe(await reading)
+    expect(s.calls()).toBe(1)
   })
 })

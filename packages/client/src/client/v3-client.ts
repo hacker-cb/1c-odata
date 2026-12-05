@@ -13,7 +13,7 @@ import { noteSchemaLoadedAt, requireSetSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
 import { type SchemaFingerprint, schemaFingerprint } from '../schema/fingerprint.js'
 import { schemaKey } from '../schema/key.js'
-import type { Schema, SchemaSource } from '../schema/source.js'
+import { type Schema, type SchemaSource, selfHealing } from '../schema/source.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
 import { SerializedBody, serializeWriteBody, splitValueStorages, transformToWire } from '../write-transform.js'
@@ -263,11 +263,15 @@ async function readOrRefresh<R>(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
   try {
     const fetch = fetchOf(client)
-    schema = await source.refresh(conn, {
-      ifOlderThan: source.refreshWindow,
-      ...(fetch !== undefined ? { fetch } : {}),
-      ...(signal !== undefined ? { signal } : {}),
-    })
+    // The client's own refresh, not a person's: it joins any load under way, a `refreshWindow` of 0 notwithstanding.
+    schema = await source.refresh(
+      conn,
+      selfHealing({
+        ifOlderThan: source.refreshWindow,
+        ...(fetch !== undefined ? { fetch } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      }),
+    )
   } catch (err) {
     // The call was aborted while it waited — the wait ended by its abort, not by a failed load: its abort, as any
     // call's — not a reply that departs. Save the reply of a write 1С accepted: the abort is the cause of the error

@@ -42,5 +42,7 @@ export {
 export { INDEX_FORMAT_VERSION, schemaFingerprint } from './schema/fingerprint.js'
 export { buildMetadataIndexFromModel } from './schema/index-builder.js'
 export { schemaKey } from './schema/key.js'
+// The client's self-healing refresh marker (#384) — for tests.
+export { selfHealing } from './schema/source.js'
 export { detectValueStorage } from './schema/value-storage.js'
 export { schemaOfRef, schemaOfSet, schemaOfType, typeNameOfRef, typeNameOfSet } from './schema-lookup.js'
