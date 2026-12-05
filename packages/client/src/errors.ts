@@ -501,7 +501,7 @@ export class ConsistencyError extends ODataError {
    * the page that went past the window are among them, though not handed out.
    */
   readonly distinct: number
-  /** The rows dropped as already handed out — their key on the page before. */
+  /** The rows dropped as already handed out — their key came before on the same page. */
   readonly duplicates: number
   /** The rows the window held by `counted`: `min(top, counted − skip)`, `top` the query's `.top()` where set. */
   readonly expected: number

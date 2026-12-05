@@ -228,6 +228,65 @@ describe("consistency: 'checked' (#376)", () => {
     expect(await all(q.stream({ consistency: 'checked' }))).toHaveLength(2)
   })
 
+  it('a server that ignores $skip, repeating the anchor, ends with reason shift — never a read without end', async () => {
+    const { client } = base1C(1, (all) => [all[0] as Row, all[0] as Row])
+    const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 1, consistency: 'checked' })).catch(
+      (err: unknown) => err,
+    )
+    expect(e).toMatchObject({ reason: 'shift' })
+  })
+
+  it('an empty date in the key is a key value, not a missing field', async () => {
+    const rows = [
+      { Period: '0001-01-01T00:00:00', Имя: 'a' },
+      { Period: '2026-01-01T00:00:00', Имя: 'a' },
+    ]
+    const fetch = vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname.endsWith('/$count')) return new Response(String(rows.length))
+      const skip = Number(url.searchParams.get('$skip') ?? '0')
+      const top = Number(url.searchParams.get('$top') ?? '10')
+      return new Response(JSON.stringify({ value: rows.slice(skip, skip + top) }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const client = new ODataV3Client({
+      baseUrl: base,
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+      serverTimezone: 'Europe/Moscow',
+      metadataIndex: testIndex({
+        sets: {
+          InformationRegister_R: { properties: { Period: 'Edm.DateTime', Имя: 'Edm.String' }, key: ['Period', 'Имя'] },
+        },
+      }),
+      fetch,
+    })
+    expect(
+      await all(client.query('InformationRegister_R').stream({ pageSize: 1, consistency: 'checked' })),
+    ).toHaveLength(2)
+  })
+
+  it('the builder’s arrays changed after the first next() do not reach the pages', async () => {
+    const { urls, client } = base1C(4)
+    const q = client.query<Row>('Catalog_X').select('Ref_Key', 'Code')
+    const it = q.pages({ pageSize: 2, consistency: 'checked' })[Symbol.asyncIterator]()
+    await it.next()
+    ;(q.state.select as string[])[0] = 'Code'
+    while (!(await it.next()).done) {
+      /* drain */
+    }
+    for (const u of reads(urls)) expect(u.searchParams.get('$select')).toBe('Ref_Key,Code')
+  })
+
+  it('.top(0) with checked is still refused where the rows have no key', async () => {
+    const { client, fetch } = base1C(1)
+    const e = await all(
+      client.query('AccumulationRegister_X/Balance()').top(0).stream({ consistency: 'checked' }),
+    ).catch((err: unknown) => err)
+    expect((e as InvalidArgumentError).argument).toBe('consistency')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('.top() / .skip() — the window: min(top, counted − skip)', async () => {
     const { client } = base1C(10)
     expect((await all(client.query<Row>('Catalog_X').skip(8).top(5).stream({ consistency: 'checked' }))).length).toBe(2)

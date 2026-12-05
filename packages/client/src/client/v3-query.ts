@@ -180,14 +180,20 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     }
     // The query as it stands at the first `.next()`: a builder changed while the read goes on does not change it.
     const query = new V3QueryBuilder<T>(this.entitySet, this.client)._cloneState(this)
-    const userTop = query.state.top
-    const userSkip = query.state.skip ?? 0
-    if (userTop === 0) return
+    const st = query.state
+    if (st.select !== undefined) st.select = [...st.select]
+    if (st.expand !== undefined) st.expand = [...st.expand]
+    if (st.orderBy !== undefined) st.orderBy = st.orderBy.map((o) => ({ ...o }))
+    const userTop = st.top
+    const userSkip = st.skip ?? 0
+    // An unchecked read of no rows asks nothing, the schema included; a checked one is refused or not first.
+    if (userTop === 0 && opts.consistency === undefined) return
     // One snapshot of the schema for the read: every page is built and read by it, so a refresh landing
     // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
     const checked = opts.consistency === 'checked' ? consistencyPlan(at, query) : undefined
+    if (userTop === 0) return
     const callOpts: RequestOptions = {
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
@@ -214,7 +220,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
         .skip(skip)
       if (checked !== undefined) q.state.orderBy = checked.orderBy
       const read = await q._readAt(at, callOpts, skip)
-      if (checked !== undefined && read.at !== at) sameKey(checked, read.at, query, offset)
+      if (checked !== undefined && read.at !== at) sameKey(checked, read.at, query, skip)
       at = read.at
       let rows = read.value.value
       if (anchored && checked !== undefined && tally !== undefined) rows = tally.anchor(rows, checked.key, skip)
@@ -256,8 +262,8 @@ export interface PageOptions extends RequestOptions {
    *   request. A `select()` must name every key field too;
    * - takes the set's `$count` (its `$filter`, no `$select` / `$expand`) before
    *   the first page and after the last;
-   * - drops a row whose key was on the page before (a row written before the
-   *   cursor shifts the rest one on);
+   * - drops a row whose key came before on the same page; one of the page
+   *   before coming again past the anchor is a moved boundary (`'shift'`);
    * - fails with a {@link ConsistencyError} where the counts differ, or the
    *   rows handed out are not what the window held — `min(top, counted − skip)`
    *   with the query's `.top()` / `.skip()` — after the last page, or as soon as
@@ -271,10 +277,11 @@ export interface PageOptions extends RequestOptions {
    * **The guarantee:** every row that existed through the whole read is
    * handed out exactly once — else a `ConsistencyError` (`reason`: `'shift'`,
    * `'count'`, `'rows'`). Changes past the cursor do not break it; changes
-   * before it that cancel out between two pages do not either — save two rows
-   * crossing the cursor in opposite directions between the same two pages
-   * (one read twice, one missed, the boundary in place), which no offset read
-   * tells. A row crosses the cursor only where a field the read is ordered by
+   * before it that cancel out between two pages do not either — save a row
+   * crossing the cursor whose move another change before the cursor offsets
+   * between the same two pages (a row removed or written, or one crossing the
+   * other way: one missed or read twice, the boundary in place), which no
+   * offset read tells. A row crosses the cursor only where a field the read is ordered by
    * changes: ordered by the key alone (the default), that is a key changing —
    * a `Ref_Key` never does — so it takes an `orderBy()` by other fields, or a
    * register's record set rewritten with other line keys. Where the full
@@ -302,6 +309,8 @@ export interface PageOptions extends RequestOptions {
 /** How a checked read goes: the key of its rows and the `$orderby` it sends. */
 interface ConsistencyPlan {
   key: readonly string[]
+  /** The key fields' Edm types — a refresh that changes one changes how a key reads. */
+  types: readonly string[]
   orderBy: { field: string; dir: 'asc' | 'desc' }[]
 }
 
@@ -343,19 +352,27 @@ function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): Consistenc
   }
   return {
     key,
+    types: keyTypes(schema, key),
     orderBy: own.length > 0 ? own.map((o) => ({ ...o })) : key.map((field) => ({ field, dir: 'asc' as const })),
   }
+}
+
+/** The Edm type of each key field — `''` for one the schema does not hold. */
+function keyTypes(schema: EntitySchema, key: readonly string[]): string[] {
+  return key.map((k) => (Object.hasOwn(schema.properties, k) ? (schema.properties[k]?.type ?? '') : ''))
 }
 
 /**
  * A checked read whose page a refresh read by another schema (#370) goes on only where that schema gives its rows
  * the same key: the read is ordered and deduplicated by the key it started with.
  */
-function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknown>, offset: number): void {
-  const key = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema.key ?? []
-  if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i])) return
+function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknown>, skip: number): void {
+  const schema = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema
+  const key = schema.key ?? []
+  const types = keyTypes(schema, key)
+  if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i] && types[i] === plan.types[i])) return
   throw new InvalidArgumentError(
-    `The schema refreshed during the checked read of ${JSON.stringify(q.entitySet)} (page at $skip ${offset}) gives its rows another key — ${key.join(', ') || 'none'} for ${plan.key.join(', ')}: the read was ordered and deduplicated by the old one — read again`,
+    `The schema refreshed during the checked read of ${JSON.stringify(q.entitySet)} (page at $skip ${skip}) gives its rows another key — ${key.map((k, i) => `${k} ${types[i]}`).join(', ') || 'none'} for ${plan.key.map((k, i) => `${k} ${plan.types[i]}`).join(', ')}: the read was ordered and deduplicated by the old one — read again`,
     { argument: 'consistency', received: q.entitySet },
   )
 }
@@ -397,15 +414,20 @@ class Tally {
   }
 
   /**
-   * `page` — its rows from `offset` — without the rows whose key the page before carried (kept or dropped); past
-   * the window — a `ConsistencyError`.
+   * `page` — its rows from `offset` — without a row whose key came before on it; a row of the page before past a
+   * matched anchor, or the rows past the window — a `ConsistencyError`.
    */
   take<R>(page: R[], key: readonly string[], offset: number): R[] {
     const keys = new Set<string>()
     const kept: R[] = []
+    let last: string | undefined
     for (const [i, row] of page.entries()) {
       const k = keyOfRow(row, key, this.#entitySet, offset + i)
-      const seen = this.#before.has(k) || keys.has(k)
+      last = k
+      // Past a matched anchor no row of the page before comes again where the set stood still: one that does is a
+      // boundary that moved — or a server that ignores `$skip`, which would otherwise read on forever.
+      if (this.#last !== undefined && this.#before.has(k)) throw this.#error('shift', undefined, offset + i)
+      const seen = keys.has(k)
       keys.add(k)
       if (seen) {
         this.#duplicates++
@@ -414,7 +436,7 @@ class Tally {
       kept.push(row)
     }
     this.#before = keys
-    if (page.length > 0) this.#last = keyOfRow(page[page.length - 1], key, this.#entitySet, offset + page.length - 1)
+    if (last !== undefined) this.#last = last
     this.#distinct += kept.length
     if (this.#distinct > this.#expected) throw this.#error('rows', undefined)
     return kept
@@ -450,19 +472,20 @@ class Tally {
 
 /**
  * A row's key as one text — its key fields' values in order, each as its JSON (a `bigint`, a `OneCDateTime` by its
- * text). A row without a key field, or with `null` there, is a reply no checked read can stand on — a `ParseError`.
+ * text; the empty date, read as `null`, as `null`). A row without a key field is a reply no checked read can stand
+ * on — a `ParseError`.
  */
 function keyOfRow(row: unknown, key: readonly string[], entitySet: string, at: number): string {
   const r = (typeof row === 'object' && row !== null ? row : {}) as Record<string, unknown>
   return JSON.stringify(
     key.map((k) => {
       const v = Object.hasOwn(r, k) ? r[k] : undefined
-      if (v === undefined || v === null) {
+      if (v === undefined) {
         throw new ParseError(
           `The row at $skip ${at} of the checked read of ${JSON.stringify(entitySet)} has no key field ${k}: no duplicate is told by it`,
         )
       }
-      return typeof v === 'bigint' || typeof v === 'object' ? String(v) : v
+      return typeof v === 'bigint' || (typeof v === 'object' && v !== null) ? String(v) : v
     }),
   )
 }
