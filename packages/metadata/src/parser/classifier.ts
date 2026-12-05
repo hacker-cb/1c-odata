@@ -50,7 +50,7 @@ const PREFIX_TO_KIND: [string, Kind][] = [
   ['AccountingRegister_', 'accounting-register'],
 ]
 
-/** The kind of an entity type, by its name's prefix; `null` for a name no kind prefixes. */
+/** The kind of an entity type, by its name's prefix; `null` for a name with no kind prefix. */
 export function classifyEntity(entityTypeName: string): Kind | null {
   for (const [prefix, kind] of PREFIX_TO_KIND) {
     if (entityTypeName.startsWith(prefix)) return kind
