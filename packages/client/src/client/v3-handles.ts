@@ -1,14 +1,16 @@
 // packages/client/src/client/v3-handles.ts
 
 import { guardWrite } from '../concurrency.js'
-import { scalarOf } from '../edm.js'
+import { DEFAULT_SHAPE } from '../connection.js'
+import { parseReplyJson, readScalar, scalarOf } from '../edm.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
 import { OneCDateTime } from '../one-c-datetime.js'
+import { setOwn } from '../own-key.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { dateTime, GUID_RE } from '../scalars.js'
+import { dateTime } from '../scalars.js'
 import { schemaOfSet } from '../schema-lookup.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
 import type { EntitySchema } from '../validate.js'
@@ -360,73 +362,58 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
 
 /**
  * The key of the entity a `create()` made, as its reply names it — read by the
- * key the set's schema declares (`EntitySchema.key`, #375): a `['Ref_Key']`
- * typed `Edm.Guid` as the GUID string (a catalog's, a document's); any other —
- * a register's record set's `Recorder` / `Recorder_Type`, an independent
- * information register's `Period` and dimensions — as an object of its fields,
- * each read by its type: an `Edm.Guid` a GUID string, an `Edm.String` a string,
- * an `Edm.Boolean` a boolean, an integer type a safe integer (from a JSON number
- * or the decimal text OData V3 writes `Edm.Int64` as), an `Edm.DateTime` a
- * `OneCDateTime` in `serverTimezone` — as `entity(set, key)` takes it back.
- * `undefined` where the schema declares no key, the reply is no JSON object, or
- * any key field is missing or of another kind: never a key in part, never one
- * guessed from a value.
+ * key the set's schema declares (`EntitySchema.key`, #375): a lone `Edm.Guid`
+ * key (a catalog's, a document's `Ref_Key`) as the GUID string; any other — a
+ * register's record set's `Recorder` / `Recorder_Type`, an information
+ * register's period and dimensions — as an object of its fields. Each field
+ * is read as the reply's own reading reads it (`readScalar`, by the client's
+ * zone and shape, numbers checked against the text 1С sent): an
+ * `Edm.DateTime` a `OneCDateTime`, an `Edm.Int64` per `int64Mode`, a
+ * fractional per `decimalMode` — the form a read of that entity gives, and
+ * `entity(set, key)` takes back. `undefined` where the schema declares no key
+ * (an index stored without one names none — rebuild it), the reply is no JSON
+ * object, or any key field is missing, empty or not of its type: never a key
+ * in part, never one guessed from a value.
  */
 function createdKey(body: string, at: SchemaView, entitySet: string): EntityKey | undefined {
   const schema = schemaOfSet(at.metadataIndex, entitySet)
   const key = schema?.key
   if (schema === undefined || key === undefined || key.length === 0) return undefined
+  const shape = at.shape ?? DEFAULT_SHAPE
   let parsed: unknown
   try {
-    parsed = JSON.parse(body)
+    parsed = parseReplyJson(body, shape)
   } catch {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
   const reply = parsed as Record<string, unknown>
-  const fields: Record<string, string | number | boolean | OneCDateTime> = {}
+  const fields: Record<string, string | number | bigint | boolean | OneCDateTime> = {}
   for (const name of key) {
     const type = Object.hasOwn(schema.properties, name) ? schema.properties[name]?.type : undefined
-    if (type === undefined || !Object.hasOwn(reply, name)) return undefined
-    const value = keyValue(reply[name], type, at.serverTimezone)
-    if (value === undefined) return undefined
-    fields[name] = value
+    if (type === undefined || !Object.hasOwn(reply, name) || reply[name] === null) return undefined
+    let value: unknown
+    try {
+      value = readScalar(reply[name], type, { serverTimezone: at.serverTimezone, shape }, name)
+    } catch {
+      return undefined
+    }
+    if (!isKeyValue(value)) return undefined
+    setOwn(fields, name, value)
   }
   // A lone GUID key — a catalog's, a document's `Ref_Key` — is the key itself, as `entity(set, key)` takes it.
   const only = key.length === 1 ? fields[key[0] as string] : undefined
-  if (only !== undefined && schema.properties[key[0] as string]?.type === 'Edm.Guid') return only as string
+  if (typeof only === 'string' && schema.properties[key[0] as string]?.type === 'Edm.Guid') return only
   return fields
 }
 
-/** One key field of a reply, read by its Edm `type` — else `undefined`: no key is read off a value of another kind. */
-function keyValue(
-  v: unknown,
-  type: string,
-  serverTimezone: string,
-): string | number | boolean | OneCDateTime | undefined {
-  switch (type) {
-    case 'Edm.Guid':
-      return typeof v === 'string' && GUID_RE.test(v) ? v : undefined
-    case 'Edm.String':
-      return typeof v === 'string' ? v : undefined
-    case 'Edm.Boolean':
-      return typeof v === 'boolean' ? v : undefined
-    case 'Edm.DateTime':
-      if (typeof v !== 'string') return undefined
-      try {
-        return OneCDateTime.parse(v, serverTimezone)
-      } catch {
-        return undefined
-      }
-    case 'Edm.Byte':
-    case 'Edm.SByte':
-    case 'Edm.Int16':
-    case 'Edm.Int32':
-    case 'Edm.Int64': {
-      const n = typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+$/.test(v) ? Number(v) : Number.NaN
-      return Number.isSafeInteger(n) ? n : undefined
-    }
-    default:
-      return undefined
-  }
+/** A value an `EntityKey` field holds — the empty date (`null`) and anything else none. */
+function isKeyValue(v: unknown): v is string | number | bigint | boolean | OneCDateTime {
+  return (
+    typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'bigint' ||
+    typeof v === 'boolean' ||
+    OneCDateTime.isOneCDateTime(v)
+  )
 }

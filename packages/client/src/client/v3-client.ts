@@ -303,7 +303,9 @@ function writtenError(e: ParseError, key: () => EntityKey | undefined, scrub: Sc
   } catch {
     entityKey = undefined
   }
-  const shown = entityKey === undefined ? '' : ` (${scrub(keyText(entityKey))})`
+  // A key read off the reply that quotes the credentials sent — a proxy's echo — is no key to hand on (#364).
+  if (entityKey !== undefined && scrub(keyText(entityKey)) !== keyText(entityKey)) entityKey = undefined
+  const shown = entityKey === undefined ? '' : ` (${keyText(entityKey)})`
   const message = `${e.message} — the write was made, only its reply was not read: do not repeat it; read the entity again by its key${shown}${e instanceof SchemaMismatchError ? ' after refreshing the schema' : ''}`
   const opts = {
     written: true,

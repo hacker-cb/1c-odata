@@ -236,9 +236,10 @@ export class ParseError extends ODataError {
    * the key the set's schema declares (`EntitySchema.key`): a catalog's or a
    * document's `Ref_Key` as its GUID string, a register's record set's
    * `{ Recorder, Recorder_Type }`, an independent information register's
-   * `Period` and dimensions as an object of them — where the reply carries
-   * every one of them, each of its type; `undefined` otherwise (never a key
-   * in part).
+   * `Period` and dimensions as an object of them, each field read as a read
+   * of the entity reads it — where the reply carries every one of them, each
+   * of its type; `undefined` otherwise (never a key in part), and where the
+   * key quotes the credentials the request sent.
    */
   readonly entityKey: EntityKey | undefined
 

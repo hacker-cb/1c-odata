@@ -6,13 +6,14 @@ import {
   buildMetadataIndex,
   MetadataError,
   ODataV3Client,
+  type ODataV3ClientOptions,
   OneCDateTime,
   parseMetadataIndex,
   SchemaMismatchError,
 } from '@1c-odata/client'
 import { describe, expect, it, vi } from 'vitest'
 import { INDEX_FORMAT_VERSION } from '../../../src/schema/fingerprint.js'
-import { testEdmx, testIndex } from '../../fixtures/schema.js'
+import { type SchemaSpec, testEdmx, testIndex } from '../../fixtures/schema.js'
 
 const NS = 'StandardODATA'
 const edmx = (body: string, sets: string) =>
@@ -99,13 +100,12 @@ describe('parseMetadataIndex — a schema’s key (#375)', () => {
     ['a field not of the schema', ['Нет'], /\.key\[0\]: key field "Нет" is not a property of the schema/],
     ['an inherited name', ['constructor'], /key field "constructor" is not a property/],
   ])('refuses a key %s with MetadataError', (_, key, message) => {
-    const e = (() => {
-      try {
-        parseMetadataIndex(JSON.parse(JSON.stringify(index(key))))
-      } catch (err) {
-        return err
-      }
-    })()
+    let e: unknown
+    try {
+      parseMetadataIndex(JSON.parse(JSON.stringify(index(key))))
+    } catch (err) {
+      e = err
+    }
     expect(e).toBeInstanceOf(MetadataError)
     expect((e as Error).message).toMatch(message)
   })
@@ -116,23 +116,34 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
   const D = '9a1f3c2e-0d4b-11ef-8c3a-00155d000001'
 
   /** A client on `sets` whose every write is answered `reply` — carrying a field the schema lacks, so not read. */
-  function clientAnswering(sets: Parameters<typeof testIndex>[0]['sets'], reply: unknown) {
-    const fetch = vi.fn(
-      async () => new Response(JSON.stringify(reply), { status: 201, headers: { 'content-type': 'application/json' } }),
-    )
-    return new ODataV3Client({
+  function clientAnswering(
+    sets: NonNullable<SchemaSpec['sets']>,
+    reply: unknown,
+    more: Partial<ODataV3ClientOptions> = {},
+  ): { client: ODataV3Client; urls: string[] } {
+    const urls: string[] = []
+    const fetch = vi.fn(async (url: string) => {
+      urls.push(url)
+      return new Response(typeof reply === 'string' ? reply : JSON.stringify(reply), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const client = new ODataV3Client({
       baseUrl: 'http://example.test/odata',
-      auth: BasicAuth({ username: 'u', password: 'p' }),
+      auth: BasicAuth({ username: 'u', password: 'pa55word' }),
       serverTimezone: 'Europe/Moscow',
       metadataIndex: testIndex({ sets }),
       fetch,
+      ...more,
     })
+    return { client, urls }
   }
 
   const fail = (p: Promise<unknown>) => p.catch((e: unknown) => e) as Promise<SchemaMismatchError>
 
   it('a register’s record set: { Recorder, Recorder_Type }, the key it declares', async () => {
-    const client = clientAnswering(
+    const { client } = clientAnswering(
       {
         AccumulationRegister_R: {
           properties: { Recorder: 'Edm.String', Recorder_Type: 'Edm.String', Сумма: 'Edm.Double' },
@@ -149,7 +160,7 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
   })
 
   it('an independent information register: Period a OneCDateTime in the server zone, an Int64 dimension a number', async () => {
-    const client = clientAnswering(
+    const { client } = clientAnswering(
       {
         InformationRegister_Курсы: {
           properties: { Period: 'Edm.DateTime', Валюта_Key: 'Edm.Guid', Кратность: 'Edm.Int64', Курс: 'Edm.Double' },
@@ -167,12 +178,102 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
     expect((key.Period as OneCDateTime).toDate().toISOString()).toBe('2025-12-31T21:00:00.000Z')
     expect(key.Валюта_Key).toBe(G)
     expect(key.Кратность).toBe(10)
-    // The key goes back into a URL as it came.
-    expect(() => client.entity('InformationRegister_Курсы', key as never)).not.toThrow()
+  })
+
+  it('the key read goes back into entity(set, key) as it came: the URL a get() sends', async () => {
+    const reply = { Period: '2026-01-01T00:00:00', Валюта_Key: G, Кратность: '10', Курс: 1, Нет: 1 }
+    const { client, urls } = clientAnswering(
+      {
+        InformationRegister_Курсы: {
+          properties: { Period: 'Edm.DateTime', Валюта_Key: 'Edm.Guid', Кратность: 'Edm.Int64', Курс: 'Edm.Double' },
+          key: ['Period', 'Валюта_Key', 'Кратность'],
+        },
+      },
+      reply,
+    )
+    const e = await fail(client.entity('InformationRegister_Курсы').create({ Курс: 1 }))
+    await client
+      .entity('InformationRegister_Курсы', e.entityKey as never)
+      .get()
+      .catch(() => undefined)
+    expect(decodeURIComponent(urls.at(-1) ?? '')).toContain(
+      `InformationRegister_Курсы(Period=datetime'2026-01-01T00:00:00',Валюта_Key=guid'${G}',Кратность=10)`,
+    )
+  })
+
+  it('a fractional key field is read as a number the text survives; one it does not, no key', async () => {
+    const sets = {
+      InformationRegister_Бонусы: {
+        properties: { Номенклатура_Key: 'Edm.Guid', БонусПроцент: 'Edm.Double' },
+        key: ['Номенклатура_Key', 'БонусПроцент'],
+      },
+    }
+    const exact = clientAnswering(sets, `{"Номенклатура_Key":"${G}","БонусПроцент":1.5,"Нет":1}`).client
+    expect((await fail(exact.entity('InformationRegister_Бонусы').create({}))).entityKey).toEqual({
+      Номенклатура_Key: G,
+      БонусПроцент: 1.5,
+    })
+    const lossy = clientAnswering(sets, `{"Номенклатура_Key":"${G}","БонусПроцент":12345678901234567.89,"Нет":1}`)
+    expect((await fail(lossy.client.entity('InformationRegister_Бонусы').create({}))).entityKey).toBeUndefined()
+  })
+
+  it('an Int64 key field past a number’s range is a bigint under int64Mode bigint, no key under number', async () => {
+    const sets = {
+      InformationRegister_R: { properties: { Номер: 'Edm.Int64', Имя: 'Edm.String' }, key: ['Номер'] },
+    }
+    const reply = { Номер: '9007199254740993', Имя: 'a', Нет: 1 }
+    const big = clientAnswering(sets, reply, { shape: { int64Mode: 'bigint' } }).client
+    expect((await fail(big.entity('InformationRegister_R').create({}))).entityKey).toEqual({
+      Номер: 9007199254740993n,
+    })
+    const plain = clientAnswering(sets, reply).client
+    expect((await fail(plain.entity('InformationRegister_R').create({}))).entityKey).toBeUndefined()
+  })
+
+  it.each([
+    ['a string for an Int16', '"12"'],
+    ['a number past the Int16 range', '32768'],
+    ['a fraction JSON reads as an integer', '1.0000000000000001'],
+  ])('an integer key field of another kind — %s — names no key', async (_, text) => {
+    const { client } = clientAnswering(
+      { InformationRegister_R: { properties: { Код: 'Edm.Int16' }, key: ['Код'] } },
+      `{"Код":${text},"Нет":1}`,
+    )
+    expect((await fail(client.entity('InformationRegister_R').create({}))).entityKey).toBeUndefined()
+  })
+
+  it('a key field named __proto__ is an own field of the key', async () => {
+    const { client } = clientAnswering(
+      {
+        InformationRegister_R: {
+          properties: { ['__proto__']: 'Edm.String', Имя: 'Edm.String' },
+          key: ['__proto__', 'Имя'],
+        },
+      },
+      '{"__proto__":"p","Имя":"a","Нет":1}',
+    )
+    const key = (await fail(client.entity('InformationRegister_R').create({}))).entityKey as Record<string, unknown>
+    expect(Object.keys(key)).toEqual(['__proto__', 'Имя'])
+    expect(Object.getOwnPropertyDescriptor(key, '__proto__')?.value).toBe('p')
+  })
+
+  it('a key quoting the credentials sent is not handed on (#364)', async () => {
+    const { client } = clientAnswering(
+      { InformationRegister_R: { properties: { Имя: 'Edm.String' }, key: ['Имя'] } },
+      { Имя: 'pa55word', Нет: 1 },
+    )
+    const e = await fail(client.entity('InformationRegister_R').create({}))
+    expect(e.written).toBe(true)
+    expect(e.entityKey).toBeUndefined()
+    expect(JSON.stringify(e)).not.toContain('pa55word')
+    expect(e.message).not.toContain('pa55word')
   })
 
   it('a catalog: the Ref_Key GUID string, as before', async () => {
-    const client = clientAnswering({ Catalog_X: { Ref_Key: 'Edm.Guid', Code: 'Edm.String' } }, { Ref_Key: G, Нет: 1 })
+    const { client } = clientAnswering(
+      { Catalog_X: { Ref_Key: 'Edm.Guid', Code: 'Edm.String' } },
+      { Ref_Key: G, Нет: 1 },
+    )
     expect((await fail(client.entity('Catalog_X').create({ Code: '1' }))).entityKey).toBe(G)
   })
 
@@ -180,7 +281,7 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
     ['a key field missing from the reply', { Recorder: D, Нет: 1 }],
     ['a key field of another kind', { Recorder: D, Recorder_Type: 5, Нет: 1 }],
   ])('%s: no key — never one in part', async (_, reply) => {
-    const client = clientAnswering(
+    const { client } = clientAnswering(
       {
         AccumulationRegister_R: {
           properties: { Recorder: 'Edm.String', Recorder_Type: 'Edm.String' },
@@ -195,7 +296,7 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
   })
 
   it('a Ref_Key that is no key of the schema names no key: the key is the schema’s, not a field’s name', async () => {
-    const client = clientAnswering(
+    const { client } = clientAnswering(
       { InformationRegister_R: { properties: { Ref_Key: 'Edm.Guid', Имя: 'Edm.String' }, key: ['Имя'] } },
       { Ref_Key: G, Нет: 1 },
     )
@@ -204,7 +305,7 @@ describe('create(): the entityKey of an unread reply is read by the schema’s k
   })
 
   it('a lone key not a GUID is an object of it', async () => {
-    const client = clientAnswering(
+    const { client } = clientAnswering(
       { InformationRegister_R: { properties: { Имя: 'Edm.String' }, key: ['Имя'] } },
       { Имя: 'a', Нет: 1 },
     )
