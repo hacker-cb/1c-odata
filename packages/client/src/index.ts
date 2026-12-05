@@ -23,7 +23,9 @@ export type {
   ODataErrorBody,
   ODataErrorOptions,
   RequestContext,
+  SchemaNamePlace,
   TimeoutErrorOptions,
+  UnknownSchemaNameErrorOptions,
 } from './errors.js'
 export {
   BusinessError,
@@ -36,12 +38,13 @@ export {
   ParseError,
   PermissionError,
   TimeoutError,
+  UnknownSchemaNameError,
 } from './errors.js'
 export { toFilterString } from './filter.js'
 export type { ODataV3FunctionsBase, WithInstanceRef } from './functions.js'
 export type { ConsoleHookOptions } from './hooks/console.js'
 export { consoleHook } from './hooks/console.js'
-export type { RequestEvent, RequestHooks, ResponseEvent } from './hooks/types.js'
+export type { RequestEvent, RequestHooks, ResponseEvent, SchemaRefreshedEvent } from './hooks/types.js'
 export { OneCDateTime } from './one-c-datetime.js'
 export { parseMetadataIndex } from './parse-metadata-index.js'
 export type { QueryState } from './query/builder.js'

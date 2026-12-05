@@ -8,6 +8,7 @@ import { schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
 import type { Guid } from '../types/core.js'
 import { formatScalarLiteral } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
+import type { FilterFieldUse } from './schema-check.js'
 
 declare const filterExpressionBrand: unique symbol
 declare const fieldExprBrand: unique symbol
@@ -65,6 +66,36 @@ export interface CompileContext {
    * `any()`/`all()` resolve a tabular part's row type through it.
    */
   readonly metadataIndex?: MetadataIndex | undefined
+  /**
+   * Where the fields the filter used are written down — each path from the
+   * query's rows, for the check against the schema the request goes with
+   * (`checkQueryNames`). None: not recorded.
+   */
+  readonly fields?: FilterFieldUse[] | undefined
+}
+
+/**
+ * The path from the query's rows of each field expression the proxy built —
+ * `Контрагент/Наименование`, or `Товары/Номенклатура_Key` for a lambda's
+ * field — so a lambda over it knows its rows' path.
+ */
+const fieldPaths = new WeakMap<object, string>()
+
+/**
+ * The fields each filter `filter()` stored used, as {@link CompileContext.fields}
+ * recorded them — kept beside the expression, so a query's copy (`stream()`'s
+ * pages) carries them with its state.
+ */
+const filterFields = new WeakMap<object, readonly FilterFieldUse[]>()
+
+/** @internal — note the fields `filter` used. */
+export function noteFilterFields(filter: FilterExpression, fields: readonly FilterFieldUse[]): void {
+  filterFields.set(filter, fields)
+}
+
+/** @internal — the fields `filter` used, where `filter()` noted them. */
+export function filterFieldsOf(filter: FilterExpression | undefined): readonly FilterFieldUse[] | undefined {
+  return filter === undefined ? undefined : filterFields.get(filter)
 }
 
 /**
@@ -565,7 +596,12 @@ function dateUnit(unit: unknown, argument: string): string {
  *
  * @internal
  */
-export function makeFieldProxy<T>(prefix: string, ctx: CompileContext, schema?: EntitySchema): FieldExprMap<T> {
+export function makeFieldProxy<T>(
+  prefix: string,
+  ctx: CompileContext,
+  schema?: EntitySchema,
+  rowsPath = '',
+): FieldExprMap<T> {
   return new Proxy({} as FieldExprMap<T>, {
     get(_, key) {
       if (typeof key !== 'string') return undefined
@@ -573,9 +609,31 @@ export function makeFieldProxy<T>(prefix: string, ctx: CompileContext, schema?: 
       const propType = fieldType(ctx, schema, key)
       const field = wrapField<unknown>(prefix + key, ctx, propType)
       if (propType !== undefined) fieldTypes.set(field, propType)
+      // Its path from the query's rows, written down for the check before the request.
+      const path = rowsPath + key
+      fieldPaths.set(field, path)
+      ctx.fields?.push({ path })
       return field
     },
   })
+}
+
+/**
+ * The field proxy of a lambda (`any()` / `all()`) over the collection `field`,
+ * its variable `id`: fields of the collection's rows, written `<id>/<Field>`.
+ * The collection is written down as one — a tabular part, by the check
+ * before the request — and the lambda's fields by their path from the
+ * query's rows through it.
+ *
+ * @internal
+ */
+export function lambdaFieldProxy(field: object, ctx: CompileContext, id: string): FieldExprMap<unknown> {
+  const path = fieldPaths.get(field)
+  // A collection the proxy did not name (a computed expression) has no path: its rows' fields are not written down.
+  if (path === undefined)
+    return makeFieldProxy<unknown>(`${id}/`, { ...ctx, fields: undefined }, rowSchemaOf(field, ctx))
+  ctx.fields?.push({ path, collection: true })
+  return makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx), `${path}/`)
 }
 
 /**

@@ -6,7 +6,7 @@ import { InvalidArgumentError } from './errors.js'
 import { buildFunctionUrl } from './functions.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from './parser.js'
 import { assertNonNegativeInt } from './query/builder.js'
-import { requirePathSchema } from './query/schema-check.js'
+import { checkQueryNames, requirePathSchema } from './query/schema-check.js'
 import { readFormat, wireSelect } from './read-format.js'
 import { isDate } from './scalars.js'
 import { formatOrderBy, NOMETADATA_JSON, qp } from './url-builder.js'
@@ -515,8 +515,12 @@ export class RegisterHelper<T> {
     // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
     const path = `${this.entitySet}/${funcName}`
     const index = this.client.metadataIndex
-    const { schema } = requirePathSchema(index, path)
+    const root = requirePathSchema(index, path)
+    const { schema } = root
     const params = readFiQueryParams(opts, (fields) => wireSelect(index, schema, fields) ?? fields)
+    // Its `$select` / `$orderby` by the rows' schema, once their own form is checked; `filter` is raw text, and the
+    // table's parameters (`Condition`, …) are 1С's query language — neither is checked.
+    checkQueryNames(index, path, root, { select, orderBy })
     const format = readFormat(index, schema, { select: params.select })
     // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
     if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))

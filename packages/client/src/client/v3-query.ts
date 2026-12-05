@@ -1,6 +1,7 @@
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
-import { requirePathSchema } from '../query/schema-check.js'
+import { filterFieldsOf } from '../query/filter-internal.js'
+import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
@@ -42,8 +43,8 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Escape hatch — return native `Response` without parsing. */
   async raw(opts: RequestOptions = {}): Promise<Response> {
-    // Its reply is not read, but its path is checked as every request's is.
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    // Its reply is not read, but its path and names are checked as every query's are.
+    checkedRoot(this.client.metadataIndex, this, true)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
     return this.client.transportFetch(url, opts)
   }
@@ -61,7 +62,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    */
   async count(opts: RequestOptions = {}): Promise<number> {
     const index = this.client.metadataIndex
-    const { schema } = requirePathSchema(index, this.entitySet)
+    const { schema } = checkedRoot(index, this, false)
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
@@ -147,7 +148,28 @@ function queryWire(
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
   const index = client.metadataIndex
-  const { schema } = requirePathSchema(index, q.entitySet)
+  const { schema } = checkedRoot(index, q, true)
   const select = wireSelect(index, schema, q.state.select, q.state.expand)
   return { select, format: readFormat(index, schema, { select: select ?? q.state.select, expand: q.state.expand }) }
+}
+
+/**
+ * The schema of the rows `q` reads, its names checked against it — the path
+ * (`requirePathSchema`), then the `$select`, `$expand` and filter fields the
+ * request sends, and its `$orderby` where it sends one (not `count()`'s
+ * `/$count`) — by the one index the request is built with.
+ */
+function checkedRoot(
+  index: MetadataIndex,
+  q: V3QueryBuilder<unknown>,
+  orderBy: boolean,
+): { typeName: string; schema: EntitySchema } {
+  const root = requirePathSchema(index, q.entitySet)
+  checkQueryNames(index, q.entitySet, root, {
+    select: q.state.select,
+    expand: q.state.expand,
+    orderBy: orderBy ? q.state.orderBy : undefined,
+    filter: filterFieldsOf(q.state.filter),
+  })
+  return root
 }

@@ -231,7 +231,8 @@ export interface InvalidArgumentErrorOptions extends ODataErrorOptions {
 }
 
 export class InvalidArgumentError extends ODataError {
-  override readonly name = 'InvalidArgumentError'
+  // Widened to `string`, as `HTTPError`'s: a subclass (`UnknownSchemaNameError`) names itself.
+  override readonly name: string = 'InvalidArgumentError'
   readonly argument: string | undefined
   readonly received: unknown
 
@@ -239,5 +240,75 @@ export class InvalidArgumentError extends ODataError {
     super(message, opts)
     this.argument = opts?.argument
     this.received = opts?.received
+  }
+}
+
+/**
+ * Where in a request an {@link UnknownSchemaNameError} found the name: the
+ * path it goes to (`entitySet` — an entity set, or a virtual table
+ * `<Set>/<Function>(…)`), a system query option, or the filter DSL.
+ *
+ * @public
+ */
+export type SchemaNamePlace = 'entitySet' | '$select' | '$orderby' | '$expand' | 'filter'
+
+/**
+ * Options of {@link UnknownSchemaNameError}.
+ *
+ * @public
+ */
+export interface UnknownSchemaNameErrorOptions extends ODataErrorOptions {
+  entitySet: string
+  place: SchemaNamePlace
+  path: string
+  segment: string
+  owner: string | undefined
+  suggestions: readonly string[]
+  schemaLoadedAt: number | undefined
+}
+
+/**
+ * A name of a request — its entity set or virtual table, or a field or path in
+ * its `$select` / `$orderby` / `$expand` / filter — that the client's current
+ * schema does not hold. Thrown before the request: nothing goes to 1С, and the
+ * schema is not refreshed for it — a name the schema lacks is almost always
+ * the caller's (a typo, another base). A field the base gained since the
+ * schema was loaded is known after a restart, `SchemaSource.refresh()`, a
+ * reply of 1С that carries it, or the schema's `ttl`.
+ *
+ * `argument` is the `place`, `received` the `path`.
+ *
+ * @public
+ */
+export class UnknownSchemaNameError extends InvalidArgumentError {
+  override readonly name: string = 'UnknownSchemaNameError'
+  /** The path the request goes to — an entity set, or a virtual table `<Set>/<Function>(…)` — as given. */
+  readonly entitySet: string
+  /** Where in the request the name is. */
+  readonly place: SchemaNamePlace
+  /** The name as given there — `'Контрагент/Наименованиее'`, a whole `entitySet`. */
+  readonly path: string
+  /** The segment of `path` the schema does not hold — `'Наименованиее'`. */
+  readonly segment: string
+  /**
+   * The type it was looked for in — `'Catalog_Контрагенты'`, a tabular part's
+   * row type; the entity set where a virtual table of it is unknown;
+   * `undefined` for an unknown entity set.
+   */
+  readonly owner: string | undefined
+  /** Names of the schema close to `segment`, at most five, closest first. */
+  readonly suggestions: readonly string[]
+  /** When the schema the name was checked against was loaded (`Schema.loadedAt`, epoch ms); `undefined` where unknown. */
+  readonly schemaLoadedAt: number | undefined
+
+  constructor(message: string, opts: UnknownSchemaNameErrorOptions) {
+    super(message, { ...opts, argument: opts.place, received: opts.path })
+    this.entitySet = opts.entitySet
+    this.place = opts.place
+    this.path = opts.path
+    this.segment = opts.segment
+    this.owner = opts.owner
+    this.suggestions = Object.freeze([...opts.suggestions])
+    this.schemaLoadedAt = opts.schemaLoadedAt
   }
 }

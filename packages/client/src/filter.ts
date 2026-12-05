@@ -1,13 +1,6 @@
 import { InvalidArgumentError } from './errors.js'
 import type { ChainedFieldExpr, FieldExpr, FieldExprMap, FilterExpression } from './query/filter-internal.js'
-import {
-  asCondition,
-  lambdaContext,
-  makeFieldProxy,
-  makeFilter,
-  makeGuidLiteral,
-  rowSchemaOf,
-} from './query/filter-internal.js'
+import { asCondition, lambdaContext, lambdaFieldProxy, makeFilter, makeGuidLiteral } from './query/filter-internal.js'
 import type { Guid } from './types/core.js'
 
 // OData V3 precedence: `not > and > or`. `or` is loosest, so an `or`-joined
@@ -93,7 +86,7 @@ export function any(
 ): FilterExpression {
   const { ctx, expr } = lambdaContext(field, 'any() collection')
   const id = `t${ctx.lambdaCounter.value++}`
-  const inner = makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx))
+  const inner = lambdaFieldProxy(field, ctx, id)
   const body = asCondition(fn(inner as never), 'any() lambda result')
   return makeFilter(`${expr}/any(${id}: ${body._expr})`)
 }
@@ -110,7 +103,7 @@ export function all(
 ): FilterExpression {
   const { ctx, expr } = lambdaContext(field, 'all() collection')
   const id = `t${ctx.lambdaCounter.value++}`
-  const inner = makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx))
+  const inner = lambdaFieldProxy(field, ctx, id)
   const body = asCondition(fn(inner as never), 'all() lambda result')
   return makeFilter(`${expr}/all(${id}: ${body._expr})`)
 }

@@ -1,13 +1,17 @@
 // packages/client/src/client/v3-client.ts
 
 import { assertAuthHeader } from '../auth/basic.js'
-import { assertServerTimezone, assertServiceRoot, assertShape, type DataShape } from '../connection.js'
+import { assertServerTimezone, assertServiceRoot, assertShape, type Connection, type DataShape } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
+import type { SchemaRefreshedEvent } from '../hooks/types.js'
 import { requestWithRetry } from '../http/retry.js'
 import { request, requestStream } from '../http/transport.js'
-import { requireSetSchema } from '../query/schema-check.js'
+import { noteSchemaLoadedAt, requireSetSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
+import { type SchemaFingerprint, schemaFingerprint } from '../schema/fingerprint.js'
+import { schemaKey } from '../schema/key.js'
+import type { Schema, SchemaSource } from '../schema/source.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
 import { SerializedBody, serializeWriteBody, splitValueStorages, transformToWire } from '../write-transform.js'
@@ -100,6 +104,55 @@ function assertIndexShape(index: unknown): asserts index is MetadataIndex {
   }
 }
 
+let bindSchema: (client: ODataV3Client<unknown>, source: SchemaSource, conn: Connection, schema: Schema) => void
+let adoptSchema: (
+  client: ODataV3Client<unknown>,
+  schema: Schema,
+  detail: Pick<SchemaRefreshedEvent, 'cause' | 'entitySet' | 'fields'>,
+) => void
+
+/**
+ * Bind `client` to `source`: it reads its schema from it at each call
+ * (`ODataV3Client.schema`), starting with `schema`, the snapshot it was made
+ * with. `conn` — the connection, checked — is what it reads it by; kept in a
+ * private field, out of sight of whatever prints the client. `createClient`'s.
+ *
+ * @internal
+ */
+export function bindClientSchema(
+  client: ODataV3Client<unknown>,
+  source: SchemaSource,
+  conn: Connection,
+  schema: Schema,
+): void {
+  bindSchema(client, source, conn, schema)
+}
+
+/**
+ * Make `schema` the one `client` reads by from now on, and tell its
+ * `hooks.schemaRefreshed` with `detail` — a schema refreshed for a reply of
+ * 1С (`cause: 'response'`, #370) goes through here, as one a client notices in
+ * its source does.
+ *
+ * @internal
+ */
+export function adoptClientSchema(
+  client: ODataV3Client<unknown>,
+  schema: Schema,
+  detail: Pick<SchemaRefreshedEvent, 'cause' | 'entitySet' | 'fields'>,
+): void {
+  adoptSchema(client, schema, detail)
+}
+
+/** The user name of a `Basic` header — `''` for a header of another scheme, or one that does not decode. */
+function basicUser(header: string): string {
+  const m = /^Basic\s+(\S+)$/i.exec(header)
+  if (m === null) return ''
+  const decoded = Buffer.from(m[1] as string, 'base64').toString('utf8')
+  const colon = decoded.indexOf(':')
+  return colon < 0 ? '' : decoded.slice(0, colon)
+}
+
 const V3_BASE_HEADERS = {
   Accept: NOMETADATA_JSON,
   DataServiceVersion: '3.0',
@@ -165,6 +218,27 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    */
   readonly #authHeader: string
 
+  /** When the client was made — the `loadedAt` of the schema of a client given its index alone. */
+  readonly #createdAt = Date.now()
+
+  /** The source the client reads its schema from, and the connection it reads it with — `createClient`'s. */
+  #binding: { source: SchemaSource; conn: Connection } | undefined
+
+  /** The snapshot the client reads by — the last it read; made lazily for a client with no source. */
+  #schema: Schema | undefined
+
+  /** Not before this (epoch ms) does the client ask its source for a background load past `ttl` again. */
+  #nextLoadAt = 0
+
+  static {
+    bindSchema = (client, source, conn, schema) => {
+      client.#binding = { source, conn }
+      client.#schema = schema
+      noteSchemaLoadedAt(schema.index, schema.loadedAt)
+    }
+    adoptSchema = (client, schema, detail) => client.#adopt(schema, detail)
+  }
+
   constructor(opts: ODataV3ClientOptions) {
     // Read once: the value checked is the value kept.
     const { baseUrl, auth, serverTimezone, shape, timeout, signal, fetch, metadataIndex, validateOnWrite } = opts
@@ -229,9 +303,104 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     return this.opts.serverTimezone
   }
 
-  /** Runtime schema index (`ODataV3ClientOptions.metadataIndex`). */
+  /**
+   * The schema the client reads and writes by, as of now — the index of
+   * {@link schema}.
+   */
   get metadataIndex(): MetadataIndex {
-    return this.v3Opts.metadataIndex
+    return this.#current().index
+  }
+
+  /**
+   * The snapshot of the schema the client reads and writes by, as of now:
+   * its `index`, `fingerprint` (record it to tell later which schema a read ran
+   * under) and `loadedAt`.
+   *
+   * - **A client of `createClient`** reads its `SchemaSource`'s snapshot: once
+   *   the source holds a new one — `refresh()`, a load past `ttl`, another
+   *   client's refresh — the client reads by it from its next call on, and
+   *   tells `hooks.schemaRefreshed`. A call past `ttl` starts the source's
+   *   background load, as `get` does; no call waits for it. A schema the
+   *   source forgot (`delete()`) leaves the client on the last one it read.
+   * - **A client given its index alone** (`new ODataV3Client({ metadataIndex })`)
+   *   reads by it for good: `loadedAt` is when the client was made, `key` its
+   *   service root and the user name of its `Basic` header.
+   *
+   * A request is never refreshed for: a name of it the schema lacks is an
+   * `UnknownSchemaNameError` before the request.
+   */
+  get schema(): Schema {
+    return this.#current()
+  }
+
+  /** The snapshot read at each call — the source's where the client is bound to one (see {@link schema}). */
+  #current(): Schema {
+    const binding = this.#binding
+    if (binding === undefined) {
+      this.#schema ??= this.#ownSchema()
+      return this.#schema
+    }
+    const { source, conn } = binding
+    const current = source.peek(conn)
+    if (current !== undefined) {
+      // Past `ttl`: the source loads anew in the background, as `get` does (within its window, joined) — asked
+      // once per `refreshWindow` by this client, not at each of the reads a call makes.
+      const now = Date.now()
+      if (now - current.loadedAt >= source.ttl && now >= this.#nextLoadAt) {
+        this.#nextLoadAt = now + source.refreshWindow
+        source.get(conn).catch(() => {
+          // Told to the source's `onEvent` as `load-failed`; the snapshot in memory stays.
+        })
+      }
+      if (current !== this.#schema) this.#adopt(current, { cause: 'source' })
+    }
+    return this.#schema as Schema
+  }
+
+  /** The snapshot of a client given its index alone: made when it is first read, `loadedAt` the client's making. */
+  #ownSchema(): Schema {
+    const index = this.v3Opts.metadataIndex
+    const loadedAt = this.#createdAt
+    noteSchemaLoadedAt(index, loadedAt)
+    return Object.freeze({
+      key: schemaKey({ baseUrl: this.opts.baseUrl, auth: { username: basicUser(this.#authHeader) } }),
+      index,
+      loadedAt,
+      get fingerprint(): SchemaFingerprint {
+        return schemaFingerprint(index)
+      },
+    })
+  }
+
+  /**
+   * Read by `next` from now on, and tell `hooks.schemaRefreshed` — once: the
+   * one call that sees the change first. Not waited for; what the hook throws
+   * or rejects with is dropped.
+   */
+  #adopt(next: Schema, detail: Pick<SchemaRefreshedEvent, 'cause' | 'entitySet' | 'fields'>): void {
+    const previous = this.#schema
+    if (next === previous) return
+    this.#schema = next
+    noteSchemaLoadedAt(next.index, next.loadedAt)
+    if (previous === undefined) return
+    try {
+      const hook = this.opts.hooks?.schemaRefreshed
+      if (typeof hook !== 'function') return
+      const event: SchemaRefreshedEvent = {
+        key: next.key,
+        previous,
+        current: next,
+        cause: detail.cause,
+        ...(detail.entitySet !== undefined ? { entitySet: detail.entitySet } : {}),
+        ...(detail.fields !== undefined ? { fields: Object.freeze([...detail.fields]) } : {}),
+      }
+      const result: unknown = hook(event)
+      if (result !== null && typeof result === 'object' && typeof (result as Promise<void>).then === 'function') {
+        ;(result as Promise<void>).then(undefined, () => {})
+      }
+    } catch {
+      // A hook's error never breaks the call that noticed the change.
+    }
   }
 
   /**
@@ -257,14 +426,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    */
   prepareWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): SerializedBody {
     // The set's schema found once, for the check, the transform and the serialization alike.
-    const { schema } = requireSetSchema(this.v3Opts.metadataIndex, entitySet)
+    const { schema } = requireSetSchema(this.metadataIndex, entitySet)
     this.validateAgainstSchema(entitySet, schema, body, method)
     return new SerializedBody(this.serializeForSet(body, schema))
   }
 
   /** A write body in wire form, checked against `schema` — its set's. @internal */
   private serializeForSet(body: unknown, schema: EntitySchema): string | undefined {
-    return serializeWriteBody(this.transformWriteBody(body, schema), schema, this.v3Opts.metadataIndex)
+    return serializeWriteBody(this.transformWriteBody(body, schema), schema, this.metadataIndex)
   }
 
   /** `validateOnWrite`'s check of a write payload against its set's schema. @internal */
@@ -300,7 +469,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   private transformWriteBody(body: unknown, schema: EntitySchema): unknown {
     if (body === undefined) return undefined
     if (typeof body !== 'object' || body === null) return body
-    const idx = this.v3Opts.metadataIndex
+    const idx = this.metadataIndex
     const wire: unknown = transformToWire(body as Record<string, unknown>, schema, this.opts.serverTimezone, idx)
     // A body whose `toJSON` returned no object (`undefined`, `null`, a scalar) goes as it returned.
     if (typeof wire !== 'object' || wire === null || Array.isArray(wire)) return wire
@@ -380,7 +549,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // against its set's schema — bigint as its wire string, a non-finite number refused (Date can't be fixed by a
     // replacer — toJSON runs before it; dates are handled in transformWriteBody).
     // Every write goes to a set the schema holds — the backstop of the checks its caller made before any request.
-    const { schema } = requireSetSchema(this.v3Opts.metadataIndex, entitySet)
+    const { schema } = requireSetSchema(this.metadataIndex, entitySet)
     const transformed =
       body instanceof SerializedBody || body === undefined
         ? body

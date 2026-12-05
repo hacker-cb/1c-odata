@@ -94,22 +94,35 @@ const { value } = await client.query('Catalog_Валюты').top(5).get()
 - **Fresh by age.** 1С sends `$metadata` without `ETag` / `Last-Modified`, so freshness goes by age: past `ttl` (24 h by default) the source answers with the schema it holds at once and loads a new one in the background. `refresh(conn)` loads again now, `refresh(conn, { ifOlderThan })` only where the last attempt ended that long ago. No call ever waits for a refresh: a schema is an immutable snapshot, replaced when the new one is ready.
 - **A store across restarts.** Give the source a `SchemaStore` — `get(key)` / `set(key, value)` of JSON text over your file, database or cache — and a process starts from the stored schema instead of downloading it.
 - **A fingerprint.** `schema.fingerprint` — SHA-256 of the index, whole (`index`) and per entity set (`sets`) — records which schema a read ran under.
+- **Clients follow the source.** A client of `createClient` reads the source's snapshot at each call: `client.schema` is the one it reads by now. Once the source holds a new one — your `refresh()`, a load past `ttl`, another client's refresh — the client reads by it from its next call on and tells `hooks.schemaRefreshed` (`{ key, previous, current, cause }`), once per change; that hook is not waited for, and what it throws is dropped. A call past `ttl` starts the background load itself, so a long-lived client never needs `get` to stay fresh. A client given its index alone (`new ODataV3Client({ metadataIndex })`) keeps it.
 
 ```ts
-import { clientOptionsFromConnection, ODataV3Client, SchemaSource } from '@1c-odata/client'
+import { createClient, SchemaSource } from '@1c-odata/client'
 
 const schemas = new SchemaSource({ store: myStore, ttl: 6 * 3_600_000 })
-// `createClient(conn, { schemaSource: schemas })` does this in one call; by hand, the snapshot is at hand:
-const schema = await schemas.get(conn)
-const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: schema.index })
-audit.schema = schema.fingerprint.index // the schema this client reads with — a later get may return a newer one
+const client = await createClient(conn, {
+  schemaSource: schemas,
+  hooks: { schemaRefreshed: (e) => audit.log('schema', e.previous.fingerprint.index, '→', e.current.fingerprint.index) },
+})
+const { value } = await client.query('Catalog_Валюты').get()
+audit.schema = client.schema.fingerprint.index // the schema that read ran under
 ```
 
 `defaultSchemaSource` holds every base's schema until `delete(conn)`; a process walking many bases or users deletes those it is done with, or uses a source of its own. For tests without a live base, build the index from a small EDMX fragment: `new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: buildMetadataIndex(xml) })`.
 
 ### The schema is required
 
-A request goes only where the schema has it: a read or a write of an entity set or virtual table the index does not hold is refused with `InvalidArgumentError` before any request — check the name, or `refresh()` the schema if the base gained it. Inside, the schema decides each value:
+A request goes only where the schema has it, and names only what it holds. Before any request every name of it is checked against the client's current schema — the entity set or virtual table it goes to, each name of its `$select` / `$orderby` / `$expand`, each field its filter DSL uses (a `raw()` expression is not checked, nor a virtual table's parameters such as `Condition`) — and one the schema does not hold is an `UnknownSchemaNameError` (an `InvalidArgumentError`): where it is (`place`: `entitySet`, `$select`, `$orderby`, `$expand`, `filter`), the path and the segment missing, the type it was looked for in, when the schema was loaded, and up to five similar names. Nothing goes to 1С, and the schema is **not** refreshed for it — a name the schema lacks is almost always a typo or another base, while a refresh downloads 10+ MB and costs 1С a couple of seconds. A field the base gained since the schema was loaded is known after `SchemaSource.refresh()`, a restart, or the schema's `ttl`.
+
+```ts
+try {
+  await client.query('Catalog_Валюты').select('Наименованиее').get()
+} catch (e) {
+  if (e instanceof UnknownSchemaNameError) console.log(e.place, e.segment, e.suggestions) // '$select' 'Наименованиее' ['Наименование']
+}
+```
+
+A path walks from the rows through a navigation, a tabular part, or a reference of composite type with its type segment (`Договор/Document_X/Номер`); which types such a reference may hold the EDMX does not say, so any type the index holds passes. Inside, the schema decides each value:
 
 | Capability | By the schema |
 |---|---|

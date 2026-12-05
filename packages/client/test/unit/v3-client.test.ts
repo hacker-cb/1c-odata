@@ -2,7 +2,7 @@ import { BasicAuth, ODataV3Client } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { TEST_INDEX } from '../fixtures/schema.js'
+import { CATALOG_FIELDS, testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const base = 'http://1c.test/odata/standard.odata'
 const server = setupServer()
@@ -11,8 +11,17 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
+// `Catalog_X` with a navigation `Owner` — a path in `$select` / `$expand` the schema holds.
+const INDEX = testIndex(
+  withCommonSets({
+    sets: {
+      Catalog_X: { properties: { ...CATALOG_FIELDS, Owner_Key: 'Edm.Guid' }, navigation: { Owner: 'Catalog_Валюты' } },
+    },
+  }),
+)
+
 const client = new ODataV3Client({
-  metadataIndex: TEST_INDEX,
+  metadataIndex: INDEX,
   baseUrl: base,
   auth: BasicAuth({ username: 'u', password: 'p' }),
   serverTimezone: 'Europe/Moscow',

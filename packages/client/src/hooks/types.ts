@@ -1,4 +1,5 @@
 import type { ODataError } from '../errors.js'
+import type { Schema } from '../schema/source.js'
 
 /**
  * Wire-level snapshot of the outgoing request, given to `beforeRequest` and
@@ -54,6 +55,36 @@ export interface ResponseEvent {
   headers: Record<string, string>
   body?: string
   durationMs: number
+}
+
+/**
+ * What `RequestHooks.schemaRefreshed` is told: the client went over to a new
+ * snapshot of its base's schema.
+ *
+ * @public
+ */
+export interface SchemaRefreshedEvent {
+  /** The schema's key — service root and user name (`Schema.key`). */
+  key: string
+  /** The snapshot the client read by until now. */
+  previous: Schema
+  /**
+   * The one it reads by from now on. Its `fingerprint` (and `previous`'s) is
+   * computed on first read — record it to tell later which schema a read
+   * ran under.
+   */
+  current: Schema
+  /**
+   * What brought it: `'source'` — the client's `SchemaSource` holds a new
+   * snapshot (an explicit `refresh()`, a load past `ttl`, another client's
+   * refresh); `'response'` — a reply of 1С carried a field the schema lacked,
+   * and the schema was refreshed for it.
+   */
+  cause: 'source' | 'response'
+  /** With `cause: 'response'`: the entity set (or virtual table) whose reply carried them. */
+  entitySet?: string
+  /** With `cause: 'response'`: the fields of the reply the old schema lacked. */
+  fields?: readonly string[]
 }
 
 /**
@@ -134,4 +165,15 @@ export interface RequestHooks {
    * flushed — await that in your own code, not through the call's rejection.
    */
   onError?: (req: RequestEvent, err: ODataError) => void | Promise<void>
+  /**
+   * The client went over to a new snapshot of its schema — a client of
+   * `createClient`, bound to its `SchemaSource`; one given its index alone
+   * never changes it. Called once per change and client, by the call of the
+   * client that first reads by the new snapshot, before that call's request.
+   *
+   * Unlike the other hooks it is not waited for, and what it throws — or a
+   * promise it returns rejecting — is dropped: it tells of the schema, not of
+   * the call that noticed it, and that call goes on either way.
+   */
+  schemaRefreshed?: (event: SchemaRefreshedEvent) => void | Promise<void>
 }
