@@ -1,4 +1,4 @@
-import { InvalidArgumentError } from '../errors.js'
+import { ConsistencyError, InvalidArgumentError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
@@ -108,77 +108,108 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   }
 
   /**
-   * Async iterator paginating through the collection.
+   * The rows of the query one by one — {@link pages} flattened: the same
+   * requests, the same rules, the same errors.
    *
-   * Honours user-supplied `.top(N)` and `.skip(K)` from the builder state:
-   * `.top(N)` caps the total number of yielded items, `.skip(K)` is the starting
-   * offset. `pageSize` is the per-request transport detail and is independent.
+   * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer, or a
+   * `consistency: 'checked'` read cannot be made (see {@link PageOptions.consistency}).
+   */
+  async *stream(opts: PageOptions = {}): AsyncGenerator<T> {
+    for await (const page of this.#pages(opts, 'stream')) yield* page
+  }
+
+  /**
+   * The rows of the query page by page — each page an array of the rows one
+   * request brought, never empty.
    *
-   * - `.top(N)` with N < pageSize: single request with `$top=N`.
-   * - `.top(N)` not multiple of pageSize: last request shrinks to the remaining count.
-   * - `.skip(K)`: first request issues `$skip=K`, subsequent requests advance from there.
-   * - No `.top()` set: continues until server returns a short or empty page.
-   *
-   * Per-page timeout via `opts.timeout`; total budget via `opts.signal`.
+   * - The read ends on an **empty** page only: a page shorter than `pageSize`
+   *   is no end — 1С may return one mid-set — so the read takes one request
+   *   more, for the empty page. The next page's `$skip` is the last one's plus
+   *   the rows it brought.
+   * - `.top(N)` caps the rows read (the last request asks for what is left; no
+   *   request past the N-th row); `.skip(K)` is where the read starts.
+   *   `withCount()` is not sent with the pages: by the 1С documentation it makes
+   *   1С ignore `$skip` / `$top`.
+   * - `pageSize` (default 100) is the rows asked per request; `timeout` is per
+   *   request, `signal` the budget of the whole read.
    *
    * Every page is built and read by the schema the client held at the first
-   * `.next()`: a refresh landing mid-stream reaches the next stream, not this one
+   * `.next()`: a refresh landing mid-read reaches the next read, not this one
    * — save one a page's own reply asked for (a field the schema did not
    * declare, read again by the refreshed schema, #370): the pages after it are
    * built and read by that one. A page whose reply the refresh did not settle
-   * ends the stream with a `SchemaMismatchError` carrying the page's `offset`
+   * ends the read with a `SchemaMismatchError` carrying the page's `offset`
    * (its `$skip`); the pages before it were handed out.
    *
-   * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer.
+   * With `consistency: 'checked'` the read is checked whole — see
+   * {@link PageOptions.consistency}.
+   *
+   * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer, or a
+   * `consistency: 'checked'` read cannot be made.
    */
-  async *stream(opts: RequestOptions & { pageSize?: number } = {}): AsyncGenerator<T> {
-    const pageSize = opts.pageSize ?? 100
-    assertPositiveInt(pageSize, 'stream({ pageSize })')
+  async *pages(opts: PageOptions = {}): AsyncGenerator<T[]> {
+    yield* this.#pages(opts, 'pages')
+  }
 
+  async *#pages(opts: PageOptions, method: 'stream' | 'pages'): AsyncGenerator<T[]> {
+    const pageSize = opts.pageSize ?? 100
+    assertPositiveInt(pageSize, `${method}({ pageSize })`)
+    if (opts.consistency !== undefined && opts.consistency !== 'checked') {
+      throw new InvalidArgumentError(`${method}({ consistency }) takes 'checked' or nothing`, {
+        argument: 'consistency',
+        received: opts.consistency,
+      })
+    }
     const userTop = this.state.top
     const userSkip = this.state.skip ?? 0
-
-    if (userTop === 0) return
-
-    let yielded = 0
-    let offset = userSkip
-    // One snapshot of the schema for the stream: every page is built and read by it, so a refresh landing
-    // mid-stream neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
+    // One snapshot of the schema for the read: every page is built and read by it, so a refresh landing
+    // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
-
-    while (true) {
-      const remaining = userTop !== undefined ? userTop - yielded : undefined
-      if (remaining !== undefined && remaining <= 0) return
-
-      const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
-
-      const read = await new V3QueryBuilder<T>(this.entitySet, this.client)
-        ._cloneState(this)
-        .top(thisPageSize)
-        .skip(offset)
-        ._readAt(
-          at,
-          {
-            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-            ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
-            ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
-          },
-          offset,
-        )
-      const page = read.value
-      at = read.at
-
-      if (page.value.length === 0) return
-      for (const item of page.value) {
-        // Defensive cap: a server that ignores $top must not let us exceed userTop.
-        if (userTop !== undefined && yielded >= userTop) return
-        yield item
-        yielded++
-      }
-      if (page.value.length < thisPageSize) return
-      offset += page.value.length
+    const checked = opts.consistency === 'checked' ? consistencyPlan(at, this) : undefined
+    if (userTop === 0) return
+    const callOpts: RequestOptions = {
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
+      ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
     }
+    const tally = checked === undefined ? undefined : await this.#countBefore(at, callOpts, userTop, userSkip)
+
+    let received = 0
+    let offset = userSkip
+    while (true) {
+      const remaining = userTop !== undefined ? userTop - received : undefined
+      if (remaining !== undefined && remaining <= 0) break
+      const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
+      const q = new V3QueryBuilder<T>(this.entitySet, this.client)._cloneState(this).top(thisPageSize).skip(offset)
+      delete q.state.inlineCount
+      if (checked !== undefined) q.state.orderBy = checked.orderBy
+      const read = await q._readAt(at, callOpts, offset)
+      at = read.at
+      const rows = read.value.value
+      if (rows.length === 0) break
+      // Defensive cap: a server that ignores $top must not take the read past `.top()`.
+      let page = remaining !== undefined && rows.length > remaining ? rows.slice(0, remaining) : rows
+      received += page.length
+      offset += page.length
+      if (checked !== undefined && tally !== undefined) page = tally.take(page, checked.key)
+      if (page.length > 0) yield page
+    }
+    if (tally !== undefined) tally.settle(await this.#count(at, callOpts))
+  }
+
+  /** The set's `$count` for a checked read — its `$filter` alone, no `$select` / `$expand` (#376). */
+  async #count(at: SchemaView, opts: RequestOptions): Promise<number> {
+    const q = new V3QueryBuilder<T>(this.entitySet, this.client)
+    if (this.state.filter !== undefined) q.state.filter = this.state.filter
+    checkedRoot(at, q, false)
+    const raw = await this.client.transportGet(buildV3CountUrl(this.client.baseUrl, q), opts)
+    return parseV3Count(raw.body, raw.scrub)
+  }
+
+  /** The tally of a checked read, its `$count` taken before the first page. */
+  async #countBefore(at: SchemaView, opts: RequestOptions, top: number | undefined, skip: number): Promise<Tally> {
+    return new Tally(this.entitySet, await this.#count(at, opts), top, skip)
   }
 
   /** @internal */
@@ -186,6 +217,166 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     Object.assign(this.state, other.state)
     return this
   }
+}
+
+/**
+ * Options of `stream()` / `pages()`.
+ *
+ * @public
+ */
+export interface PageOptions extends RequestOptions {
+  /** The rows asked per request — a positive integer; default 100. */
+  pageSize?: number
+  /**
+   * `'checked'` — read the set whole, or fail (#376): 1С pages only by offset
+   * (no keyset — `Ref_Key gt guid'…'` answers 500), and an offset read of a set
+   * written meanwhile skips or repeats rows. Checked, the read:
+   *
+   * - is ordered by the key of its rows (`EntitySchema.key`) — by the key's
+   *   fields in EDMX order where the query has no `orderBy()`; an `orderBy()`
+   *   of its own must name every key field (in any place, either direction),
+   *   which makes the order total — else an `InvalidArgumentError` before any
+   *   request. A `select()` must name every key field too;
+   * - takes the set's `$count` (its `$filter`, no `$select` / `$expand`) before
+   *   the first page and after the last;
+   * - drops a row whose key was on the page before (a row written before the
+   *   cursor shifts the rest one on);
+   * - fails with a {@link ConsistencyError} where the counts differ, or the
+   *   rows handed out are not what the window held — `min(top, counted − skip)`
+   *   with the query's `.top()` / `.skip()` — after the last page, or as soon as
+   *   more rows than that were handed out.
+   *
+   * A path whose rows have no key — a register's virtual table
+   * (`AccumulationRegister_X/Balance()`), a path into a tabular part — is an
+   * `InvalidArgumentError` before any request: read it unchecked, or read the
+   * register's records set (`<Reg>_RecordType`).
+   *
+   * **Cost.** Two `$count` requests per read, and each page ordered by the
+   * key: 1С sorts the whole set for every page. Measured on УТ 11.5 (a test
+   * base, 2026-12-05): `$count` 0.05–0.11 s; a page of an accumulation
+   * register's `_RecordType` (30 000 records) 0.46 s unordered, about 2.3–2.7 s
+   * ordered by its key whatever the page's size — on a large set take a large
+   * `pageSize`. A register's record sets (`Recorder`, `Recorder_Type`) sorted
+   * in 0.18 s.
+   */
+  consistency?: 'checked'
+}
+
+/** How a checked read goes: the key of its rows and the `$orderby` it sends. */
+interface ConsistencyPlan {
+  key: readonly string[]
+  orderBy: { field: string; dir: 'asc' | 'desc' }[]
+}
+
+/**
+ * The plan of a `consistency: 'checked'` read of `q` by the snapshot `at` —
+ * refused before any request where its rows have no key, its `orderBy()`
+ * leaves a key field out, or its `select()` does.
+ */
+function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): ConsistencyPlan {
+  const { schema } = checkedRoot(at, q, true)
+  const key = schema.key
+  if (key === undefined || key.length === 0) {
+    throw new InvalidArgumentError(
+      `consistency 'checked' needs the key of the rows, and those of ${JSON.stringify(q.entitySet)} have none in the schema (a virtual table's, a tabular part's) — read it unchecked, or read the register's records set (<Reg>_RecordType)`,
+      { argument: 'consistency', received: q.entitySet },
+    )
+  }
+  const own = q.state.orderBy ?? []
+  const ordered = new Set(own.map((o) => o.field.trim()))
+  const unordered = key.filter((k) => !ordered.has(k))
+  if (own.length > 0 && unordered.length > 0) {
+    throw new InvalidArgumentError(
+      `consistency 'checked' reads by offset, which holds only in a total order: the orderBy() of ${JSON.stringify(q.entitySet)} must name every key field — ${key.join(', ')} — and leaves out ${unordered.join(', ')}`,
+      { argument: 'orderBy', received: own.map((o) => o.field) },
+    )
+  }
+  const selected = (q.state.select ?? [])
+    .flatMap((n) => n.split(','))
+    .map((n) => n.trim())
+    .filter((n) => n !== '')
+  if (selected.length > 0 && !selected.includes('*') && !selected.includes('**')) {
+    const missing = key.filter((k) => !selected.includes(k))
+    if (missing.length > 0) {
+      throw new InvalidArgumentError(
+        `consistency 'checked' drops duplicates by the key: the select() of ${JSON.stringify(q.entitySet)} must name every key field — ${key.join(', ')} — and leaves out ${missing.join(', ')}`,
+        { argument: 'select', received: q.state.select },
+      )
+    }
+  }
+  return {
+    key,
+    orderBy: own.length > 0 ? own.map((o) => ({ ...o })) : key.map((field) => ({ field, dir: 'asc' as const })),
+  }
+}
+
+/**
+ * The count of a checked read: the rows handed out, the duplicates dropped —
+ * by the keys of the page before — and the check against the window.
+ */
+class Tally {
+  readonly #entitySet: string
+  readonly #counted: number
+  readonly #expected: number
+  #distinct = 0
+  #duplicates = 0
+  #before = new Set<string>()
+
+  constructor(entitySet: string, counted: number, top: number | undefined, skip: number) {
+    this.#entitySet = entitySet
+    this.#counted = counted
+    this.#expected = Math.min(top ?? Number.POSITIVE_INFINITY, Math.max(0, counted - skip))
+  }
+
+  /** `page` without the rows whose key the page before carried; past the window — a `ConsistencyError`. */
+  take<R>(page: R[], key: readonly string[]): R[] {
+    const keys = new Set<string>()
+    const kept: R[] = []
+    for (const row of page) {
+      const k = keyOfRow(row, key)
+      if (this.#before.has(k) || keys.has(k)) {
+        this.#duplicates++
+        continue
+      }
+      keys.add(k)
+      kept.push(row)
+    }
+    this.#before = keys
+    this.#distinct += kept.length
+    if (this.#distinct > this.#expected) throw this.#error(undefined)
+    return kept
+  }
+
+  /** The check after the last page, by the `$count` taken then. */
+  settle(countedAfter: number): void {
+    if (countedAfter !== this.#counted || this.#distinct !== this.#expected) throw this.#error(countedAfter)
+  }
+
+  #error(countedAfter: number | undefined): ConsistencyError {
+    const after = countedAfter === undefined ? 'the read stopped early' : `$count after ${countedAfter}`
+    return new ConsistencyError(
+      `The read of ${JSON.stringify(this.#entitySet)} is not consistent — the set changed while it was read: $count before ${this.#counted}, ${after}; ${this.#distinct} distinct rows handed out, ${this.#expected} expected, ${this.#duplicates} duplicates dropped. The rows handed out stand as read: read again, or refuse them`,
+      {
+        entitySet: this.#entitySet,
+        counted: this.#counted,
+        countedAfter,
+        distinct: this.#distinct,
+        duplicates: this.#duplicates,
+        expected: this.#expected,
+      },
+    )
+  }
+}
+
+/** A row's key as one text — its key fields' values in order, each as its JSON (a `bigint`, a `OneCDateTime` by its text). */
+function keyOfRow(row: unknown, key: readonly string[]): string {
+  const r = (row ?? {}) as Record<string, unknown>
+  return JSON.stringify(
+    key.map((k) => {
+      const v = Object.hasOwn(r, k) ? r[k] : undefined
+      return typeof v === 'bigint' || (typeof v === 'object' && v !== null) ? String(v) : (v ?? null)
+    }),
+  )
 }
 
 /**

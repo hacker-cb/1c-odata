@@ -1,5 +1,5 @@
 // packages/client/src/register.ts
-import type { RequestOptions } from './client/options.js'
+import { assertSignal, type RequestOptions } from './client/options.js'
 import { type ODataV3Client, readReply, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
@@ -558,6 +558,8 @@ export class RegisterHelper<T> {
     }
     // One failing aborts the other rather than leave it loading a page no one reads.
     const sibling = new AbortController()
+    // Checked here, before `AbortSignal.any` meets it: a non-signal from untyped code is the caller's error (#356).
+    assertSignal(reqOpts.signal, 'signal')
     const signal = reqOpts.signal !== undefined ? AbortSignal.any([reqOpts.signal, sibling.signal]) : sibling.signal
     const call = { ...reqOpts, signal }
     try {
