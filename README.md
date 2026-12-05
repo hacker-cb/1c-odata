@@ -9,6 +9,8 @@ TypeScript library for the standard OData interface of 1С:Enterprise 8 — ODat
 > **Server-side only.** Built on server runtime APIs (`globalThis.fetch`, `Buffer`, `fs`), so it does not run in a browser. Minimum Node: **24.18.0** (active LTS). Pure ESM.
 >
 > ⚠️ **v0.x — pre-release.** API is unstable; see [`STABILITY.md`](./STABILITY.md).
+>
+> **Upgrading from 0.13?** 0.14 makes the schema required, reads dates as `OneCDateTime` and removes codegen — see [`MIGRATION.md`](./MIGRATION.md).
 
 ## Packages
 
@@ -226,6 +228,32 @@ A write guarded by `expectVersion` (`patch` / `put` / `delete` / `writeStream`, 
 
 The GET that reads the version asks for `DataVersion` alone (`$select=DataVersion`) and carries the handle's `withHeader()` headers, as the write does — a write under another `Authorization` is checked under it too, and `writeStream()` sends them like any other write (`1C_OData-DataLoadMode` among them). `expectVersion` is for objects with a `DataVersion` — catalogs, documents, …: on a type without one (a register record) 1С refuses that `$select`, and the call fails with its `HTTPError` 400 before the write.
 
+## Reading by pages
+
+`stream()` yields the rows of a query one by one, `pages()` an array per request; both read by `$skip` / `$top` (1С pages by offset only) and end on an **empty** page — a short page mid-set is no end. `.top(N)` caps the read, `.skip(K)` is where it starts, `pageSize` (default 100) the rows per request; `timeout` is per request, `signal` the whole read's budget. A query with `withCount()` is refused (`$inlinecount` makes 1С ignore `$skip` / `$top`) — the count is `count()`'s.
+
+```ts
+for await (const page of client.query<Row>('Catalog_Номенклатура').filter((f) => f.IsFolder.eq(false)).pages({ pageSize: 1000 })) {
+  await save(page)
+}
+```
+
+An offset read of a set written meanwhile can skip or repeat rows. **`consistency: 'checked'`** reads it whole or fails:
+
+```ts
+for await (const page of client.query<Row>('Catalog_Номенклатура').pages({ pageSize: 1000, consistency: 'checked' })) {
+  await save(page)
+} // a ConsistencyError (reason 'shift' | 'count' | 'rows') where the set changed while it was read
+```
+
+- The read is ordered by the rows' key (`EntitySchema.key` — a catalog's `Ref_Key`, a register's record set's `Recorder`, `Recorder_Type`); an `orderBy()` or `select()` of your own must name every key field.
+- The set's `$count` (its `$filter` alone) is taken before the first page and after the last; every page after the first opens with the last row read (its anchor) — that row not there, the page boundary moved.
+- **Guarantee:** every row that existed through the whole read is handed out exactly once, else a `ConsistencyError` (`counted`, `countedAfter`, `distinct`, `duplicates`, `expected`). The rows handed out before it stand as read — read again, or refuse them. The one change no offset read tells: a row crossing the cursor (a change of a field the read is ordered by — never with the default order by the key) offset by another change before the cursor between the same two pages.
+- A path whose rows have no key — a register's virtual table, a tabular part — is refused before any request.
+- **Cost:** two `$count` requests and one row more per page, and 1С sorts the set for every page — about 2.3–2.7 s a page on a 30 000-record `_RecordType` whatever the page's size (УТ 11.5, measured): on a large set take a large `pageSize`.
+
+A page whose reply departs from the schema and is not settled by a refresh ends the read with a `SchemaMismatchError` whose `offset` is that page's `$skip`; the pages before it were handed out.
+
 ## Registers
 
 `client.register(set)` is a typed facade over 1С register virtual tables — balances, turnovers, and slices. Turnover-style tables take a `{ from, to }` period **range** (mapped to `StartPeriod` / `EndPeriod`); `balance()` and slices take a single `Period` point. Every method accepts an optional trailing `ReadFiOptions` (`top` / `skip` / `orderBy` / `select` / `filter` + per-call `signal` / `timeout` / `retry`) and returns the rows directly (`Promise<R[]>`):
@@ -340,6 +368,7 @@ Integration testing against live 1С bases — see [`snapshots/README.md`](./sna
 ## Reference
 
 - [`STABILITY.md`](./STABILITY.md) — semver policy, public API surface, error/connection contracts
+- [`MIGRATION.md`](./MIGRATION.md) — every breaking change of 0.14, with "0.13" / "0.14" examples
 - [`docs/1c/markdown/`](./docs/1c/markdown) — vendor documentation snapshot (Russian) for the 1С OData V3 dialect
 
 ## License

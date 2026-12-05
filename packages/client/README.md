@@ -5,6 +5,8 @@ Typed runtime for the 1С:Enterprise OData V3 interface — `createClient` with 
 Server-side only. Pure ESM. Node ≥ 24.18.0.
 
 > ⚠️ **v0.x — pre-release.** API is unstable; see [STABILITY.md](https://github.com/hacker-cb/1c-odata/blob/master/STABILITY.md).
+>
+> **Upgrading from 0.13?** See the [migration guide](https://github.com/hacker-cb/1c-odata/blob/master/MIGRATION.md): the schema is required, dates read as `OneCDateTime`, codegen is gone.
 
 ## Install
 
@@ -15,7 +17,7 @@ pnpm add @1c-odata/client
 ## Quick start
 
 ```ts
-import { createClient, defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { createClient, defineConnection, type OneCDateTime, parseConnectionUrl } from '@1c-odata/client'
 import { and, any } from '@1c-odata/client/filter'
 
 const url = process.env.ONEC_URL
@@ -27,7 +29,8 @@ const trade = await createClient(conn)
 
 // A row type of your own gives IDE completion and field-name checks in the filter DSL.
 // Nullable where the EDMX declares the property nullable.
-type Sale = { Ref_Key: string; Date: Date | null; Товары: { Сумма: number | null }[] | null }
+// An `Edm.DateTime` reads as a `OneCDateTime` (the base's clock, no zone): `.date`, `.toDate()`, its JSON the wire text.
+type Sale = { Ref_Key: string; Date: OneCDateTime | null; Товары: { Сумма: number | null }[] | null }
 
 const { value: docs } = await trade
   .query<Sale>('Document_РеализацияТоваровУслуг')
