@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { EdmxModel } from '@1c-odata/metadata'
-import { buildMetadataIndex, fetchMetadataXml, parseEdmx } from '@1c-odata/metadata'
+import type { EdmxModel } from '@1c-odata/client/internal'
+import { buildMetadataIndexFromModel, fetchMetadataXml, parseEdmx } from '@1c-odata/client/internal'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadConfig } from '../../src/config.js'
 import { ConnectionPool } from '../../src/connection-pool.js'
@@ -13,10 +13,11 @@ import { secretKey } from '../../src/secret-store.js'
 // Stub the network + parse + index build so get() never touches a real base;
 // keep @1c-odata/client real except the client ctor (InvalidArgumentError, used
 // by the pool's error paths, must stay genuine).
-vi.mock('@1c-odata/metadata', () => ({
+vi.mock('@1c-odata/client/internal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@1c-odata/client/internal')>()),
   fetchMetadataXml: vi.fn(),
   parseEdmx: vi.fn(),
-  buildMetadataIndex: vi.fn(),
+  buildMetadataIndexFromModel: vi.fn(),
 }))
 // Isolate from the real OS keychain: upsertConnection / removeConnection delete best-effort there.
 vi.mock('@napi-rs/keyring', () => ({
@@ -46,7 +47,7 @@ beforeEach(() => {
   vi.mocked(parseEdmx)
     .mockReset()
     .mockReturnValue({} as unknown as EdmxModel)
-  vi.mocked(buildMetadataIndex)
+  vi.mocked(buildMetadataIndexFromModel)
     .mockReset()
     .mockReturnValue({ entitySetToType: {}, schemas: {} } as never)
   // One connection 'trade' with a file-backend password; 'nopw' has none.

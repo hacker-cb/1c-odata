@@ -14,9 +14,8 @@ TypeScript library for the standard OData interface of 1С:Enterprise 8 — ODat
 
 | Package | npm | Role |
 |---|---|---|
-| [`@1c-odata/client`](./packages/client) | [![npm](https://img.shields.io/npm/v/@1c-odata/client)](https://www.npmjs.com/package/@1c-odata/client) | Typed runtime — `ODataV3Client`, query builder, filter, value-storage, register helpers |
-| [`@1c-odata/metadata`](./packages/metadata) | [![npm](https://img.shields.io/npm/v/@1c-odata/metadata)](https://www.npmjs.com/package/@1c-odata/metadata) | Run the client against any base with its live schema — `createDynamicClient` / `fetchMetadataIndex`; also the EDMX (`$metadata`) parser + `buildMetadataIndex` schema toolkit |
-| [`@1c-odata/mcp`](./packages/mcp) | [![npm](https://img.shields.io/npm/v/@1c-odata/mcp)](https://www.npmjs.com/package/@1c-odata/mcp) | Local (stdio) MCP server for AI agents — read-only schema introspection + OData queries against any base via live `$metadata`, plus a connection-manager CLI. Built on `client` + `metadata` |
+| [`@1c-odata/client`](./packages/client) | [![npm](https://img.shields.io/npm/v/@1c-odata/client)](https://www.npmjs.com/package/@1c-odata/client) | Typed runtime — `createClient` and the schema source (`$metadata` → index, cached), `ODataV3Client`, query builder, filter, value-storage, register helpers |
+| [`@1c-odata/mcp`](./packages/mcp) | [![npm](https://img.shields.io/npm/v/@1c-odata/mcp)](https://www.npmjs.com/package/@1c-odata/mcp) | Local (stdio) MCP server for AI agents — read-only schema introspection + OData queries against any base via live `$metadata`, plus a connection-manager CLI. Built on `client` |
 
 **AI agents:** `@1c-odata/mcp` (local, stdio) exposes read-only schema introspection + queries against any base — see its package README.
 
@@ -25,13 +24,12 @@ JSDoc on the public API is the canonical reference. Hover anything imported from
 ## Quick start
 
 ```bash
-pnpm add @1c-odata/client @1c-odata/metadata
+pnpm add @1c-odata/client
 ```
 
 ```ts
-import { defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { createClient, defineConnection, parseConnectionUrl } from '@1c-odata/client'
 import { and, any } from '@1c-odata/client/filter'
-import { createDynamicClient } from '@1c-odata/metadata'
 
 const url = process.env.ONEC_URL
 if (!url) throw new Error('Set ONEC_URL (format: http://user:pwd@host/path)')
@@ -40,8 +38,9 @@ const conn = defineConnection({
   serverTimezone: 'Europe/Moscow', // REQUIRED IANA timezone; no default
 })
 
-// Downloads the base's `$metadata` and builds the schema index: DateTime / Int64 / ValueStorage handling is on.
-const trade = await createDynamicClient(conn)
+// The base's schema — downloaded from `$metadata` on the first call, then kept in memory — and a client with it:
+// DateTime / Int64 / ValueStorage handling is on.
+const trade = await createClient(conn)
 
 // A row type of your own gives IDE completion and field-name checks in the filter DSL.
 // Nullable where the EDMX declares the property nullable.
@@ -56,9 +55,9 @@ const { value: docs } = await trade
 
 See [`examples/dynamic`](./examples/dynamic) for a runnable end-to-end consumer.
 
-**The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor and `fetchMetadataXml` (so `fetchMetadataIndex`, `createDynamicClient`) throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
+**The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor, `createClient` and `SchemaSource` throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
 
-**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createDynamicClient`, and `fetchMetadataIndex` for all but the timezone, which it does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.dateMode` `'date'` or `'string'` — a typo fails at once rather than leaving Int64 a string; `buildMetadataIndex` checks its `shape` the same way.
+**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createClient`, and `SchemaSource` for all but the timezone, which the schema does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.dateMode` `'date'` or `'string'` — a typo fails at once rather than leaving Int64 a string; `buildMetadataIndex` checks its `shape` the same way.
 
 ## Schema sources
 
@@ -66,23 +65,19 @@ Every schema-driven runtime feature (DateTime / Int64 / ValueStorage handling, `
 
 | Source | How |
 |---|---|
-| **Runtime fetch** | `createDynamicClient` / `fetchMetadataIndex` — download `$metadata` once, build the index (the [Quick start](#quick-start) above) |
-| **Cache** | cache `fetchMetadataIndex` JSON → `parseMetadataIndex` |
-| **Your own EDMX** | `parseEdmx` + `buildMetadataIndex` over EDMX text you hold (a test fixture, a stored copy) |
+| **Live, cached** | `createClient(conn)` — the schema from a `SchemaSource` (the process-wide `defaultSchemaSource` unless you pass one): downloaded from `$metadata` on a base's first call, kept in memory, optionally in a store of your own (the [Quick start](#quick-start) above) |
+| **Your own EDMX** | `buildMetadataIndex(xml)` over EDMX text you hold — a small fragment for tests, a stored copy |
+| **A revived index** | `parseMetadataIndex(JSON.parse(text))` — an index you stored yourself |
 | **None (schema-less)** | just a URL + credentials — `UntypedEntity` |
 
-Compile-time types are your own in every case: pass a row type to `query<T>()` and a `Functions` interface to `ODataV3Client<F>`. The runtime-fetch and schema-less modes below are both runnable in [`examples/dynamic`](./examples/dynamic).
+Compile-time types are your own in every case: pass a row type to `query<T>()` and a `Functions` interface to `createClient<F>()` / `ODataV3Client<F>`. The live and schema-less modes below are both runnable in [`examples/dynamic`](./examples/dynamic).
 
-### Runtime fetch: any base, zero generated files
-
-```bash
-pnpm add @1c-odata/client @1c-odata/metadata
-```
+### The schema source: any base, zero generated files
 
 ```ts
-import { createDynamicClient } from '@1c-odata/metadata'
+import { createClient } from '@1c-odata/client'
 
-const client = await createDynamicClient(
+const client = await createClient(
   {
     baseUrl: 'http://1c.example.com/base/odata/standard.odata',
     auth: { username: 'user', password: 'pass' },
@@ -94,18 +89,24 @@ const client = await createDynamicClient(
 const { value } = await client.query('Catalog_Валюты').top(5).get()
 ```
 
-`createDynamicClient` downloads `$metadata` (10+ MB on real bases, seconds), builds the index, and returns a ready `ODataV3Client` — full DateTime / Int64 / ValueStorage handling and write validation. For multi-tenant servers cache the index instead of re-downloading:
+`createClient` takes the base's schema from a `SchemaSource` and returns a ready `ODataV3Client` — full DateTime / Int64 / ValueStorage handling and write validation. The source keeps each base's schema in memory, keyed by the service root and the user name:
+
+- **One download at a time.** Concurrent clients of a base wait for one `$metadata` download (10+ MB on real bases, a couple of seconds) — and only the very first does: later calls answer from memory. A caller's `signal` ends its own wait, not the shared download. The password is no part of the key: a schema in memory is handed to its root and user without asking 1С, and the client's first request checks the password.
+- **Fresh by age.** 1С sends `$metadata` without `ETag` / `Last-Modified`, so freshness goes by age: past `ttl` (24 h by default) the source answers with the schema it holds at once and loads a new one in the background. `refresh(conn)` loads again now, `refresh(conn, { ifOlderThan })` only where the last attempt ended that long ago. No call ever waits for a refresh: a schema is an immutable snapshot, replaced when the new one is ready.
+- **A store across restarts.** Give the source a `SchemaStore` — `get(key)` / `set(key, value)` of JSON text over your file, database or cache — and a process starts from the stored schema instead of downloading it.
+- **A fingerprint.** `schema.fingerprint` — SHA-256 of the index, whole (`index`) and per entity set (`sets`) — records which schema a read ran under.
 
 ```ts
-import { ODataV3Client, clientOptionsFromConnection, parseMetadataIndex } from '@1c-odata/client'
-import { fetchMetadataIndex } from '@1c-odata/metadata'
+import { clientOptionsFromConnection, ODataV3Client, SchemaSource } from '@1c-odata/client'
 
-const cached = await cache.get(key)
-const metadataIndex = cached ? parseMetadataIndex(JSON.parse(cached), key) : await fetchMetadataIndex(conn)
-if (!cached) await cache.set(key, JSON.stringify(metadataIndex)) // ~1 MB JSON per base
-
-const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex })
+const schemas = new SchemaSource({ store: myStore, ttl: 6 * 3_600_000 })
+// `createClient(conn, { schemaSource: schemas })` does this in one call; by hand, the snapshot is at hand:
+const schema = await schemas.get(conn)
+const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: schema.index })
+audit.schema = schema.fingerprint.index // the schema this client reads with — a later get may return a newer one
 ```
+
+`defaultSchemaSource` holds every base's schema until `delete(conn)`; a process walking many bases or users deletes those it is done with, or uses a source of its own. For tests without a live base, build the index from a small EDMX fragment: `new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: buildMetadataIndex(xml) })`.
 
 ### Fully schema-less: just a URL and credentials
 

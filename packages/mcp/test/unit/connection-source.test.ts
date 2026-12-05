@@ -1,5 +1,5 @@
-import type { EdmxModel } from '@1c-odata/metadata'
-import { buildMetadataIndex, fetchMetadataXml, parseEdmx } from '@1c-odata/metadata'
+import type { EdmxModel } from '@1c-odata/client/internal'
+import { buildMetadataIndexFromModel, fetchMetadataXml, parseEdmx } from '@1c-odata/client/internal'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoredConnection } from '../../src/config.js'
 import { ConnectionPool, type ReadPool } from '../../src/connection-pool.js'
@@ -10,10 +10,11 @@ import type { SecretSource } from '../../src/secret-store.js'
 // resolve connections from ANY source, not just config.json + keychain, so
 // a multi-tenant host can back it with a DB. Prove it with a pure in-memory
 // source — no filesystem, no SecretStore.
-vi.mock('@1c-odata/metadata', () => ({
+vi.mock('@1c-odata/client/internal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@1c-odata/client/internal')>()),
   fetchMetadataXml: vi.fn(),
   parseEdmx: vi.fn(),
-  buildMetadataIndex: vi.fn(),
+  buildMetadataIndexFromModel: vi.fn(),
 }))
 vi.mock('@1c-odata/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@1c-odata/client')>()),
@@ -51,7 +52,7 @@ beforeEach(() => {
   vi.mocked(parseEdmx)
     .mockReset()
     .mockReturnValue({} as unknown as EdmxModel)
-  vi.mocked(buildMetadataIndex)
+  vi.mocked(buildMetadataIndexFromModel)
     .mockReset()
     .mockReturnValue({ entitySetToType: {}, schemas: {} } as never)
 })

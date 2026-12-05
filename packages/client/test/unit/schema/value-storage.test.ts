@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { detectValueStorage } from '../../src/analysis/value-storage.js'
-import type { EdmxEntityType } from '../../src/parser/ast.js'
+import type { EdmxEntityType } from '../../../src/schema/ast.js'
+import { detectValueStorage } from '../../../src/schema/value-storage.js'
 
 const entity: EdmxEntityType = {
   name: 'Catalog_Файлы',

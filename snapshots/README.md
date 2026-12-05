@@ -1,6 +1,6 @@
 # Snapshots
 
-EDMX metadata snapshots for verified test fixtures. Parsed offline by `packages/metadata/test/integration/snapshots-parse.test.ts` (EDMX parser, index) and `packages/metadata/test/integration/read-format-snapshots.test.ts` (read format over the built index), and by the MCP schema tools' offline tests (`packages/mcp/test/integration/schema-tools.test.ts`).
+EDMX metadata snapshots for verified test fixtures. Parsed offline by the client's schema integration tests (`packages/client/test/integration/schema/`: EDMX parser, index, read format over the built index), and by the MCP schema tools' offline tests (`packages/mcp/test/integration/schema-tools.test.ts`).
 
 | File | Fixture | Configuration | Size | EntityType | ComplexType | EnumType | NavProperty | FunctionImport | Updated |
 |---|---|---|---|---|---|---|---|---|---|

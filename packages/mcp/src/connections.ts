@@ -5,8 +5,7 @@ import {
   MetadataError,
   validateConnection,
 } from '@1c-odata/client'
-import { assertBasicUsername, request } from '@1c-odata/client/internal'
-import { fetchMetadataXml } from '@1c-odata/metadata'
+import { assertBasicUsername, fetchMetadataXml, request } from '@1c-odata/client/internal'
 import { assertValidConnectionName, loadConfig, type StoredConnection, saveConfig, targetBaseUrl } from './config.js'
 import { DEFAULT_METADATA_TIMEOUT_MS, DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
 import { type DataDirLock, withDataDirLock } from './data-dir-lock.js'

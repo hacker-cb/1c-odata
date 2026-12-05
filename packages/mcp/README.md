@@ -1,7 +1,7 @@
 # @1c-odata/mcp
 
 MCP ([Model Context Protocol](https://modelcontextprotocol.io)) server for [1С:Enterprise](https://1c.ru/)
-REST/OData V3 bases, built on [`@1c-odata/client`](../client) and [`@1c-odata/metadata`](../metadata).
+REST/OData V3 bases, built on [`@1c-odata/client`](../client).
 
 **Read-only data access.** It exposes schema introspection and data queries — no create / update / delete of
 1С data. Connections can be managed from the CLI (recommended — the password is typed with no echo) or via the

@@ -1,15 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildMetadataIndexFromModel as buildMetadataIndex, parseEdmx } from '@1c-odata/client/internal'
 import { describe, expect, it } from 'vitest'
-import { buildMetadataIndex, parseEdmx } from '../../src/index.js'
 
 // `buildMetadataIndex` over the full УТ 11.5 and БП 3.0 snapshots: every virtual table, every navigation and every
 // virtual table row's navigations of the real EDMX land in the index — what the synthetic EDMX of the unit tests
 // cannot show at this scale.
 
 const here = dirname(fileURLToPath(import.meta.url))
-const snapshotsDir = resolve(here, '../../../../snapshots')
+const snapshotsDir = resolve(here, '../../../../../snapshots')
 
 const FIXTURES = ['trade_v11.5.xml', 'bp_v3.0.xml'] as const
 

@@ -1,5 +1,5 @@
-import { MetadataError } from '@1c-odata/client'
-import { XMLParser } from 'fast-xml-parser'
+import { XMLParser, XMLValidator } from 'fast-xml-parser'
+import { MetadataError } from '../errors.js'
 import type {
   EdmxAssociation,
   EdmxComplexType,
@@ -238,6 +238,12 @@ export function parseEdmx(xml: string): EdmxModel {
     parseAttributeValue: false,
     trimValues: true,
   })
+  // The parser builds what it can of a document that breaks off — a truncated download would give a part of
+  // the schema, cached for its whole TTL. The document is checked whole first.
+  const valid = XMLValidator.validate(xml)
+  if (valid !== true) {
+    throw new MetadataError(`Malformed EDMX XML (line ${valid.err.line}): ${valid.err.msg}`)
+  }
   let parsed: unknown
   try {
     parsed = parser.parse(xml)

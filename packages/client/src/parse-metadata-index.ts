@@ -4,7 +4,7 @@ import type { MetadataIndex } from './validate.js'
 
 /**
  * Runtime-validate an already-parsed `MetadataIndex` value — a cache entry
- * (`JSON.parse` of a stored `fetchMetadataIndex` result), an HTTP response,
+ * (`JSON.parse` of a stored index), an HTTP response,
  * or any other transport.
  *
  * Validates structural shape: `schemaNamespace`, `schemas`, `entitySetToType`,

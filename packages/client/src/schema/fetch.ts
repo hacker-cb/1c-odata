@@ -1,31 +1,26 @@
+import { type AuthOptions, assertAuthHeader } from '../auth/basic.js'
 import {
-  type AuthOptions,
-  type Connection,
-  connectionAuth,
-  DEFAULT_RETRY_POLICY,
-  MetadataError,
-  type MetadataIndex,
-  normalizeBaseUrl,
-  type RetryPolicy,
-} from '@1c-odata/client'
-import {
-  assertAuthHeader,
-  assertConnection,
-  assertServiceRoot,
+  assertFetch,
   assertTimeout,
-  pinConnection,
-  requestWithRetry,
-} from '@1c-odata/client/internal'
-import { buildMetadataIndex, refuseRemovedFilter } from './index-builder.js'
-import { parseEdmx } from './parser/edmx-parser.js'
+  DEFAULT_RETRY_POLICY,
+  type FetchLike,
+  type RetryPolicy,
+} from '../client/options.js'
+import { assertConnection, assertServiceRoot, type Connection, connectionAuth, pinConnection } from '../connection.js'
+import { MetadataError } from '../errors.js'
+import { requestWithRetry } from '../http/retry.js'
+import { credentialScrub, type Scrub } from '../http/secrets.js'
+import { normalizeBaseUrl } from '../url-builder.js'
+import type { MetadataIndex } from '../validate.js'
+import { parseEdmx } from './edmx-parser.js'
+import { buildMetadataIndexFromModel } from './index-builder.js'
 
 /** Default `$metadata` download timeout (ms). */
 const DEFAULT_FETCH_TIMEOUT = 120_000
 
 /**
  * The retry policy the `$metadata` download uses when none is given
- * (`retry` of {@link fetchMetadataXml}, {@link fetchMetadataIndex} and
- * `createDynamicClient`): `DEFAULT_RETRY_POLICY` from `@1c-odata/client`
+ * (`SchemaSourceOptions.retry`): `DEFAULT_RETRY_POLICY`
  * without `504` — up to 3 retries on a `NetworkError` (connection refused or
  * reset, DNS, TLS) or a `502` / `503`, with pauses of up to 200, 400 and
  * 800 ms (full jitter: each a random part of that).
@@ -33,7 +28,8 @@ const DEFAULT_FETCH_TIMEOUT = 120_000
  * Unlike `ODataV3Client`, whose retries stay off until a policy is given, the
  * download retries by default: it is one idempotent GET at startup, and a
  * short outage of the base or a balancer's `503` would otherwise fail
- * `createDynamicClient` and the MCP server's schema load outright.
+ * `createClient`, a `SchemaSource` load and the MCP server's schema load
+ * outright.
  *
  * What is not retried: a `TimeoutError` (the per-attempt `timeout`), a
  * caller's abort, a non-EDMX body, and every other status — `504` among them,
@@ -58,7 +54,7 @@ export const DEFAULT_METADATA_RETRY_POLICY: Readonly<RetryPolicy> = Object.freez
 /**
  * Options for {@link fetchMetadataXml}.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export interface FetchMetadataXmlOptions {
   /** Service root — no query string or fragment (`InvalidArgumentError`). */
@@ -83,6 +79,8 @@ export interface FetchMetadataXmlOptions {
    * attempt. `timeout` bounds each attempt, not the whole download.
    */
   retry?: RetryPolicy | false
+  /** The `fetch` to download with — `globalThis.fetch`, read at the request, where left out. */
+  fetch?: FetchLike
 }
 
 /**
@@ -95,7 +93,7 @@ export interface FetchMetadataXmlOptions {
  * `@1c-odata/client`'s transport pipeline — see `mapResponseToError`. The
  * thrown error's message includes the status code.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<string> {
   // `$metadata` is appended to the root as written: a query or fragment would come before it (#309), whitespace
@@ -110,6 +108,8 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   // `=== undefined`, not `??`: a `null` is refused, not taken for the default (#352).
   const timeout = opts.timeout
   assertTimeout(timeout, 'timeout')
+  const fetch = opts.fetch
+  assertFetch(fetch, 'fetch')
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -128,9 +128,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
     {
       timeout: timeout === undefined ? DEFAULT_FETCH_TIMEOUT : timeout,
       retry: retry === undefined ? DEFAULT_METADATA_RETRY_POLICY : retry,
+      ...(fetch !== undefined ? { fetch } : {}),
     },
   )
-  assertEdmxResponse(raw, url)
+  // The body goes into the error past the transport, which scrubs only what it throws itself: an echo of
+  // this request's own Authorization is scrubbed here.
+  assertEdmxResponse(raw, url, credentialScrub([authorization]))
   return raw.body
 }
 
@@ -155,7 +158,11 @@ const EDMX_ROOT_RE = /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S
  * here — exactly what `parseEdmx` looks for — and fail loudly with the URL,
  * status, content-type, and a body snippet otherwise.
  */
-function assertEdmxResponse(raw: { status: number; headers: Record<string, string>; body: string }, url: string): void {
+function assertEdmxResponse(
+  raw: { status: number; headers: Record<string, string>; body: string },
+  url: string,
+  scrub: Scrub,
+): void {
   const body = raw.body.replace(/^\uFEFF/, '').trimStart()
   // Require `<edmx:Edmx>` as the ROOT element (case-sensitive \u2014 exactly what
   // `parseEdmx`/fast-xml-parser key on), anchored after an optional XML
@@ -164,8 +171,9 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
   // one would accept a root `parseEdmx` then rejects. Bounded slice keeps this
   // off the multi-MB tail (the root always sits at the very top).
   if (EDMX_ROOT_RE.test(body.slice(0, 8192))) return
-  const contentType = raw.headers['content-type'] ?? '(none)'
-  const snippet = body.slice(0, 200).replace(/\s+/g, ' ').trim()
+  const contentType = scrub(raw.headers['content-type'] ?? '(none)')
+  // Scrubbed before it is cut: a secret across the cut would leave a part of itself otherwise.
+  const snippet = scrub(body.slice(0, 8192)).slice(0, 200).replace(/\s+/g, ' ').trim()
   throw new MetadataError(
     `Expected an EDMX ($metadata) document from ${url}, but the response was not EDMX (status ${raw.status}, content-type ${contentType}). The base URL is likely wrong, or an unauthenticated request was redirected to a login/portal page. First bytes: ${snippet}`,
     { request: { method: 'GET', url } },
@@ -175,7 +183,7 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
 /**
  * Options for {@link fetchMetadataIndex}.
  *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export interface FetchMetadataIndexOptions {
   /** Download timeout (ms). Default: 120 000. What it takes: `FetchMetadataXmlOptions.timeout`. */
@@ -187,63 +195,65 @@ export interface FetchMetadataIndexOptions {
    * {@link DEFAULT_METADATA_RETRY_POLICY}; `false` makes a single attempt.
    */
   retry?: RetryPolicy | false
+  /** The `fetch` to download with — `globalThis.fetch` where left out. */
+  fetch?: FetchLike
 }
 
 /**
  * Download `$metadata` from the connection's base and build a runtime
  * {@link MetadataIndex} in one step: `fetchMetadataXml` → `parseEdmx` →
- * `buildMetadataIndex` (with `conn.shape` applied).
+ * `buildMetadataIndexFromModel`, with the default data shape: a
+ * connection's `shape` is its client's to apply, and the schema of a base is
+ * one whatever shape its clients read with. What `SchemaSource` loads a
+ * base's schema with; the public way is `defaultSchemaSource.get(conn)`,
+ * which caches it.
  *
- * The result is plain JSON-serializable data — cache it with
- * `JSON.stringify` and revive with `parseMetadataIndex` from
- * `@1c-odata/client` to skip the (~seconds for a 15 MB EDMX) re-download
- * and re-parse on subsequent startups.
- *
- * @public
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
 export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
-  refuseRemovedFilter(opts, 'filter')
   // What the download uses, before it — the rules of `validateConnection`
   // for the object, the root, `auth` and `shape`, an empty password allowed (a
   // user of 1С may have one): a missing `auth` or a `null` connection from
-  // untyped code failed as a TypeError (#320, #333), a typo in `shape` was
-  // baked into the index (#345). `serverTimezone` is not used
-  // here, so not checked: a call without it, to cache the index, still works.
-  // Checked and used from one reading of `conn`: the values checked are the
-  // values sent and baked in, whatever changes `conn` meanwhile (#345).
+  // untyped code failed as a TypeError (#320, #333). `serverTimezone` is not
+  // used here, so not checked. Checked and used from one reading of `conn`:
+  // the values checked are the values sent, whatever changes `conn` meanwhile (#345).
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
-  const { baseUrl, shape } = pinned
+  const { baseUrl } = pinned
   // `fetchMetadataXml` checks the timeout and supplies its default — a `null`
   // reaches that check rather than meaning the default (#352).
   const timeout = opts.timeout
+  const auth = connectionAuth(pinned)
   const xml = await fetchMetadataXml({
     baseUrl,
-    auth: connectionAuth(pinned),
+    auth,
     ...(timeout !== undefined ? { timeout } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
   })
-  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
-  return buildMetadataIndex(model, shape !== undefined ? { shape } : {})
+  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`, credentialScrub([auth.header]))
+  return buildMetadataIndexFromModel(model)
 }
 
 /**
- * Parse fetched EDMX, attaching the source URL to any `MetadataError` that
- * doesn't already carry request context. Without this, a parse failure on a
- * live `$metadata` gives no hint which base produced the bad XML — the first
- * thing you need in a multi-target / multi-tenant setup.
+ * Parse fetched EDMX, attaching the source URL to its failure. Without this, a
+ * parse failure on a live `$metadata` gives no hint which base produced the
+ * bad XML — the first thing you need in a multi-target / multi-tenant setup.
+ *
+ * The failure quotes the document — a name, a tag — and a body that echoes the
+ * request's credentials would carry them into it: its message is scrubbed of
+ * them, and the parser's own error is not kept as `cause`, which would carry
+ * the text unscrubbed.
  */
-function parseEdmxWithContext(xml: string, url: string): ReturnType<typeof parseEdmx> {
+function parseEdmxWithContext(xml: string, url: string, scrub: Scrub): ReturnType<typeof parseEdmx> {
   try {
     return parseEdmx(xml)
   } catch (e) {
-    if (e instanceof MetadataError && e.request === undefined) {
-      throw new MetadataError(e.message, { request: { method: 'GET', url }, cause: e })
-    }
-    throw e
+    const message = e instanceof Error ? e.message : String(e)
+    throw new MetadataError(scrub(message), { request: { method: 'GET', url } })
   }
 }

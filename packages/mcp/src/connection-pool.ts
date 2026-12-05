@@ -8,7 +8,7 @@ import {
   ODataV3Client,
   validateConnection,
 } from '@1c-odata/client'
-import { buildMetadataIndex, type EdmxModel, fetchMetadataXml, parseEdmx } from '@1c-odata/metadata'
+import { buildMetadataIndexFromModel, type EdmxModel, fetchMetadataXml, parseEdmx } from '@1c-odata/client/internal'
 import { connectionLabel, type StoredConnection } from './config.js'
 import type { ConnectionSource } from './connection-source.js'
 import { DEFAULT_METADATA_TIMEOUT_MS } from './constants.js'
@@ -294,7 +294,7 @@ export class ConnectionPool implements ReadPool {
     // client constructor would otherwise only reject it post-download.
     validateConnection(connection)
 
-    // Inline fetch→parse→build (rather than metadata's fetchMetadataIndex) so we
+    // Inline fetch→parse→build (rather than the client's fetchMetadataIndex) so we
     // keep the intermediate EdmxModel for describe_entity (keys/navigation) —
     // fetchMetadataIndex discards it, and reusing it would force a second parse.
     const xml = await fetchMetadataXml({
@@ -304,7 +304,7 @@ export class ConnectionPool implements ReadPool {
       signal,
     })
     const edmx = parseEdmx(xml)
-    const index = buildMetadataIndex(edmx, connection.shape !== undefined ? { shape: connection.shape } : {})
+    const index = buildMetadataIndexFromModel(edmx, connection.shape !== undefined ? { shape: connection.shape } : {})
     const client = new ODataV3Client({ ...clientOptionsFromConnection(connection), metadataIndex: index })
 
     return { name, connection, edmx, index, client }

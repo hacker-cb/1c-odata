@@ -1,6 +1,5 @@
 import type { MetadataIndex } from '@1c-odata/client'
-import { schemaOfType } from '@1c-odata/client/internal'
-import { classifyEntity, type EdmxModel, tailName } from '@1c-odata/metadata'
+import { classifyEntity, type EdmxModel, schemaOfType, tailName } from '@1c-odata/client/internal'
 
 /** Pure schema-query helpers shared by the schema tools — no I/O, easy to test. */
 

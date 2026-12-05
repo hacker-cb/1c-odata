@@ -1,17 +1,10 @@
-import {
-  type DataShape,
-  DEFAULT_SHAPE,
-  type EntitySchema,
-  type FunctionSchema,
-  InvalidArgumentError,
-  type MetadataIndex,
-  type NavigationSchema,
-  type PropertySchema,
-} from '@1c-odata/client'
-import { assertShape, setOwn } from '@1c-odata/client/internal'
-import { detectValueStorage } from './analysis/value-storage.js'
-import type { EdmxModel } from './parser/ast.js'
-import { navigationTargetEnd } from './parser/edmx-parser.js'
+import { assertShape, type DataShape, DEFAULT_SHAPE } from '../connection.js'
+import { InvalidArgumentError } from '../errors.js'
+import { setOwn } from '../own-key.js'
+import type { EntitySchema, FunctionSchema, MetadataIndex, NavigationSchema, PropertySchema } from '../validate.js'
+import type { EdmxModel } from './ast.js'
+import { navigationTargetEnd, parseEdmx } from './edmx-parser.js'
+import { detectValueStorage } from './value-storage.js'
 
 /**
  * Build per-property constraint records for every EntityType + ComplexType.
@@ -267,19 +260,6 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
 }
 
 /**
- * Refuse the `filter` option 0.14 removed: untyped code — or an options object in a variable, past TypeScript's
- * excess-property check — passing it would otherwise get the full index without a word.
- */
-export function refuseRemovedFilter(opts: object, argument: string): void {
-  if ((opts as { filter?: unknown }).filter !== undefined) {
-    throw new InvalidArgumentError(
-      `${argument} was removed in 0.14: the index is always built from the whole EDMX — drop the option`,
-      { argument },
-    )
-  }
-}
-
-/**
  * Options for {@link buildMetadataIndex}.
  *
  * @public
@@ -299,21 +279,56 @@ export interface BuildMetadataIndexOptions {
 }
 
 /**
- * Build a runtime {@link MetadataIndex} from a parsed EDMX model — the one
- * code path that produces the index: `fetchMetadataIndex` and
- * `createDynamicClient` compose it after fetching `$metadata` from a live
- * base, and a caller with EDMX of its own calls it directly, to get full
- * date / Int64 / ValueStorage handling and write validation.
+ * Build a runtime {@link MetadataIndex} from EDMX text — a `$metadata`
+ * document you hold: a small fragment for tests without a live base, or a
+ * stored copy. `parseEdmx` + {@link buildMetadataIndexFromModel}, the one
+ * code path that produces the index, the one `SchemaSource` builds a live
+ * base's index with.
+ *
+ * Throws `MetadataError` for text that is no EDMX document, and
+ * `InvalidArgumentError` for anything but a string (`argument: 'edmxXml'`)
+ * or a `shape` off its list. The `filter` option 0.14 removed is refused
+ * (`argument: 'filter'`) rather than ignored.
  *
  * The result is plain JSON-serializable data — safe to cache with
- * `JSON.stringify` / `JSON.parse`.
+ * `JSON.stringify` / `JSON.parse` and revive with `parseMetadataIndex`.
+ *
+ * @example
+ * ```ts
+ * const metadataIndex = buildMetadataIndex(await readFile('fixtures/catalog.xml', 'utf8'))
+ * const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex })
+ * ```
  *
  * @public
  */
-export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
-  refuseRemovedFilter(opts, 'filter')
+export function buildMetadataIndex(edmxXml: string, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
+  if (typeof edmxXml !== 'string') {
+    throw new InvalidArgumentError('edmxXml must be EDMX text (a string) — the $metadata document', {
+      argument: 'edmxXml',
+      received: edmxXml,
+    })
+  }
+  // 0.14 removed `filter`: untyped code — or an options object in a variable, past TypeScript's
+  // excess-property check — passing it would otherwise get the full index without a word.
+  if ((opts as { filter?: unknown } | null)?.filter !== undefined) {
+    throw new InvalidArgumentError(
+      'filter was removed in 0.14: the index is always built from the whole EDMX — drop the option',
+      { argument: 'filter' },
+    )
+  }
+  return buildMetadataIndexFromModel(parseEdmx(edmxXml), opts)
+}
+
+/**
+ * Build a runtime {@link MetadataIndex} from a parsed EDMX model — the one
+ * code path that produces the index ({@link buildMetadataIndex} and the
+ * `$metadata` download compose it).
+ *
+ * Not semver-stable: reached through `@1c-odata/client/internal`.
+ */
+export function buildMetadataIndexFromModel(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
   // Read once: the shape checked is the shape persisted.
-  const given = assertShape(opts.shape, 'shape', 'BuildMetadataIndexOptions.shape')
+  const given = assertShape(opts?.shape, 'shape', 'BuildMetadataIndexOptions.shape')
   const shape: DataShape = {
     int64Mode: given?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
     dateMode: given?.dateMode ?? DEFAULT_SHAPE.dateMode,

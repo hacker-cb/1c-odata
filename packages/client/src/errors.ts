@@ -210,7 +210,7 @@ export class ParseError extends ODataError {
  * which is reserved for HTTP response-body parse failures.
  *
  * Carries a `request` {@link RequestContext} when the metadata was fetched over
- * the network (`fetchMetadataIndex`) — so a parse failure points at the base it
+ * the network (a `SchemaSource` load) — so a parse failure points at the base it
  * came from; `undefined` for a cached index.
  * @public
  */

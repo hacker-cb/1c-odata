@@ -246,7 +246,7 @@ export function assertRetryPolicy(value: unknown, argument: string): asserts val
   if (value === undefined || value === false) return
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new InvalidArgumentError(
-      `${argument} must be a RetryPolicy object or false — spread a default and tweak it: { ...DEFAULT_RETRY_POLICY, maxRetries: 5 } (@1c-odata/client), or DEFAULT_METADATA_RETRY_POLICY (@1c-odata/metadata) for a $metadata download`,
+      `${argument} must be a RetryPolicy object or false — spread a default and tweak it: { ...DEFAULT_RETRY_POLICY, maxRetries: 5 } (@1c-odata/client), or DEFAULT_METADATA_RETRY_POLICY (@1c-odata/client) for a $metadata download`,
       { argument, received: value },
     )
   }

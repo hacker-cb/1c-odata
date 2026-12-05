@@ -9,7 +9,7 @@ import {
 import { delay, HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_METADATA_RETRY_POLICY, fetchMetadataIndex, fetchMetadataXml } from '../../src/fetch.js'
+import { DEFAULT_METADATA_RETRY_POLICY, fetchMetadataIndex, fetchMetadataXml } from '../../../src/schema/fetch.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -208,6 +208,28 @@ describe('fetchMetadataXml', () => {
 })
 
 describe('fetchMetadataXml — EDMX root check', () => {
+  // A non-EDMX body goes into the error past the transport: an echo of this request's own credentials is
+  // scrubbed there, the part before and after the cut alike.
+  it("scrubs the request's own Authorization and password out of the body it quotes", async () => {
+    const header = `Basic ${Buffer.from('u:s3cret-pass').toString('base64')}`
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.text(`<html>${'x'.repeat(180)}${header} — u:s3cret-pass</html>`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    )
+    const err = (await fetchMetadataXml({
+      baseUrl: 'http://example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 's3cret-pass' }),
+    }).catch((e: unknown) => e)) as Error
+    expect(err).toBeInstanceOf(MetadataError)
+    expect(err.message).toContain('[redacted]')
+    expect(err.message).not.toContain(Buffer.from('u:s3cret-pass').toString('base64').slice(0, 12))
+    expect(err.message).not.toContain('s3cret')
+  })
+
   it('rejects a run of comments with no EDMX root at once, without backtracking (ReDoS)', async () => {
     // A lazy comment body that may cross `-->` splits N comments 2^(N-1) ways:
     // 26 took 0.25–1 s, 32 several seconds; 40 would block the event loop for
@@ -296,15 +318,6 @@ describe('fetchMetadataIndex checks the connection before any request (#333)', (
         return HttpResponse.text(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
       }),
     )
-  })
-
-  // 0.14 removed `filter`: passed from untyped code, it is refused before the download rather than ignored.
-  it('refuses the removed filter option before any request', async () => {
-    await expect(fetchMetadataIndex(conn, { filter: () => true } as never)).rejects.toMatchObject({
-      name: 'InvalidArgumentError',
-      argument: 'filter',
-    })
-    expect(requests).toBe(0)
   })
 
   it.each([
@@ -606,6 +619,7 @@ describe('fetchMetadataIndex — one reading of the connection', () => {
     const index = await fetchMetadataIndex(conn as never)
     expect(reads).toEqual({ baseUrl: 1, username: 1, password: 1, shape: 1 })
     expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
-    expect(index.shape?.int64Mode).toBe('bigint')
+    // The shape is checked as read once, and is the client's: the index carries the default one.
+    expect(index.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
   })
 })

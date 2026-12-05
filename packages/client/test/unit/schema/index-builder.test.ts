@@ -2,8 +2,8 @@ import { BasicAuth, InvalidArgumentError, ODataV3Client, parseMetadataIndex } fr
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { buildMetadataIndex } from '../../src/index-builder.js'
-import { parseEdmx } from '../../src/parser/edmx-parser.js'
+import { parseEdmx } from '../../../src/schema/edmx-parser.js'
+import { buildMetadataIndex, buildMetadataIndexFromModel } from '../../../src/schema/index-builder.js'
 
 // Not from 1С — an EDMX whose names include `__proto__`, the one key plain assignment cannot add to `{}` (#275).
 const PROTO_EDMX = `<?xml version="1.0" encoding="utf-8"?>
@@ -28,7 +28,7 @@ const PROTO_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 </edmx:Edmx>`
 
 describe('buildMetadataIndex — a name `__proto__` is an own key, never a prototype (#275)', () => {
-  const index = buildMetadataIndex(parseEdmx(PROTO_EDMX))
+  const index = buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX))
 
   it('holds a type, a property and a set named `__proto__` as own entries; the dictionaries stay plain objects', () => {
     expect(Object.keys(index.schemas)).toEqual(['__proto__', 'Catalog_X'])
@@ -75,7 +75,7 @@ describe('buildMetadataIndex — a set whose type has no schema is left out', ()
   it('lists only sets whose type `schemas` holds, and the index loads through a JSON round trip', () => {
     const model = parseEdmx(DANGLING_EDMX)
     expect(model.entityContainer.entitySets.map((s) => s.name)).toEqual(['Catalog_X', 'Foreign_Set', 'Missing_Set'])
-    const index = buildMetadataIndex(model)
+    const index = buildMetadataIndexFromModel(model)
     expect(index.entitySetToType).toEqual({ Catalog_X: 'Catalog_X' })
     expect(() => parseMetadataIndex(JSON.parse(JSON.stringify(index)))).not.toThrow()
   })
@@ -135,7 +135,7 @@ const NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 </edmx:Edmx>`
 
 describe('buildMetadataIndex — navigation properties (#283)', () => {
-  const index = buildMetadataIndex(parseEdmx(NAV_EDMX))
+  const index = buildMetadataIndexFromModel(parseEdmx(NAV_EDMX))
 
   it('records each resolvable navigation by its target local name; `collection: true` only for a `*` end', () => {
     expect(index.schemas.Document_X?.navigation).toEqual({
@@ -158,7 +158,7 @@ describe('buildMetadataIndex — navigation properties (#283)', () => {
 
   it('takes the target parseEdmx resolved — a model carrying `resolvedTargetType` without its Associations', () => {
     const model = parseEdmx(NAV_EDMX)
-    const built = buildMetadataIndex({ ...model, associations: [] })
+    const built = buildMetadataIndexFromModel({ ...model, associations: [] })
     // No Association to read a multiplicity off: a single entity.
     expect(built.schemas.Document_X?.navigation).toEqual({
       Контрагент: { type: 'Catalog_Контрагенты' },
@@ -170,12 +170,12 @@ describe('buildMetadataIndex — navigation properties (#283)', () => {
     const model = parseEdmx(NAV_EDMX)
     const doc = model.entityTypes.find((t) => t.name === 'Document_X')
     if (doc === undefined) throw new Error('fixture lacks Document_X')
-    const lastWithout = buildMetadataIndex({
+    const lastWithout = buildMetadataIndexFromModel({
       ...model,
       entityTypes: [...model.entityTypes, { ...doc, navigationProperties: [] }],
     })
     expect(lastWithout.schemas.Document_X).not.toHaveProperty('navigation')
-    const lastWith = buildMetadataIndex({
+    const lastWith = buildMetadataIndexFromModel({
       ...model,
       entityTypes: [{ ...doc, navigationProperties: [] }, ...model.entityTypes],
     })
@@ -214,7 +214,7 @@ describe('buildMetadataIndex — a ComplexType records its storages too (#290)',
 </edmx:Edmx>`
 
   it("lists a tabular part row type's ValueStorage bases, as an EntityType's", () => {
-    const index = buildMetadataIndex(parseEdmx(edmx))
+    const index = buildMetadataIndexFromModel(parseEdmx(edmx))
     expect(index.schemas.Document_X_Товары_RowType?.valueStorages).toEqual(['Параметры'])
     expect(index.schemas.Document_X).not.toHaveProperty('valueStorages')
   })
@@ -284,7 +284,7 @@ const VIRTUAL_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 
 describe('buildMetadataIndex — the row types of virtual tables (#300)', () => {
   const model = parseEdmx(VIRTUAL_EDMX)
-  const index = buildMetadataIndex(model)
+  const index = buildMetadataIndexFromModel(model)
 
   it('records each bound function returning rows of a type it holds, by set then by name, as an own key', () => {
     expect(Object.keys(index.functions ?? {})).toEqual(['InformationRegister_Курсы', 'AccumulationRegister_Товары'])
@@ -301,7 +301,7 @@ describe('buildMetadataIndex — the row types of virtual tables (#300)', () => 
 
   it('goes last, and only where there is one — an index without virtual tables has no key', () => {
     expect(Object.keys(index).at(-1)).toBe('functions')
-    expect(Object.hasOwn(buildMetadataIndex(parseEdmx(PROTO_EDMX)), 'functions')).toBe(false)
+    expect(Object.hasOwn(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX)), 'functions')).toBe(false)
   })
 
   it('passes parseMetadataIndex through a JSON round trip', () => {
@@ -473,7 +473,7 @@ const ROW_NAV_EDMX = `<?xml version="1.0" encoding="utf-8"?>
 
 describe('buildMetadataIndex — the navigations of a virtual table row (#318)', () => {
   const model = parseEdmx(ROW_NAV_EDMX)
-  const index = buildMetadataIndex(model)
+  const index = buildMetadataIndexFromModel(model)
 
   it("gives the row the record type's navigation `<X>` for each `<X>_Key` it has", () => {
     expect(index.schemas.AccumulationRegister_Товары_Balance?.navigation).toEqual({
@@ -524,7 +524,7 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
         '<Association Name="Хоз_Склад">',
         '<Association Name="Хоз_Склад2"><End Role="Begin" Type="StandardODATA.AccountingRegister_Хоз_RecordType" Multiplicity="*"/><End Role="End" Type="StandardODATA.Catalog_Нет" Multiplicity="0..1"/></Association><Association Name="Хоз_Склад">',
       )
-    const built = buildMetadataIndex(parseEdmx(xml))
+    const built = buildMetadataIndexFromModel(parseEdmx(xml))
     expect(built.schemas.AccountingRegister_Хоз_RecordType?.navigation).toHaveProperty('Склад2Dr')
     expect(built.schemas.AccountingRegister_Хоз_RecordType?.navigation).not.toHaveProperty('Склад2')
     expect(built.schemas.AccountingRegister_Хоз_Balance?.navigation).not.toHaveProperty('Склад2')
@@ -540,7 +540,7 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
   })
 
   it('gives each schema its own navigation object — one changed leaves the others as they were', () => {
-    const built = buildMetadataIndex(model)
+    const built = buildMetadataIndexFromModel(model)
     const balance = built.schemas.AccumulationRegister_Товары_Balance?.navigation
     if (balance?.Склад === undefined) throw new Error('fixture: Balance lacks Склад')
     balance.Склад.type = 'Catalog_Другая'
@@ -606,7 +606,7 @@ describe('buildMetadataIndex — shape', () => {
   ])('refuses %j', (shape, argument) => {
     let err: unknown
     try {
-      buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: shape as never })
+      buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: shape as never })
     } catch (e) {
       err = e
     }
@@ -614,21 +614,45 @@ describe('buildMetadataIndex — shape', () => {
     expect((err as InvalidArgumentError).argument).toBe(argument)
   })
 
-  // 0.14 removed `filter`: passed from untyped code, it is refused rather than ignored.
-  it('refuses the removed filter option', () => {
-    expect(() => buildMetadataIndex(parseEdmx(PROTO_EDMX), { filter: () => true } as never)).toThrow(
-      expect.objectContaining({ name: 'InvalidArgumentError', argument: 'filter' }),
-    )
-  })
-
   it('takes a valid shape, and null as none', () => {
-    expect(buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: { int64Mode: 'bigint' } }).shape).toEqual({
+    expect(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: { int64Mode: 'bigint' } }).shape).toEqual({
       int64Mode: 'bigint',
       dateMode: 'date',
     })
-    expect(buildMetadataIndex(parseEdmx(PROTO_EDMX), { shape: null as never }).shape).toEqual({
+    expect(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX), { shape: null as never }).shape).toEqual({
       int64Mode: 'number',
       dateMode: 'date',
     })
+  })
+})
+
+describe('buildMetadataIndex — from EDMX text', () => {
+  it('builds what the model path builds from the same text', () => {
+    expect(buildMetadataIndex(PROTO_EDMX)).toEqual(buildMetadataIndexFromModel(parseEdmx(PROTO_EDMX)))
+    expect(buildMetadataIndex(PROTO_EDMX, { shape: { int64Mode: 'string' } }).shape).toEqual({
+      int64Mode: 'string',
+      dateMode: 'date',
+    })
+  })
+
+  it.each([
+    ['a parsed model', parseEdmx(PROTO_EDMX)],
+    ['undefined', undefined],
+    ['a Buffer', Buffer.from(PROTO_EDMX)],
+  ])('refuses %s for the text, naming edmxXml', (_, edmxXml) => {
+    expect(() => buildMetadataIndex(edmxXml as never)).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', argument: 'edmxXml' }),
+    )
+  })
+
+  it('refuses text that is no EDMX document with MetadataError', () => {
+    expect(() => buildMetadataIndex('<html></html>')).toThrow(expect.objectContaining({ name: 'MetadataError' }))
+  })
+
+  // 0.14 removed `filter`: passed from untyped code, it is refused rather than ignored.
+  it('refuses the removed filter option', () => {
+    expect(() => buildMetadataIndex(PROTO_EDMX, { filter: () => true } as never)).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', argument: 'filter' }),
+    )
   })
 })

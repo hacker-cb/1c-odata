@@ -3,7 +3,7 @@ import { ODataError, type ODataErrorOptions } from './errors.js'
 
 /**
  * Per-property constraints of an entity or complex type. Produced by
- * `buildMetadataIndex` in `@1c-odata/metadata` (see `index-builder.ts`).
+ * `buildMetadataIndex` (see `schema/index-builder.ts`).
  *
  * @public
  */
@@ -47,9 +47,9 @@ export interface NavigationSchema {
 /**
  * Runtime schema index consumed by `ODataV3Client` for schema-driven parsing
  * and write validation. This is a structural contract — the source is not
- * specified: typically an index built at runtime from a live `$metadata`
- * (`buildMetadataIndex` / `fetchMetadataIndex` in `@1c-odata/metadata`), or
- * a revived cache entry (`parseMetadataIndex`). Keyed by EntityType *local*
+ * specified: typically an index a `SchemaSource` built from a live
+ * `$metadata`, one built from EDMX text (`buildMetadataIndex`), or a
+ * revived cache entry (`parseMetadataIndex`). Keyed by EntityType *local*
  * name (no `<schema>.` prefix).
  *
  * @public

@@ -30,8 +30,7 @@ mkdir -p "$TARS" "$SCRATCH"
 
 # pnpm rewrites each `workspace:*` to the exact local version in the tarball —
 # publishing the directory instead would ship an uninstallable manifest.
-( cd "$REPO" && pnpm --filter '@1c-odata/client' --filter '@1c-odata/metadata' \
-    --filter '@1c-odata/mcp' pack --pack-destination "$TARS" )
+( cd "$REPO" && pnpm --filter '@1c-odata/client' --filter '@1c-odata/mcp' pack --pack-destination "$TARS" )
 
 # Resolve exact tarball paths. The `mcp` glob must match a digit right after
 # `mcp-` (versions start with a digit) so it can never pick up an `mcp-<name>`
@@ -39,7 +38,6 @@ mkdir -p "$TARS" "$SCRATCH"
 # fresh dir, but be defensive so a multi-line value can't slip into the specs
 # below).
 C=$(ls "$TARS"/1c-odata-client-*.tgz | head -1)
-D=$(ls "$TARS"/1c-odata-metadata-*.tgz | head -1)
 M=$(ls "$TARS"/1c-odata-mcp-[0-9]*.tgz | head -1)
 
 # One isolated scratch install for one package: dependencies carries ONLY the
@@ -57,41 +55,33 @@ M=$(ls "$TARS"/1c-odata-mcp-[0-9]*.tgz | head -1)
 install_isolated() { # $1 = npm package name, $2 = its tarball path
   local dir="$SCRATCH/${1##*/}"
   mkdir -p "$dir"
-  ( cd "$dir" && PKG_NAME="$1" PKG_TAR="$2" TAR_C="$C" TAR_D="$D" TAR_M="$M" node -e "
+  ( cd "$dir" && PKG_NAME="$1" PKG_TAR="$2" TAR_C="$C" TAR_M="$M" node -e "
 const fs=require('fs');
 const e=process.env;
 fs.writeFileSync('package.json', JSON.stringify({
   name:'scratch', private:true, version:'0.0.0', type:'module',
   dependencies:{ [e.PKG_NAME]: 'file:'+e.PKG_TAR },
   overrides:{
-    '@1c-odata/client':'file:'+e.TAR_C,'@1c-odata/metadata':'file:'+e.TAR_D,
-    '@1c-odata/mcp':'file:'+e.TAR_M
+    '@1c-odata/client':'file:'+e.TAR_C,'@1c-odata/mcp':'file:'+e.TAR_M
   }
 }, null, 2));
 " && npm install --ignore-scripts --no-audit --no-fund )
 }
 
 install_isolated '@1c-odata/client'   "$C"
-install_isolated '@1c-odata/metadata' "$D"
 install_isolated '@1c-odata/mcp'      "$M"
 
 # Import every `exports` entrypoint from each installed tree and touch one known
 # symbol per entrypoint — a dropped dist file or a phantom dependency fails HERE,
 # at consumer-side module resolution, instead of passing green in the workspace.
 cat > "$SCRATCH/client/smoke.mjs" <<'EOF'
-const { ODataV3Client } = await import('@1c-odata/client')
+const { ODataV3Client, createClient, SchemaSource, buildMetadataIndex } = await import('@1c-odata/client')
 const { and } = await import('@1c-odata/client/filter')
 const internal = await import('@1c-odata/client/internal')
-for (const [name, value] of Object.entries({ ODataV3Client, and }))
+for (const [name, value] of Object.entries({ ODataV3Client, createClient, SchemaSource, buildMetadataIndex, and }))
   if (typeof value !== 'function') { console.error(`${name}: not a function`); process.exit(1) }
 if (Object.keys(internal).length === 0) { console.error('client/internal: empty module'); process.exit(1) }
 console.log('client imports: OK')
-EOF
-cat > "$SCRATCH/metadata/smoke.mjs" <<'EOF'
-const { createDynamicClient, parseEdmx } = await import('@1c-odata/metadata')
-for (const [name, value] of Object.entries({ createDynamicClient, parseEdmx }))
-  if (typeof value !== 'function') { console.error(`${name}: not a function`); process.exit(1) }
-console.log('metadata imports: OK')
 EOF
 cat > "$SCRATCH/mcp/smoke.mjs" <<'EOF'
 const { createMcpServer } = await import('@1c-odata/mcp')
@@ -106,7 +96,7 @@ EOF
 # and the shipped tarball keeps working. What actually
 # breaks consumers — and what this smoke owns — is the manifest/layout layer:
 # `files`, `bin`, `exports`, the `workspace:*` rewrite, and the install itself.
-for p in client metadata mcp; do
+for p in client mcp; do
   ( cd "$SCRATCH/$p" && node smoke.mjs )
 done
 

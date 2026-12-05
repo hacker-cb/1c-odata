@@ -1,4 +1,4 @@
-import { KIND_ORDER } from '@1c-odata/metadata'
+import { KIND_ORDER } from '@1c-odata/client/internal'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ReadPool } from '../connection-pool.js'
