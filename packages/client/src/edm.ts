@@ -180,15 +180,17 @@ export interface ReadScalarContext {
 export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at: string): unknown {
   const raw = v instanceof RawNumber ? v : undefined
   const value = raw !== undefined ? raw.value : v
-  if (type === 'Edm.String' || type === 'Edm.Binary' || type === 'Edm.Stream') return expect(value, 'string', type, at)
-  if (type === 'Edm.Boolean') return expect(value, 'boolean', type, at)
+  // A message quotes `v` — a number by the text it was sent as, which its value may have lost digits of (#364).
+  if (type === 'Edm.String' || type === 'Edm.Binary' || type === 'Edm.Stream')
+    return expect(value, v, 'string', type, at)
+  if (type === 'Edm.Boolean') return expect(value, v, 'boolean', type, at)
   if (type === 'Edm.Guid') {
     if (typeof value !== 'string') throw gap(at, type, v)
     // A string of another form: the field became a string, or the value is corrupt.
     if (!GUID_RE.test(value)) throw malformed(at, type, v)
     return value
   }
-  if (type === 'Edm.DateTime') return readDateTime(value, ctx.serverTimezone, at)
+  if (type === 'Edm.DateTime') return readDateTime(value, ctx.serverTimezone, at, v)
   const range = INTEGER_RANGE[type]
   if (range !== undefined) {
     // An integer by its decimal value: `5.0` is 5; `1.0000000000000001`, which JSON reads as 1, is none.
@@ -204,14 +206,16 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
   throw new ParseError(`Field ${at}: type ${type} is not supported by the client`)
 }
 
-function expect(v: unknown, kind: 'string' | 'boolean', type: string, at: string): unknown {
-  if (typeof v !== kind) throw gap(at, type, v)
+function expect(v: unknown, sent: unknown, kind: 'string' | 'boolean', type: string, at: string): unknown {
+  if (typeof v !== kind) throw gap(at, type, sent)
   return v
 }
 
-function readDateTime(v: unknown, serverTimezone: string, at: string): OneCDateTime | null {
+function readDateTime(v: unknown, serverTimezone: string, at: string, sent: unknown = v): OneCDateTime | null {
   if (typeof v !== 'string') {
-    throw new SchemaGapError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describe(v)}`, [at])
+    throw new SchemaGapError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describe(sent)}`, [
+      at,
+    ])
   }
   if (v === ONEC_EMPTY_DATE) return null
   try {
@@ -243,7 +247,7 @@ function readInt64(v: unknown, raw: RawNumber | undefined, mode: 'number' | 'big
   if (n === undefined) {
     // Another JSON type, or a number of another precision, is a type change; a string of another form is one or a
     // corrupt value.
-    const message = `Edm.Int64 field ${at}: expected a 64-bit integer string, a safe integer or null, got ${describe(v)}`
+    const message = `Edm.Int64 field ${at}: expected a 64-bit integer string, a safe integer or null, got ${describe(raw ?? v)}`
     throw new SchemaGapError(message, [at], { soft: typeof v === 'string' })
   }
   if (mode === 'string') return text
@@ -288,7 +292,9 @@ function readFractional(
         : undefined
   if (text === undefined) {
     // A Decimal's string that is no decimal text: a type change or a corrupt value; another JSON type: a type change.
-    throw type === 'Edm.Decimal' && typeof v === 'string' ? malformed(at, type, v) : gap(at, type, v)
+    throw type === 'Edm.Decimal' && typeof v === 'string'
+      ? malformed(at, type, v)
+      : gap(at, type, source !== undefined ? new RawNumber(source, v as number) : v)
   }
   if (mode === 'string') return text
   const n = typeof v === 'number' ? v : Number(text)
@@ -627,6 +633,11 @@ export function underScrub<R>(scrub: Scrub | undefined, run: () => R): R {
   }
 }
 
+/** Whether a reply is being read with credentials to scrub ({@link underScrub}). @internal */
+export function scrubActive(): boolean {
+  return replyScrub !== noScrub
+}
+
 /** `s` scrubbed by the scrub of the reply being read — before a message cuts it. @internal */
 export function scrubbed(s: string): string {
   return replyScrub(s)
@@ -634,7 +645,8 @@ export function scrubbed(s: string): string {
 
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */
 function describe(v: unknown): string {
-  if (v instanceof RawNumber) return `number ${v.source.slice(0, 50)}`
+  // A number's text is scrubbed before it is cut, as a string's is: a password of digits is a number's text too.
+  if (v instanceof RawNumber) return `number ${replyScrub(v.source).slice(0, 50)}`
   if (v === null) return 'null'
   if (v === undefined) return 'none'
   if (Array.isArray(v)) return 'an array'

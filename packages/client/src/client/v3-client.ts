@@ -185,7 +185,8 @@ export interface ReadReplyOptions {
  * `cause`) or gave no newer schema, a refreshed schema that no longer holds the
  * path, and a client with no source (built with its index alone) end in a
  * {@link SchemaMismatchError}, its message and fields scrubbed by `scrub`
- * (#364). Every `ParseError` of the reply of a write is `written: true`.
+ * (#364). Every `ParseError` of the reply of a write is `written: true` — an abort
+ * while the refresh runs among them: there it is the error's `cause`.
  *
  * @internal
  */
@@ -236,7 +237,7 @@ async function readOrRefresh<R>(
       return new ParseError(scrub(g.message), g.cause !== undefined && !leaks(g.cause, scrub) ? { cause: g.cause } : {})
     return new SchemaMismatchError(scrub(`${g.message} — ${why}`), {
       entitySet,
-      fields: g.fields.map(scrub),
+      fields: g === gap ? fields : g.fields.map(scrub),
       fingerprint: schemaFingerprint(view.metadataIndex).index,
       ...(more.offset !== undefined ? { offset: more.offset } : {}),
       ...kept,
@@ -262,8 +263,15 @@ async function readOrRefresh<R>(
       ...(signal !== undefined ? { signal } : {}),
     })
   } catch (err) {
-    // The call was aborted while it waited: its abort, as any call's — not a reply that departs.
-    if (signal?.aborted === true) throw err
+    // The call was aborted while it waited — the wait ended by its abort, not by a failed load: its abort, as any
+    // call's — not a reply that departs. Save the reply of a write 1С accepted: the abort is the cause of the error
+    // that says the write was made (`written`, in readReply), or a caller would repeat it.
+    const aborted = signal?.aborted === true && err === signal.reason
+    if (aborted && more.written === undefined) throw err
+    if (aborted) {
+      const why = 'the call was aborted while the schema refreshed'
+      throw gap.soft ? new ParseError(scrub(`${gap.message} — ${why}`), { cause: err }) : mismatch(gap, at, why, err)
+    }
     throw mismatch(gap, at, 'refreshing the schema failed', err)
   }
   if (schema.index === at.metadataIndex) {
