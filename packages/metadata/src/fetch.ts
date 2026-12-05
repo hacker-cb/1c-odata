@@ -205,6 +205,7 @@ export async function fetchMetadataIndex(
   conn: Connection,
   opts: FetchMetadataIndexOptions = {},
 ): Promise<MetadataIndex> {
+  refuseRemovedFilter(opts, 'filter')
   // What the download uses, before it — the rules of `validateConnection`
   // for the object, the root, `auth` and `shape`, an empty password allowed (a
   // user of 1С may have one): a missing `auth` or a `null` connection from
@@ -213,7 +214,6 @@ export async function fetchMetadataIndex(
   // here, so not checked: a call without it, to cache the index, still works.
   // Checked and used from one reading of `conn`: the values checked are the
   // values sent and baked in, whatever changes `conn` meanwhile (#345).
-  refuseRemovedFilter(opts, 'filter')
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
   const { baseUrl, shape } = pinned
