@@ -2,6 +2,7 @@ import { BasicAuth, ODataV3Client } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -10,6 +11,9 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(
+  withCommonSets({ sets: { InformationRegister_X: { Period: 'Edm.String', DataVersion: 'Edm.String' } } }),
+)
 
 describe('V3EntityHandle.patch', () => {
   it('PATCH partial update returns the parsed entity', async () => {
@@ -28,7 +32,7 @@ describe('V3EntityHandle.patch', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const result = await c
       .entity<{ Ref_Key: string; Code: string; DataVersion: string }>(
         'Catalog_X',
@@ -61,7 +65,7 @@ describe('V3EntityHandle.put', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c
       .entity<{ Ref_Key: string; Code: string; Description: string; DataVersion: string }>(
         'Catalog_X',
@@ -85,7 +89,7 @@ describe('V3EntityHandle.delete', () => {
         () => new HttpResponse(null, { status: 204 }),
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(c.entity('Catalog_X', '00000000-0000-0000-0000-00000000000a').delete()).resolves.toBeUndefined()
   })
 })
@@ -106,7 +110,7 @@ describe('V3EntityHandle.markForDeletion / unmarkForDeletion', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c
       .entity<{ Ref_Key: string; DeletionMark: boolean }>('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .markForDeletion()
@@ -129,7 +133,7 @@ describe('V3EntityHandle.markForDeletion / unmarkForDeletion', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c
       .entity<{ Ref_Key: string; DeletionMark: boolean }>('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .unmarkForDeletion()
@@ -152,7 +156,7 @@ describe('V3EntityHandle.withHeader', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c
       .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .withHeader('1C_OData-DataLoadMode', 'true')
@@ -173,7 +177,7 @@ describe('V3EntityHandle.withHeader', () => {
         })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c
       .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .withHeader('X-Custom-1', 'a')
@@ -190,7 +194,7 @@ describe('V3EntityHandle.withHeader', () => {
       return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: 'g' })
     }
     server.use(http.patch(/Catalog_X\(/, answer), http.post(/Catalog_X$/, answer))
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c
       .entity('Catalog_X', '00000000-0000-0000-0000-00000000000a')
       .withHeader('Authorization', 'Bearer a')
@@ -216,7 +220,7 @@ describe('V3EntityHandle — composite key per call', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const key = { Period: 'A' }
     const handle = c.entity('InformationRegister_X', key)
     await handle.delete()
@@ -238,7 +242,7 @@ describe('V3EntityHandle — composite key per call', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.entity('InformationRegister_X', key).delete({ expectVersion: 'v1' })
     expect(deleted[0]).toContain("(Period='A')")
   })
@@ -257,7 +261,7 @@ describe('V3EntityHandle — composite key per call', () => {
         return new HttpResponse(null, { status: 204 })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.entity('InformationRegister_X', { Period: period }).delete({ expectVersion: 'v1' })
     expect(urls.map((u) => u.match(/Period=datetime'([^']+)'/)?.[1])).toEqual([
       '2025-01-01T00:00:00',

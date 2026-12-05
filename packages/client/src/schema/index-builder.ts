@@ -1,6 +1,6 @@
-import { assertShape, type DataShape, DEFAULT_SHAPE } from '../connection.js'
-import { InvalidArgumentError } from '../errors.js'
+import { InvalidArgumentError, MetadataError } from '../errors.js'
 import { setOwn } from '../own-key.js'
+import { danglingReference } from '../parse-metadata-index.js'
 import type { EntitySchema, FunctionSchema, MetadataIndex, NavigationSchema, PropertySchema } from '../validate.js'
 import type { EdmxModel } from './ast.js'
 import { navigationTargetEnd, parseEdmx } from './edmx-parser.js'
@@ -38,8 +38,8 @@ function buildSchemas(model: EdmxModel): Record<string, EntitySchema> {
  * Record each EntityType's navigation properties in its schema — after every
  * schema exists, a target may come later in the EDMX. The target is the one
  * `parseEdmx` resolved (`resolvedTargetType`); only a navigation whose target
- * is a type `schemas` holds is written: one naming no schema would read
- * schema-less either way. `collection: true` where the
+ * is a type `schemas` holds is written: one naming no schema would leave the
+ * index with a reference leading nowhere. `collection: true` where the
  * target end's multiplicity is `*`; 1С declares every navigation `0..1`, so
  * none carries it. A type named twice gets the navigations of its last
  * declaration, as its schema is (`buildSchemas`). The key goes after
@@ -72,7 +72,8 @@ function addNavigation(model: EdmxModel, schemas: Record<string, EntitySchema>):
  *
  * Only sets whose type `schemas` holds: a set whose type lies in another namespace or is missing from the EDMX would name
  * a type no schema stands for, and `parseMetadataIndex` refuses such an index
- * whole. Without a schema the set reads and writes schema-less either way.
+ * whole. A set left out is refused at its first request, as any set the
+ * schema does not hold.
  */
 function buildEntitySetToType(model: EdmxModel, schemas: Record<string, EntitySchema>): Record<string, string> {
   const prefix = `${model.schemaNamespace}.`
@@ -151,8 +152,8 @@ function buildFunctions(
  * forms — the name `<X>` is the row's own `<X>_Key`, the pair a declaration —
  * so the `_Turnover` row's `BalancedAccount_Key` / `<X>Balanced_Key` and the
  * subconto tables' `Type_Key` / `ExtDimensionType…_Key` get none (no record
- * type declares `BalancedAccountDr`, nor a navigation to a subconto type), and
- * those expanded entities read schema-less. A row type two registers return,
+ * type declares `BalancedAccountDr`, nor a navigation to a subconto type): an
+ * entity expanded under such a name is a field outside the schema. A row type two registers return,
  * whose registers would give it different navigations, gets none (1С declares
  * no such type).
  */
@@ -260,25 +261,6 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
 }
 
 /**
- * Options for {@link buildMetadataIndex}.
- *
- * @public
- */
-export interface BuildMetadataIndexOptions {
-  /**
-   * Data-shape decisions. Resolved to `{ int64Mode: 'number', dateMode:
-   * 'date' }` defaults and ALWAYS persisted in the returned index — the
-   * runtime parser reads `metadataIndex.shape` to decide conversions, so an
-   * absent field would silently mean "no conversion" instead of "documented
-   * default". Checked as `validateConnection` checks a connection's `shape`:
-   * a value off its list (`int64Mode: 'BigInt'`) throws an
-   * `InvalidArgumentError` (`argument: 'shape.int64Mode'`) rather than being
-   * baked into an index `parseMetadataIndex` refuses (#345).
-   */
-  shape?: DataShape
-}
-
-/**
  * Build a runtime {@link MetadataIndex} from EDMX text — a `$metadata`
  * document you hold: a small fragment for tests without a live base, or a
  * stored copy. `parseEdmx` + {@link buildMetadataIndexFromModel}, the one
@@ -286,9 +268,10 @@ export interface BuildMetadataIndexOptions {
  * base's index with.
  *
  * Throws `MetadataError` for text that is no EDMX document, and
- * `InvalidArgumentError` for anything but a string (`argument: 'edmxXml'`)
- * or a `shape` off its list. The `filter` option 0.14 removed is refused
- * (`argument: 'filter'`) rather than ignored.
+ * `InvalidArgumentError` for anything but a string (`argument: 'edmxXml'`).
+ * The options 0.14 removed — `filter`, and `shape`, now a setting of the
+ * client (`ClientOptions.shape` / `Connection.shape`) — are refused
+ * (`argument: 'filter'` / `'shape'`) rather than ignored.
  *
  * The result is plain JSON-serializable data — safe to cache with
  * `JSON.stringify` / `JSON.parse` and revive with `parseMetadataIndex`.
@@ -301,22 +284,35 @@ export interface BuildMetadataIndexOptions {
  *
  * @public
  */
-export function buildMetadataIndex(edmxXml: string, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
+export function buildMetadataIndex(edmxXml: string): MetadataIndex {
   if (typeof edmxXml !== 'string') {
     throw new InvalidArgumentError('edmxXml must be EDMX text (a string) — the $metadata document', {
       argument: 'edmxXml',
-      received: edmxXml,
     })
   }
-  // 0.14 removed `filter`: untyped code — or an options object in a variable, past TypeScript's
-  // excess-property check — passing it would otherwise get the full index without a word.
-  if ((opts as { filter?: unknown } | null)?.filter !== undefined) {
+  // 0.14 removed the options: untyped code — or an options object in a variable — passing one would
+  // otherwise get an index built without it, and no word.
+  // biome-ignore lint/complexity/noArguments: the removed second parameter is read only to refuse it
+  refuseRemovedOptions(arguments[1])
+  return buildMetadataIndexFromModel(parseEdmx(edmxXml))
+}
+
+/** The options `buildMetadataIndex` took before 0.14, refused by name rather than ignored. */
+function refuseRemovedOptions(opts: unknown): void {
+  if (opts === undefined || opts === null || typeof opts !== 'object') return
+  const o = opts as { filter?: unknown; shape?: unknown }
+  if (o.filter !== undefined) {
     throw new InvalidArgumentError(
       'filter was removed in 0.14: the index is always built from the whole EDMX — drop the option',
       { argument: 'filter' },
     )
   }
-  return buildMetadataIndexFromModel(parseEdmx(edmxXml), opts)
+  if (o.shape !== undefined) {
+    throw new InvalidArgumentError(
+      'shape was removed from the index in 0.14: it is a setting of the client — pass it as ClientOptions.shape / Connection.shape',
+      { argument: 'shape' },
+    )
+  }
 }
 
 /**
@@ -326,25 +322,25 @@ export function buildMetadataIndex(edmxXml: string, opts: BuildMetadataIndexOpti
  *
  * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
-export function buildMetadataIndexFromModel(model: EdmxModel, opts: BuildMetadataIndexOptions = {}): MetadataIndex {
-  // Read once: the shape checked is the shape persisted.
-  const given = assertShape(opts?.shape, 'shape', 'BuildMetadataIndexOptions.shape')
-  const shape: DataShape = {
-    int64Mode: given?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
-    dateMode: given?.dateMode ?? DEFAULT_SHAPE.dateMode,
-  }
+export function buildMetadataIndexFromModel(model: EdmxModel): MetadataIndex {
   const schemas = buildSchemas(model)
   const entitySetToType = buildEntitySetToType(model, schemas)
   const index: MetadataIndex = {
     schemaNamespace: model.schemaNamespace,
     schemas,
     entitySetToType,
-    shape,
     enums: buildEnums(model),
   }
   // Last, and only where there is one.
   const functions = buildFunctions(model, schemas, entitySetToType)
   addRowNavigation(model, schemas, entitySetToType, functions)
   if (Object.keys(functions).length > 0) index.functions = functions
+  // What `parseMetadataIndex` refuses on revival is refused here: an index built is an index that loads.
+  const dangling = danglingReference(index)
+  if (dangling !== undefined) {
+    throw new MetadataError(
+      `The EDMX references a type it does not declare: ${dangling.at} is ${JSON.stringify(dangling.type)}`,
+    )
+  }
   return index
 }

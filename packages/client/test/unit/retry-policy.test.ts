@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { assertRetryPolicy } from '../../src/client/options.js'
 import { requestWithRetry } from '../../src/http/retry.js'
 import { createMswServer } from '../fixtures/msw-server.js'
+import { TEST_INDEX } from '../fixtures/schema.js'
 
 const server = createMswServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -190,7 +191,7 @@ describe('requestWithRetry checks its policy before the first attempt (#308)', (
 })
 
 describe('ODataV3Client and retry (#308)', () => {
-  const opts = { baseUrl: base, auth, serverTimezone: 'Europe/Moscow' }
+  const opts = { metadataIndex: TEST_INDEX, baseUrl: base, auth, serverTimezone: 'Europe/Moscow' }
 
   it('the constructor rejects an invalid ClientOptions.retry, naming the field', () => {
     const e = caught(() => new ODataV3Client({ ...opts, retry: { ...valid, maxRetries: Number.NaN } }))

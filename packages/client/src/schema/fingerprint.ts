@@ -8,8 +8,10 @@ import type { MetadataIndex } from '../validate.js'
  * `SchemaStore` holds: a library that builds the index differently bumps
  * it, so an old fingerprint never equals a new one by accident and an old
  * stored schema reads as a miss.
+ *
+ * 2 (0.14): the index holds no `shape` — the data shape is the client's.
  */
-export const INDEX_FORMAT_VERSION = 1
+export const INDEX_FORMAT_VERSION = 2
 
 /**
  * The fingerprint of a schema: SHA-256 (lower-case hex, 64 characters) of
@@ -17,8 +19,7 @@ export const INDEX_FORMAT_VERSION = 1
  * schema parts, the index format version written before it.
  *
  * - `index` covers `schemaNamespace`, `schemas`, `entitySetToType`, `enums`
- *   and `functions` — not `shape`, a setting of the client, no part of the
- *   schema.
+ *   and `functions` — the whole index.
  * - `sets` has one entry per entity set: the set's name, its type's name, that
  *   type's schema and the set's virtual tables (`functions`). It changes where
  *   that set's own reading changes; a complex type or a navigation target the

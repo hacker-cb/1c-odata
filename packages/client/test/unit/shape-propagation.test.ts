@@ -24,50 +24,42 @@ describe('clientOptionsFromConnection — shape propagation', () => {
   })
 })
 
-describe('parser — shape resolution from opts.shape vs metadataIndex.shape', () => {
+describe("parser — the shape is the client's, the index holds none (#367)", () => {
   // Synthetic minimal body: just the field we want to test.
   const body = JSON.stringify({
     'odata.metadata': 'http://x/$metadata#X',
     BigNum: '12345',
   })
+  const metadataIndex = {
+    schemaNamespace: 'StandardODATA',
+    schemas: { X: { properties: { BigNum: { type: 'Edm.Int64', nullable: false } } } },
+    entitySetToType: { X: 'X' },
+  }
 
-  it('uses opts.shape when provided (no metadataIndex)', () => {
+  it('applies opts.shape', () => {
     const result = parseV3Single<{ BigNum: string | number | bigint }>(body, {
       serverTimezone: 'Europe/Moscow',
+      typeHint: 'X',
+      metadataIndex,
       shape: { int64Mode: 'string', dateMode: 'date' },
     })
-    // Without metadataIndex, parser can't know BigNum is Edm.Int64, so no
-    // int64Mode applied — value stays as wire string. This test verifies
-    // opts.shape is at least accepted as a field; behavior matches no-meta.
-    expect(typeof result.BigNum).toBe('string')
+    expect(result.BigNum).toBe('12345')
+    expect(
+      parseV3Single<{ BigNum: bigint }>(body, {
+        serverTimezone: 'Europe/Moscow',
+        typeHint: 'X',
+        metadataIndex,
+        shape: { int64Mode: 'bigint' },
+      }).BigNum,
+    ).toBe(12345n)
   })
 
-  it('opts.shape takes precedence over metadataIndex.shape', () => {
+  it('reads by DEFAULT_SHAPE without opts.shape', () => {
     const result = parseV3Single<{ BigNum: string | number | bigint }>(body, {
       serverTimezone: 'Europe/Moscow',
       typeHint: 'X',
-      metadataIndex: {
-        schemaNamespace: 'StandardODATA',
-        schemas: { X: { properties: { BigNum: { type: 'Edm.Int64', nullable: false } } } },
-        entitySetToType: { X: 'X' },
-        shape: { int64Mode: 'bigint', dateMode: 'date' }, // metadataIndex says bigint
-      },
-      shape: { int64Mode: 'string', dateMode: 'date' }, // opts.shape says string — WINS
+      metadataIndex,
     })
-    expect(result.BigNum).toBe('12345') // string, not bigint
-  })
-
-  it('falls back to metadataIndex.shape when opts.shape not set', () => {
-    const result = parseV3Single<{ BigNum: string | number | bigint }>(body, {
-      serverTimezone: 'Europe/Moscow',
-      typeHint: 'X',
-      metadataIndex: {
-        schemaNamespace: 'StandardODATA',
-        schemas: { X: { properties: { BigNum: { type: 'Edm.Int64', nullable: false } } } },
-        entitySetToType: { X: 'X' },
-        shape: { int64Mode: 'bigint', dateMode: 'date' },
-      },
-    })
-    expect(result.BigNum).toBe(12345n) // bigint from metadataIndex.shape
+    expect(result.BigNum).toBe(12345)
   })
 })

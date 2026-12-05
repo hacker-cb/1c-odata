@@ -1,4 +1,4 @@
-import { BasicAuth } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -63,7 +63,7 @@ describe('ODataV3Client validateOnWrite', () => {
     expect(body).toEqual({ Ref_Key: 'g', Code: 'TOOLONG' })
   })
 
-  it('skips validation silently for entitySets not in entitySetToType', async () => {
+  it('refuses a write to an entity set outside the schema before any request (0.14: the schema is required)', async () => {
     const client = new ODataV3Client({
       baseUrl,
       auth,
@@ -71,21 +71,18 @@ describe('ODataV3Client validateOnWrite', () => {
       metadataIndex,
       validateOnWrite: true,
     })
-    let networkHit = false
-    server.use(
-      http.post(/Catalog_Unknown/, () => {
-        networkHit = true
-        return HttpResponse.json({ Ref_Key: 'g' })
-      }),
-    )
-    await client.entity<{ Ref_Key: string }>('Catalog_Unknown').create({ Ref_Key: 'g' })
-    expect(networkHit).toBe(true) // forward-compat: no schema → no validation
+    // `onUnhandledRequest: 'error'` — no request goes.
+    const e = await client
+      .entity<{ Ref_Key: string }>('Catalog_Unknown')
+      .create({ Ref_Key: 'g' })
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('entitySet')
   })
 
-  it('throws at construction when validateOnWrite: true but metadataIndex missing', () => {
-    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', validateOnWrite: true })).toThrow(
-      /metadataIndex/,
-    )
+  it('throws at construction when metadataIndex is missing, validateOnWrite or not', () => {
+    const opts = { baseUrl, auth, serverTimezone: 'Europe/Moscow', validateOnWrite: true }
+    expect(() => new ODataV3Client(opts as never)).toThrow(/metadataIndex/)
   })
 })
 

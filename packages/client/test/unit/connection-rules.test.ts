@@ -9,6 +9,7 @@ import {
   parseConnectionUrl,
 } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
+import { TEST_INDEX } from '../fixtures/schema.js'
 
 const baseUrl = 'http://example.test/odata/standard.odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
@@ -28,6 +29,7 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
     const e = caught(
       () =>
         new ODataV3Client({
+          metadataIndex: TEST_INDEX,
           baseUrl: 'http://leaked-user:leaked-pass@example.test/odata/standard.odata',
           auth,
           serverTimezone: 'Europe/Moscow',
@@ -40,24 +42,32 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
 
   it('refuses a user name alone in baseUrl', () => {
     const e = caught(
-      () => new ODataV3Client({ baseUrl: 'http://u@example.test/odata', auth, serverTimezone: 'Europe/Moscow' }),
+      () =>
+        new ODataV3Client({
+          metadataIndex: TEST_INDEX,
+          baseUrl: 'http://u@example.test/odata',
+          auth,
+          serverTimezone: 'Europe/Moscow',
+        }),
     )
     expect(e.argument).toBe('opts.baseUrl')
   })
 
   it.each(['+03:00', '+0300', '-05'])('refuses the fixed offset %j as serverTimezone', (serverTimezone) => {
-    const e = caught(() => new ODataV3Client({ baseUrl, auth, serverTimezone }))
+    const e = caught(() => new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl, auth, serverTimezone }))
     expect(e.argument).toBe('opts.serverTimezone')
     expect(e.received).toBe(serverTimezone)
     expect(e.message).toMatch(/^ClientOptions\.serverTimezone is a fixed UTC offset/)
   })
 
   it.each(['Etc/GMT-3', 'UTC', 'Asia/Novosibirsk'])('accepts the IANA name %j', (serverTimezone) => {
-    expect(() => new ODataV3Client({ baseUrl, auth, serverTimezone })).not.toThrow()
+    expect(() => new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl, auth, serverTimezone })).not.toThrow()
   })
 
   it('refuses a non-string serverTimezone', () => {
-    const e = caught(() => new ODataV3Client({ baseUrl, auth, serverTimezone: 42 as unknown as string }))
+    const e = caught(
+      () => new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl, auth, serverTimezone: 42 as unknown as string }),
+    )
     expect(e.argument).toBe('opts.serverTimezone')
     expect(e.message).toMatch(/serverTimezone is required/)
   })
@@ -70,6 +80,7 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
     const e = caught(
       () =>
         new ODataV3Client({
+          metadataIndex: TEST_INDEX,
           baseUrl,
           auth,
           serverTimezone: 'Europe/Moscow',
@@ -83,6 +94,7 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
     expect(
       () =>
         new ODataV3Client({
+          metadataIndex: TEST_INDEX,
           baseUrl,
           auth,
           serverTimezone: 'Europe/Moscow',
@@ -98,7 +110,9 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
       serverTimezone: 'Europe/Moscow',
       shape: { int64Mode: 'BigInt' as unknown as 'bigint' },
     }
-    expect(caught(() => new ODataV3Client(clientOptionsFromConnection(conn))).argument).toBe('opts.shape.int64Mode')
+    expect(
+      caught(() => new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: TEST_INDEX })).argument,
+    ).toBe('opts.shape.int64Mode')
   })
 })
 
@@ -135,6 +149,7 @@ describe('ODataV3Client constructor — what it keeps is what it checked', () =>
     const e = caught(
       () =>
         new ODataV3Client({
+          metadataIndex: TEST_INDEX,
           baseUrl,
           auth: { username: 'u', password: 'p' } as never,
           serverTimezone: 'Europe/Moscow',
@@ -148,6 +163,7 @@ describe('ODataV3Client constructor — what it keeps is what it checked', () =>
     let tzReads = 0
     let shapeReads = 0
     const opts = {
+      metadataIndex: TEST_INDEX,
       baseUrl,
       auth,
       get serverTimezone() {
@@ -163,7 +179,13 @@ describe('ODataV3Client constructor — what it keeps is what it checked', () =>
   })
 
   it('takes a null shape as none', () => {
-    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', shape: null as never })
+    const client = new ODataV3Client({
+      metadataIndex: TEST_INDEX,
+      baseUrl,
+      auth,
+      serverTimezone: 'Europe/Moscow',
+      shape: null as never,
+    })
     expect(client.shape).toBeUndefined()
   })
 })
@@ -203,7 +225,13 @@ describe('the auth header — one rule for the constructor and fetchMetadataXml'
     'the constructor refuses a header with a control character, quoting none of it — %j',
     (header) => {
       const e = caught(
-        () => new ODataV3Client({ baseUrl, auth: { scheme: 'basic', header }, serverTimezone: 'Europe/Moscow' }),
+        () =>
+          new ODataV3Client({
+            metadataIndex: TEST_INDEX,
+            baseUrl,
+            auth: { scheme: 'basic', header },
+            serverTimezone: 'Europe/Moscow',
+          }),
       )
       expect(e.argument).toBe('opts.auth')
       expect(e.message).toMatch(/control character/)
@@ -215,6 +243,7 @@ describe('the auth header — one rule for the constructor and fetchMetadataXml'
     expect(
       () =>
         new ODataV3Client({
+          metadataIndex: TEST_INDEX,
           baseUrl,
           auth: { scheme: 'basic', header: 'Basic\tabc é' },
           serverTimezone: 'Europe/Moscow',

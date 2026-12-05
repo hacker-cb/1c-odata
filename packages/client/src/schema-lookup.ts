@@ -10,26 +10,28 @@ import type { EntitySchema, MetadataIndex } from './validate.js'
  * Own keys only: `schemas` and `entitySetToType` are plain objects (a revived
  * cache, a built index, or one a caller assembled), so an
  * inherited name — `constructor`, `toString`, `__proto__` — names no entity
- * set and no type. A name the index does not hold resolves to `undefined`, and
- * the caller goes on schema-less, as it does without an index.
+ * set and no type. A name the index does not hold resolves to `undefined`:
+ * the caller decides what that is — a request refused before it goes
+ * (`query/schema-check.ts`), a reply that breaks the schema (`ParseError`) —
+ * and never reads on without a schema.
  *
  * Reached through `@1c-odata/client/internal` (the MCP schema tools look
  * names up by it too), so these functions carry no internal tag: `stripInternal`
  * would drop them from that entrypoint's types.
  */
-export function schemaOfType(index: MetadataIndex | undefined, typeName: string | undefined): EntitySchema | undefined {
-  if (index === undefined || typeName === undefined || !Object.hasOwn(index.schemas, typeName)) return undefined
+export function schemaOfType(index: MetadataIndex, typeName: string | undefined): EntitySchema | undefined {
+  if (typeName === undefined || !Object.hasOwn(index.schemas, typeName)) return undefined
   return index.schemas[typeName]
 }
 
 /**
- * The EntityType local name of `entitySet` — `undefined` without an index, for
- * a set it does not list (a virtual-table path such as
+ * The EntityType local name of `entitySet` — `undefined` for
+ * a set the index does not list (a virtual-table path such as
  * `Register_X/SliceLast()` among them: {@link typeNameOfPath} reads those), or
  * for a set whose type it holds no schema for.
  */
-export function typeNameOfSet(index: MetadataIndex | undefined, entitySet: string): string | undefined {
-  if (index === undefined || !Object.hasOwn(index.entitySetToType, entitySet)) return undefined
+export function typeNameOfSet(index: MetadataIndex, entitySet: string): string | undefined {
+  if (!Object.hasOwn(index.entitySetToType, entitySet)) return undefined
   const typeName = index.entitySetToType[entitySet]
   return schemaOfType(index, typeName) !== undefined ? typeName : undefined
 }
@@ -37,7 +39,7 @@ export function typeNameOfSet(index: MetadataIndex | undefined, entitySet: strin
 /**
  * The EntityType schema of `entitySet` — {@link typeNameOfSet}, then its schema.
  */
-export function schemaOfSet(index: MetadataIndex | undefined, entitySet: string): EntitySchema | undefined {
+export function schemaOfSet(index: MetadataIndex, entitySet: string): EntitySchema | undefined {
   return schemaOfType(index, typeNameOfSet(index, entitySet))
 }
 
@@ -49,13 +51,13 @@ export function schemaOfSet(index: MetadataIndex | undefined, entitySet: string)
  * literals holding anything — by {@link typeNameOfFunction} (#300).
  * `undefined` for a path of any other shape (a segment after the call among
  * them), and wherever `typeNameOfFunction` answers it; a non-string path names
- * nothing either. The caller then reads schema-less, as it did.
+ * nothing either.
  */
-export function typeNameOfPath(index: MetadataIndex | undefined, path: string): string | undefined {
+export function typeNameOfPath(index: MetadataIndex, path: string): string | undefined {
   if (typeof path !== 'string') return undefined
   const slash = path.indexOf('/')
   // A path an index lists as a set whole stays its set's, a slash in it or not.
-  if (slash < 0 || (index !== undefined && Object.hasOwn(index.entitySetToType, path))) {
+  if (slash < 0 || Object.hasOwn(index.entitySetToType, path)) {
     return typeNameOfSet(index, path)
   }
   const fn = functionOfPath(path.slice(slash + 1))
@@ -65,16 +67,11 @@ export function typeNameOfPath(index: MetadataIndex | undefined, path: string): 
 /**
  * The type of the rows the read function `fn` bound to `entitySet` returns —
  * `MetadataIndex.functions` — where the index holds a schema for it.
- * `undefined` without an index, for a function it does not record (an index
- * built before it recorded them among them), or a row type it holds no schema
- * for. Own keys only, as everywhere here.
+ * `undefined` for a function the index does not record, or a row type it
+ * holds no schema for. Own keys only, as everywhere here.
  */
-export function typeNameOfFunction(
-  index: MetadataIndex | undefined,
-  entitySet: string,
-  fn: string,
-): string | undefined {
-  const functions: unknown = index?.functions
+export function typeNameOfFunction(index: MetadataIndex, entitySet: string, fn: string): string | undefined {
+  const functions: unknown = index.functions
   if (typeof functions !== 'object' || functions === null || !Object.hasOwn(functions, entitySet)) return undefined
   const fns: unknown = (functions as Record<string, unknown>)[entitySet]
   if (typeof fns !== 'object' || fns === null || !Object.hasOwn(fns, fn)) return undefined
@@ -117,7 +114,7 @@ function functionOfPath(rest: string): string | undefined {
  * The schema of the rows a read path returns — {@link typeNameOfPath}, then
  * its schema.
  */
-export function schemaOfPath(index: MetadataIndex | undefined, path: string): EntitySchema | undefined {
+export function schemaOfPath(index: MetadataIndex, path: string): EntitySchema | undefined {
   return schemaOfType(index, typeNameOfPath(index, path))
 }
 
@@ -125,11 +122,10 @@ export function schemaOfPath(index: MetadataIndex | undefined, path: string): En
  * The local type name a declared property type refers to — `<ns>.Foo` or
  * `Collection(<ns>.Foo)` → `Foo` — where the index holds a schema for it.
  * `undefined` for a primitive (`Edm.*`, `Collection(Edm.*)`), or a type absent
- * from the index: the caller then reads the value schema-less rather than with
- * another type's schema.
+ * from the index — never another type's schema.
  */
-export function typeNameOfRef(index: MetadataIndex | undefined, typeRef: string | undefined): string | undefined {
-  if (index === undefined || typeRef === undefined) return undefined
+export function typeNameOfRef(index: MetadataIndex, typeRef: string | undefined): string | undefined {
+  if (typeRef === undefined) return undefined
   let t = typeRef
   if (t.startsWith('Collection(') && t.endsWith(')')) t = t.slice('Collection('.length, -1)
   if (t.startsWith('Edm.')) return undefined
@@ -142,20 +138,18 @@ export function typeNameOfRef(index: MetadataIndex | undefined, typeRef: string 
  * The schema a declared property type refers to — {@link typeNameOfRef}, then
  * its schema.
  */
-export function schemaOfRef(index: MetadataIndex | undefined, typeRef: string | undefined): EntitySchema | undefined {
+export function schemaOfRef(index: MetadataIndex, typeRef: string | undefined): EntitySchema | undefined {
   return schemaOfType(index, typeNameOfRef(index, typeRef))
 }
 
 /**
  * The local type name the navigation property `name` of `schema` brings on
  * `$expand`, where the index holds a schema for it — own keys only, as
- * everywhere here. `undefined` without one, for a name the schema does not
- * list as a navigation (an index built before navigations were recorded
- * among them), or for a target the index holds no schema for: the caller then
- * reads the expanded value schema-less.
+ * everywhere here. `undefined` for a name the schema does not list as a
+ * navigation, or for a target the index holds no schema for.
  */
 export function typeNameOfNavigation(
-  index: MetadataIndex | undefined,
+  index: MetadataIndex,
   schema: EntitySchema | undefined,
   name: string,
 ): string | undefined {
@@ -172,7 +166,7 @@ export function typeNameOfNavigation(
  * `undefined` where it is neither. Own keys only, as everywhere here.
  */
 export function schemaOfSegment(
-  index: MetadataIndex | undefined,
+  index: MetadataIndex,
   schema: EntitySchema | undefined,
   segment: string,
 ): EntitySchema | undefined {
@@ -211,7 +205,7 @@ export function isCompositeReference(schema: EntitySchema | undefined, name: str
  * (#302). `undefined` otherwise.
  */
 export function schemaOfCompositeType(
-  index: MetadataIndex | undefined,
+  index: MetadataIndex,
   schema: EntitySchema | undefined,
   reference: string,
   typeSegment: string | undefined,
@@ -229,7 +223,7 @@ export function schemaOfCompositeType(
  * where a segment leads nowhere the index knows.
  */
 export function schemaOfPathSegments(
-  index: MetadataIndex | undefined,
+  index: MetadataIndex,
   schema: EntitySchema | undefined,
   segments: readonly string[],
 ): EntitySchema | undefined {

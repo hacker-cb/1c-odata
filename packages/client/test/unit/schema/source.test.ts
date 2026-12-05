@@ -107,11 +107,11 @@ describe('SchemaSource.get', () => {
     expect(c).toBe(a)
   })
 
-  it('builds the index with the default shape: a connection shape is no part of the schema', async () => {
+  it('builds the index without a shape: a connection shape is no part of the schema (#367)', async () => {
     stub()
     const schemas = source()
     const a = await schemas.get({ ...conn, shape: { int64Mode: 'string' } })
-    expect(a.index.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+    expect(a.index).not.toHaveProperty('shape')
     expect(await schemas.get(conn)).toBe(a)
   })
 

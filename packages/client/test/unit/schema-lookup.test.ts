@@ -2,9 +2,10 @@
 // naming an inherited key (`constructor`, `toString`) for a type reaches the
 // reader as `Object` through a plain lookup, and the first field of a row then
 // fails with a TypeError. Load rejects such an index; every lookup, on read,
-// write and in the filter DSL, treats the name as one the index does not hold.
-import { BasicAuth } from '@1c-odata/client'
-import { HttpResponse, http } from 'msw'
+// write and in the filter DSL, treats the name as one the index does not hold —
+// since 0.14 (#367) a request refused, a reply a ParseError, never a read without
+// a schema.
+import { BasicAuth, InvalidArgumentError, ParseError } from '@1c-odata/client'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MetadataError } from '../../src/errors.js'
@@ -78,13 +79,11 @@ describe('schema-lookup', () => {
     expect(schemaOfSet(odd, 'Catalog_Y')).toBeUndefined()
   })
 
-  it('a primitive, an absent type, or no index resolves to nothing', () => {
+  it('a primitive or an absent type resolves to nothing', () => {
     expect(typeNameOfRef(index, 'Edm.String')).toBeUndefined()
     expect(typeNameOfRef(index, 'Collection(Edm.String)')).toBeUndefined()
     expect(typeNameOfRef(index, 'StandardODATA.Catalog_Нет')).toBeUndefined()
     expect(typeNameOfRef(index, undefined)).toBeUndefined()
-    expect(typeNameOfRef(undefined, 'StandardODATA.Catalog_X')).toBeUndefined()
-    expect(schemaOfSet(undefined, 'Catalog_X')).toBeUndefined()
     expect(schemaOfType(index, undefined)).toBeUndefined()
   })
 })
@@ -103,13 +102,12 @@ describe('typeNameOfNavigation (#283)', () => {
     expect(typeNameOfNavigation(index, schema, 'Строка')).toBe('Catalog_X_Товары')
   })
 
-  it('answers undefined for a name it does not list, an inherited one, a dangling or inherited target, no index', () => {
+  it('answers undefined for a name it does not list, an inherited one, a dangling or inherited target', () => {
     expect(typeNameOfNavigation(index, schema, 'Другая')).toBeUndefined()
     expect(typeNameOfNavigation(index, schema, 'constructor')).toBeUndefined()
     expect(typeNameOfNavigation(index, schema, 'Висячая')).toBeUndefined()
     expect(typeNameOfNavigation(index, schema, 'Унаследованная')).toBeUndefined()
     expect(typeNameOfNavigation(index, { properties: {} }, 'Строка')).toBeUndefined()
-    expect(typeNameOfNavigation(undefined, schema, 'Строка')).toBeUndefined()
   })
 })
 
@@ -131,52 +129,60 @@ describe('parseMetadataIndex refuses a set whose type schemas does not hold', ()
   })
 
   it('takes an index whose every set names a type it holds', () => {
+    // `index` types two properties by inherited keys — no load lets those through (#367): drop them here.
     const data = JSON.parse(JSON.stringify(index))
+    delete data.schemas.Catalog_X.properties.Битые
+    delete data.schemas.Catalog_X.properties.Вложенный
     expect(parseMetadataIndex(data).entitySetToType).toEqual({ Catalog_X: 'Catalog_X' })
+  })
+
+  it('refuses a property typed by an inherited key (#367)', () => {
+    const data = JSON.parse(JSON.stringify(index))
+    expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(
+      'Invalid metadata at cache.json $.schemas.Catalog_X.properties.Битые.type: type "Collection(StandardODATA.constructor)" is not in $.schemas',
+    )
   })
 })
 
-describe('an index that names an inherited key reads schema-less, not with a TypeError', () => {
+describe('an index that names an inherited key refuses, not with a TypeError (#367)', () => {
   const client = { serverTimezone: 'UTC', metadataIndex: odd }
   const entity = { Ref_Key: 'k', Сумма: '5', Дата: '2024-01-02T03:04:05' }
 
-  it('parseOptsFor gives no typeHint for such a set', () => {
-    expect(parseOptsFor(client, 'Catalog_X').typeHint).toBeUndefined()
-    expect(parseOptsFor(client, 'constructor').typeHint).toBeUndefined()
+  it('parseOptsFor refuses such a set — no read goes without a schema', () => {
+    expect(() => parseOptsFor(client, 'Catalog_X')).toThrow(InvalidArgumentError)
+    expect(() => parseOptsFor(client, 'Catalog_Y')).toThrow(InvalidArgumentError)
+    expect(() => parseOptsFor(client, 'constructor')).toThrow(InvalidArgumentError)
   })
 
-  it('a collection and a single entity parse as without an index', () => {
-    const body = JSON.stringify({ 'odata.metadata': 'm', value: [entity] })
-    const [r] = parseV3Collection<Record<string, unknown>>(body, parseOptsFor(client, 'Catalog_X')).value
-    // Schema-less: Int64 stays a string, the date is found by its shape.
-    expect(r?.Сумма).toBe('5')
-    expect(r?.Дата).toBeInstanceOf(Date)
-    const one = parseV3Single<Record<string, unknown>>(JSON.stringify(entity), parseOptsFor(client, 'Catalog_Y'))
-    expect(one.Сумма).toBe('5')
-  })
-
-  it('a typeHint passed straight in that names an inherited key is no schema', () => {
+  it('a typeHint passed straight in that names an inherited key is no schema — a ParseError', () => {
     const body = JSON.stringify({ value: [entity] })
     const opts = { serverTimezone: 'UTC', metadataIndex: index, typeHint: 'constructor' }
-    expect(parseV3Collection<Record<string, unknown>>(body, opts).value[0]?.Сумма).toBe('5')
+    expect(() => parseV3Collection<Record<string, unknown>>(body, opts)).toThrow(
+      new ParseError('Field value[0]: no schema for its type constructor'),
+    )
+    expect(() => parseV3Single(JSON.stringify(entity), opts)).toThrow(
+      new ParseError('The reply: no schema for its type constructor'),
+    )
   })
 
-  it('a nested value typed by an inherited key parses schema-less', () => {
-    const body = JSON.stringify({
-      value: [{ Сумма: '7', Битые: [{ Сумма: '1' }], Вложенный: { Сумма: '2' }, Товары: [{ Сумма: '3' }] }],
-    })
-    const [r] = parseV3Collection<Record<string, unknown>>(
-      body,
-      parseOptsFor({ ...client, metadataIndex: index }, 'Catalog_X'),
-    ).value
+  it('a nested value typed by an inherited key is a ParseError naming it; a row type the index holds reads by its schema', () => {
+    const read = (row: Record<string, unknown>) =>
+      parseV3Collection<Record<string, unknown>>(
+        JSON.stringify({ value: [row] }),
+        parseOptsFor({ ...client, metadataIndex: index }, 'Catalog_X'),
+      ).value
+    expect(() => read({ Битые: [{ Сумма: '1' }] })).toThrow(
+      new ParseError('Field value[0].Битые[0]: no schema for its type StandardODATA.constructor'),
+    )
+    expect(() => read({ Вложенный: { Сумма: '2' } })).toThrow(
+      new ParseError('Field value[0].Вложенный: no schema for its type StandardODATA.toString'),
+    )
+    const [r] = read({ Сумма: '7', Товары: [{ Сумма: '3' }] })
     expect(r?.Сумма).toBe(7)
-    expect(r?.Битые).toEqual([{ Сумма: '1' }])
-    expect(r?.Вложенный).toEqual({ Сумма: '2' })
-    // A row type the index holds still reads with its own schema.
     expect(r?.Товары).toEqual([{ Сумма: 3 }])
   })
 
-  it('the write transform writes a nested value typed by an inherited key as without an index', () => {
+  it('the write transform guesses no type for a nested value typed by an inherited key — the serializer refuses it', () => {
     const d = new Date(Date.UTC(2024, 0, 2, 3, 4, 5))
     const out = transformDatesToWire(
       {
@@ -190,11 +196,11 @@ describe('an index that names an inherited key reads schema-less, not with a Typ
       index,
       'date',
     )
-    // Schema-less: a Date is found by value, in the server's zone; a null stays null.
+    // No schema for Битые / Вложенный: left as given, no Date found by value; the row type the index holds converts.
     expect(out).toEqual({
       Дата: '2024-01-02T06:04:05',
-      Битые: [{ Дата: '2024-01-02T06:04:05', Код: 'x' }],
-      Вложенный: { Дата: '2024-01-02T06:04:05', Код: 'y' },
+      Битые: [{ Дата: d, Код: 'x' }],
+      Вложенный: { Дата: d, Код: 'y' },
       Товары: [{ Дата: '2024-01-02T06:04:05', Сумма: null }],
     })
   })
@@ -229,26 +235,13 @@ describe('the client over such an index', () => {
     validateOnWrite: true,
   })
   const G = '8af68945-1c2d-11ef-9b6a-00155d102d01'
-  const wire = { Ref_Key: G, Сумма: '5' }
 
-  it('reads a collection and an entity', async () => {
-    server.use(
-      http.get(/Catalog_X\(/, () => HttpResponse.json(wire)),
-      http.get(/Catalog_X/, () => HttpResponse.json({ value: [wire] })),
-    )
-    await expect(client.query('Catalog_X').get()).resolves.toMatchObject({ value: [wire] })
-    await expect(client.entity('Catalog_X', G).get()).resolves.toMatchObject(wire)
+  it('refuses to read a set typed by an inherited key before any request', async () => {
+    await expect(client.query('Catalog_X').get()).rejects.toThrow(InvalidArgumentError)
+    await expect(client.entity('Catalog_X', G).get()).rejects.toThrow(InvalidArgumentError)
   })
 
-  it('writes without validating against Object', async () => {
-    let body: unknown
-    server.use(
-      http.post(/Catalog_X/, async ({ request }) => {
-        body = await request.json()
-        return HttpResponse.json(wire)
-      }),
-    )
-    await expect(client.entity('Catalog_X').create({ Сумма: '5' })).resolves.toMatchObject(wire)
-    expect(body).toEqual({ Сумма: '5' })
+  it('refuses to write it — never validating against Object', async () => {
+    await expect(client.entity('Catalog_X').create({ Сумма: '5' })).rejects.toThrow(InvalidArgumentError)
   })
 })

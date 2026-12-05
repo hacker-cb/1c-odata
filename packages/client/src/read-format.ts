@@ -27,8 +27,8 @@ export interface ReadShape {
  * in the root and a `<Nav>@navigationLinkUrl` per navigation in each row, both
  * dropped by the parser — measured at +5–45 % on sets with storages and up to
  * +130 % on registers, which is why it is asked for only where a storage is in
- * the reply. Without an index, or for a type it does not hold (a register
- * virtual table among them): {@link NOMETADATA_JSON}.
+ * the reply. `root` is the schema of the rows read — the one
+ * `requirePathSchema` found for the path.
  *
  * A storage is in the reply where an entity of it comes back with one:
  * - the row, where its type has a storage and the `$select` is empty, holds
@@ -50,13 +50,7 @@ export interface ReadShape {
  * Where it is unclear whether 1С sends a storage, the heavier format is asked
  * for: it costs bytes, the other costs the field.
  */
-export function readFormat(
-  index: MetadataIndex | undefined,
-  typeName: string | undefined,
-  shape: ReadShape = {},
-): string {
-  const root = schemaOfType(index, typeName)
-  if (index === undefined || root === undefined) return NOMETADATA_JSON
+export function readFormat(index: MetadataIndex, root: EntitySchema, shape: ReadShape = {}): string {
   const select = names(shape.select)
   if (carriesStorage(index, root, select, '')) return MINIMALMETADATA_JSON
   for (const path of names(shape.expand)) {
@@ -183,22 +177,19 @@ function names(list: readonly string[] | undefined): readonly string[] {
  * composite type (`Договор/Document_X/Файл`, #302), or of a tabular part's rows
  * (`Товары/Файл`, #290), as its two halves
  * (`Файл_Base64Data`, `Файл_Type`), since 1С returns a storage only as those;
- * a name not repeated. Codegen declares the base alone, so a typed `select`
- * names it. Where an `$expand` path goes through a reference of composite type
+ * a name not repeated. Where an `$expand` path goes through a reference of composite type
  * (`Договор/Document_X/…`), the reference's `<P>_Type` joins a `$select` that
  * neither names it nor keeps its owner whole: the row's `<P>_Type` is the one
  * word on the type of the entity under `<P>_Expanded` (#302). `undefined` — the
- * names go as given — without an index, for a type it does not hold, or where
- * nothing but separators was selected.
+ * names go as given — where nothing but separators was selected. `root` is the
+ * schema of the rows read.
  */
 export function wireSelect(
-  index: MetadataIndex | undefined,
-  typeName: string | undefined,
+  index: MetadataIndex,
+  root: EntitySchema,
   select: readonly string[] | undefined,
   expand?: readonly string[] | undefined,
 ): readonly string[] | undefined {
-  const root = schemaOfType(index, typeName)
-  if (index === undefined || root === undefined) return undefined
   const out: string[] = []
   const seen = new Set<string>()
   const add = (n: string): void => {

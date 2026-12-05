@@ -3,6 +3,7 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildFunctionUrl, serializeArgs } from '../../src/functions.js'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 describe('serializeArgs', () => {
   it('quotes string values (Cyrillic + spaces percent-encoded at wire level)', () => {
@@ -171,8 +172,24 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Document_РТУ: { Ref_Key: 'Edm.Guid' },
+      AccumulationRegister_X: { Recorder: 'Edm.String' },
+      InformationRegister_X: { Period: 'Edm.DateTime' },
+      InformationRegister_Y: { Period: 'Edm.DateTime' },
+    },
+    entities: { AccumulationRegister_X_Balance: { Количество: 'Edm.Double', Period: 'Edm.DateTime' } },
+    functions: {
+      AccumulationRegister_X: { Balance: 'AccumulationRegister_X_Balance' },
+      InformationRegister_X: { SliceLast: 'InformationRegister_X' },
+      InformationRegister_Y: { SliceLast: 'InformationRegister_Y' },
+    },
+  }),
+)
 
-// Codegen-style Functions shape: write FIs return Promise<void> (and gain
+// A Functions interface of the caller's own: write FIs return Promise<void> (and gain
 // `ref` via WithInstanceRef), read FIs return Promise<unknown>. Tests that
 // exercise the untyped default keep constructing the client without it.
 interface TestFunctions {
@@ -183,7 +200,7 @@ interface TestFunctions {
 }
 
 function makeTypedClient(): ODataV3Client<TestFunctions> {
-  return new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+  return new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
 }
 
 describe('client.functions runtime Proxy', () => {
@@ -251,7 +268,7 @@ describe('client.functions Proxy — defensive against thenable probe', () => {
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     // This MUST not hang and MUST not trigger any HTTP call
     const result = await c.functions.SomeSet
     expect(result).toBeDefined()
@@ -259,7 +276,7 @@ describe('client.functions Proxy — defensive against thenable probe', () => {
   }, 5_000)
 
   it('c.functions.<Set>.then is undefined (not thenable)', () => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     expect((c.functions.X as unknown as { then?: unknown }).then).toBeUndefined()
   })
 })

@@ -2,8 +2,8 @@
 
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
+import { requirePathSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { typeNameOfFunction } from '../schema-lookup.js'
 import { NOMETADATA_JSON, qp } from '../url-builder.js'
 import type { ODataV3Client } from './v3-client.js'
 
@@ -54,6 +54,8 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 )
                 // Heuristic: ref present → POST (write FI); absent → GET (read FI).
                 if (ref !== undefined) {
+                  // A write function of an entity: its set must be one the schema holds, as for every write.
+                  requirePathSchema(client.metadataIndex, entitySet)
                   const raw = await client.transportPost(url, undefined, {}, entitySet)
                   refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
                   return undefined
@@ -62,11 +64,11 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // that brings a ValueStorage's `_Type` where that type has one (#289) — in the URL as well as in
                 // `Accept`, as a query's is.
                 const index = client.metadataIndex
-                const format = readFormat(index, typeNameOfFunction(index, entitySet, funcName))
+                const path = `${entitySet}/${funcName}`
+                const format = readFormat(index, requirePathSchema(index, path).schema)
                 const read =
                   format === NOMETADATA_JSON ? url : `${url}${url.includes('?') ? '&' : '?'}${qp('$format', format)}`
                 const raw = await client.transportGet(read, {}, format)
-                const path = `${entitySet}/${funcName}`
                 // Route through `parseV3Collection` so Edm.DateTime strings
                 // become `Date` instances and the 1С `0001-01-01T00:00:00`
                 // empty-date sentinel becomes `null`. All 12 canonical read

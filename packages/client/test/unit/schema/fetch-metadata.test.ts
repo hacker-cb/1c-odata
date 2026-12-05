@@ -619,7 +619,7 @@ describe('fetchMetadataIndex — one reading of the connection', () => {
     const index = await fetchMetadataIndex(conn as never)
     expect(reads).toEqual({ baseUrl: 1, username: 1, password: 1, shape: 1 })
     expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
-    // The shape is checked as read once, and is the client's: the index carries the default one.
-    expect(index.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+    // The shape is checked as read once, and is the client's: the index carries none (#367).
+    expect(index).not.toHaveProperty('shape')
   })
 })

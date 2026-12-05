@@ -188,7 +188,7 @@ interface Load {
  *   to any caller of its root and user name without asking 1С: the password
  *   is checked by the client's first request, not here.
  *
- * The index is built with the default data shape; a client applies its own
+ * The index holds no data shape; a client applies its own
  * (`clientOptionsFromConnection` carries the connection's `shape`), so
  * clients of one base with different shapes share one schema.
  *

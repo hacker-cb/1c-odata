@@ -1,6 +1,7 @@
 import { BasicAuth, InvalidArgumentError, normalizeBaseUrl, ODataV3Client, parseConnectionUrl } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { assertServiceRoot } from '../../src/connection.js'
+import { TEST_INDEX } from '../fixtures/schema.js'
 
 // #309: every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to
 // the service root as a string, so a query or fragment there would come before it.
@@ -102,7 +103,7 @@ describe('assertServiceRoot — not a service root (#320)', () => {
 
 describe('ODataV3Client constructor', () => {
   it.each(['http://h/odata/standard.odata?x=1', 'http://h/odata/standard.odata#f'])('refuses baseUrl %s', (baseUrl) => {
-    const e = caught(() => new ODataV3Client({ baseUrl, auth, serverTimezone }))
+    const e = caught(() => new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl, auth, serverTimezone }))
     expect(e.argument).toBe('opts.baseUrl')
   })
 
@@ -112,15 +113,18 @@ describe('ODataV3Client constructor', () => {
     ['ftp://h/odata/standard.odata', /http: or https:/],
     ['h/odata/standard.odata', /not a valid URL/],
   ])('refuses baseUrl %j at construction (#320)', (baseUrl, message) => {
-    const e = caught(() => new ODataV3Client({ baseUrl: baseUrl as string, auth, serverTimezone }))
+    const e = caught(
+      () => new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl: baseUrl as string, auth, serverTimezone }),
+    )
     expect(e.argument).toBe('opts.baseUrl')
     expect(e.message).toMatch(message)
   })
 
   it('accepts a bare service root, a trailing slash included', () => {
-    expect(new ODataV3Client({ baseUrl: 'http://h/odata/standard.odata/', auth, serverTimezone }).baseUrl).toBe(
-      'http://h/odata/standard.odata',
-    )
+    expect(
+      new ODataV3Client({ metadataIndex: TEST_INDEX, baseUrl: 'http://h/odata/standard.odata/', auth, serverTimezone })
+        .baseUrl,
+    ).toBe('http://h/odata/standard.odata')
   })
 })
 

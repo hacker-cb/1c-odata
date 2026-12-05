@@ -4,66 +4,52 @@ import { type DataShape, DEFAULT_SHAPE } from './connection.js'
 import { InvalidArgumentError, ParseError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
-import {
-  isCompositeReference,
-  schemaOfType,
-  typeNameOfNavigation,
-  typeNameOfPath,
-  typeNameOfRef,
-} from './schema-lookup.js'
+import { requirePathSchema } from './query/schema-check.js'
+import { isCompositeReference, schemaOfType, typeNameOfRef } from './schema-lookup.js'
 import { parseInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
-import type { EntitySchema, MetadataIndex } from './validate.js'
+import type { EntitySchema, MetadataIndex, NavigationSchema, PropertySchema } from './validate.js'
 
 export interface ParseOptions {
   serverTimezone: string
-  /** EntityType local name (e.g. `Catalog_X`) — drives schema lookup. */
-  typeHint?: string
+  /** EntityType local name of the rows (e.g. `Catalog_X`) — the schema every value is read by. */
+  typeHint: string
   /** Schema index — built from `$metadata` or revived from a cache. */
-  metadataIndex?: MetadataIndex
+  metadataIndex: MetadataIndex
   /**
-   * Resolved shape. Populated by `parseOptsFor` with `opts.shape ??
-   * metadataIndex?.shape` precedence. `mapEntity`/`mapValue` fall back to
-   * `metadataIndex?.shape` for direct callers that bypass `parseOptsFor`.
+   * The client's data shape (`ClientOptions.shape`); absent — `DEFAULT_SHAPE`.
    *
    * @internal
    */
-  shape?: DataShape
+  shape?: DataShape | undefined
 }
 
 /**
  * Build `ParseOptions` for a parser call from a V3 client + read-path context.
- * Centralises the conditional spread idiom that previously appeared at 7 call
- * sites (now distributed across `client/v3-query.ts`, `client/v3-handles.ts`,
- * `client/v3-functions-proxy.ts`, and `register.ts`). `path` is an entity set,
- * or a virtual table of one (`<Set>/<Function>(…)`): its rows are typed by
- * the function's row type (`MetadataIndex.functions`, #300) — the set's own
- * type for `SliceLast` / `SliceFirst`, `<type>_Balance` and the like for the
- * others — and read schema-less where the index does not record it.
+ * `path` is an entity set, or a virtual table of one (`<Set>/<Function>(…)`):
+ * its rows are typed by the function's row type (`MetadataIndex.functions`,
+ * #300) — the set's own type for `SliceLast` / `SliceFirst`, `<type>_Balance`
+ * and the like for the others. A path the index holds no type for is the
+ * `InvalidArgumentError` of {@link requirePathSchema} — the check every read
+ * already made before its request.
  *
  * `client` is typed structurally (not as `ODataV3Client<unknown>`) so the
  * helper is callable with plain object literals from unit tests, AND so
  * `parser.ts` does not need to import the v3 client (which would create a
  * `parser.ts ↔ client/v3-*` cycle).
  *
- * NB on `metadataIndex?: MetadataIndex | undefined`: the explicit `| undefined`
- * is required (not just `?: MetadataIndex`) so callers can pass through a
- * value-or-undefined source like `ODataV3Client.metadataIndex` directly under
- * `exactOptionalPropertyTypes: true`. Do not "simplify" it back.
- *
  * @internal
  */
 export function parseOptsFor(
-  client: { serverTimezone: string; metadataIndex?: MetadataIndex | undefined; shape?: DataShape | undefined },
+  client: { serverTimezone: string; metadataIndex: MetadataIndex; shape?: DataShape | undefined },
   path: string,
 ): ParseOptions {
-  const typeHint = typeNameOfPath(client.metadataIndex, path)
-  const shape = client.shape ?? client.metadataIndex?.shape
+  const { typeName } = requirePathSchema(client.metadataIndex, path)
   return {
     serverTimezone: client.serverTimezone,
-    ...(typeHint !== undefined ? { typeHint } : {}),
-    ...(client.metadataIndex !== undefined ? { metadataIndex: client.metadataIndex } : {}),
-    ...(shape !== undefined ? { shape } : {}),
+    typeHint: typeName,
+    metadataIndex: client.metadataIndex,
+    ...(client.shape !== undefined ? { shape: client.shape } : {}),
   }
 }
 
@@ -73,8 +59,6 @@ export interface CollectionResult<T> {
   count?: number
 }
 
-const DATETIME_FIELD = /^(?:\d{4})-(?:\d{2})-(?:\d{2})T(?:\d{2}):(?:\d{2}):(?:\d{2})(?:\.\d+)?$/
-
 /** The suffix of the annotation `minimalmetadata` adds per navigation property of a row. */
 const NAVIGATION_LINK = '@navigationLinkUrl'
 
@@ -82,16 +66,25 @@ const NAVIGATION_LINK = '@navigationLinkUrl'
 const INT64_WIRE = /^-?\d+$/
 
 /**
- * Parse a V3 collection response. Maps (in `dateMode='date'`, the default):
+ * Parse a V3 collection response. Every value is read by the type the schema
+ * declares for it — never by what it looks like. Maps (in `dateMode='date'`,
+ * the default):
  *   - `odata.count` (string in 1С) → `number`
  *   - `Edm.DateTime` strings → `Date` via `parseInZone(v, opts.serverTimezone)`,
  *     except sentinel `0001-01-01T00:00:00` → `null` (sentinel check runs first)
  *   - `<Nav>@navigationLinkUrl` annotations (a `minimalmetadata` reply's) are dropped
- *   - When `metadataIndex` + `typeHint` present: Edm.Int64 → bigint/number per
- *     `shape.int64Mode` (a value that is neither null, a decimal integer
- *     string within the 64-bit range nor a safe-integer JSON number is a
- *     `ParseError` in both, untouched in `'string'`); a ValueStorage pair → ValueStorage object (or null on
- *     a null half), its halves removed; a half sent without its pair stays as it came
+ *   - Edm.Int64 → bigint/number per `shape.int64Mode` (a value that is neither
+ *     null, a decimal integer string within the 64-bit range nor a safe-integer
+ *     JSON number is a `ParseError` in both, untouched in `'string'`); a
+ *     ValueStorage pair → ValueStorage object (or null on a null half), its
+ *     halves removed; a half sent without its pair stays as it came
+ *   - a tabular part, a complex value, an expanded navigation or a composite
+ *     reference's `<P>_Expanded` → read by its own type's schema. Where that
+ *     schema is not found, or the value's form does not fit its declared type
+ *     (an object in an `Edm.*` field, no array in a collection), the reply is
+ *     a `ParseError` naming the field's path and the type sought — never a
+ *     value handed over unread.
+ *   - a field the schema does not declare stays as it came, unconverted.
  *
  * In `dateMode='string'` mode parser passes Edm.DateTime through as wire string —
  * no sentinel handling, no tz conversion. User responsibility via parseInZone helper.
@@ -107,7 +100,8 @@ export function parseV3Collection<T>(body: string, opts: ParseOptions): Collecti
   refuseErrorEnvelope(obj, 'Expected a "value" array in the collection response')
   // Before the rows: a malformed count fails the response without mapping them first.
   const count = inlineCount(obj['odata.count'])
-  const value = collectionRows(parsed, obj.value).map((v) => mapEntity(v, opts))
+  const ctx = readOf(opts)
+  const value = collectionRows(parsed, obj.value).map((v, i) => mapEntity(v, opts.typeHint, ctx, `value[${i}]`))
   const result: CollectionResult<T> = {
     odataMetadata: typeof obj['odata.metadata'] === 'string' ? (obj['odata.metadata'] as string) : '',
     value: value as T[],
@@ -242,7 +236,7 @@ export function parseV3Single<T>(body: string, opts: ParseOptions): T {
   refuseErrorEnvelope(obj, 'Expected an entity in the response')
   // Strip odata.metadata from the entity payload
   const { 'odata.metadata': _, ...rest } = obj
-  return mapEntity(rest, opts) as T
+  return mapEntity(rest, opts.typeHint, readOf(opts), '') as T
 }
 
 /**
@@ -271,9 +265,37 @@ function strictCount(text: string, source: string): number {
   return n
 }
 
-function mapEntity(obj: Record<string, unknown>, opts: ParseOptions): Record<string, unknown> {
-  const schema = schemaOfType(opts.metadataIndex, opts.typeHint)
-  const shape: DataShape | undefined = opts.shape ?? opts.metadataIndex?.shape
+/** What a read of one reply carries down to every value: the index, the zone and the client's shape resolved. */
+interface ReadContext {
+  readonly index: MetadataIndex
+  readonly serverTimezone: string
+  readonly shape: DataShape
+}
+
+function readOf(opts: ParseOptions): ReadContext {
+  return { index: opts.metadataIndex, serverTimezone: opts.serverTimezone, shape: opts.shape ?? DEFAULT_SHAPE }
+}
+
+/** The path of `key` below `at` — `''` for the reply's root entity. */
+function fieldPath(at: string, key: string): string {
+  return at === '' ? key : `${at}.${key}`
+}
+
+/**
+ * An entity of the type `typeName` names, each field read by the type its
+ * schema declares. A type the index does not hold is a `ParseError` naming
+ * `at` and the type — never a value read without its schema.
+ */
+function mapEntity(
+  obj: Record<string, unknown>,
+  typeName: string,
+  ctx: ReadContext,
+  at: string,
+): Record<string, unknown> {
+  const schema = schemaOfType(ctx.index, typeName)
+  if (schema === undefined) {
+    throw new ParseError(`${at === '' ? 'The reply' : `Field ${at}`}: no schema for its type ${typeName}`)
+  }
 
   // Every key the body sent becomes the row's own field — `__proto__` included (`JSON.parse` makes it an own
   // key; plain assignment would swap the row's prototype for it).
@@ -282,81 +304,143 @@ function mapEntity(obj: Record<string, unknown>, opts: ParseOptions): Record<str
     // A `<Nav>@navigationLinkUrl` is an annotation of the `minimalmetadata` reply a read of a ValueStorage asks
     // for (#289), never data: dropped, so a row reads the same in either format.
     if (k.endsWith(NAVIGATION_LINK)) continue
-    setOwn(out, k, mapValue(v, k, schema, shape, opts, obj))
+    setOwn(out, k, mapField(v, k, schema, ctx, fieldPath(at, k), obj))
   }
 
   // Group ValueStorage triples: <X>_Base64Data + <X>_Type → ValueStorage, a null `_Base64Data` → out[base] = null;
-  // the flat halves go once grouped (emitted TS does not declare them). Only a pair is grouped: a half the body
-  // sent alone (`$select` named one) — or a pair neither form fits, bytes beside a null `_Type` among them —
-  // stays the fields it came as: read as `null`, such bytes would be cleared by writing the row back (#293).
-  if (schema !== undefined) {
-    for (const base of schema.valueStorages ?? []) {
-      const b64Key = `${base}_Base64Data`
-      const ctKey = `${base}_Type`
-      if (!Object.hasOwn(out, b64Key) || !Object.hasOwn(out, ctKey)) continue
-      const b64 = out[b64Key]
-      const ct = out[ctKey]
-      if (typeof b64 === 'string' && typeof ct === 'string') {
-        setOwn(out, base, { contentType: ct, base64Data: b64 })
-      } else if (b64 === null && (ct === null || typeof ct === 'string')) {
-        setOwn(out, base, null)
-      } else {
-        continue
-      }
-      delete out[b64Key]
-      delete out[ctKey]
+  // the flat halves go once grouped. Only a pair is grouped: a half the body sent alone (`$select` named one) — or
+  // a pair neither form fits, bytes beside a null `_Type` among them — stays the fields it came as: read as
+  // `null`, such bytes would be cleared by writing the row back (#293).
+  for (const base of schema.valueStorages ?? []) {
+    const b64Key = `${base}_Base64Data`
+    const ctKey = `${base}_Type`
+    if (!Object.hasOwn(out, b64Key) || !Object.hasOwn(out, ctKey)) continue
+    const b64 = out[b64Key]
+    const ct = out[ctKey]
+    if (typeof b64 === 'string' && typeof ct === 'string') {
+      setOwn(out, base, { contentType: ct, base64Data: b64 })
+    } else if (b64 === null && (ct === null || typeof ct === 'string')) {
+      setOwn(out, base, null)
+    } else {
+      continue
     }
+    delete out[b64Key]
+    delete out[ctKey]
   }
 
   return out
 }
 
-function mapValue(
+/**
+ * One field of an entity of `schema`: a declared property by its type, a
+ * navigation an `$expand` brought by its target, a composite reference's
+ * `<P>_Expanded` by the type its row names in `<P>_Type` (#302). A field the
+ * schema does not declare stays as it came — no type is guessed for it.
+ */
+function mapField(
   v: unknown,
-  fieldName: string,
-  schema: EntitySchema | undefined,
-  shape: DataShape | undefined,
-  opts: ParseOptions,
-  row?: Record<string, unknown>,
+  key: string,
+  schema: EntitySchema,
+  ctx: ReadContext,
+  at: string,
+  row: Record<string, unknown>,
 ): unknown {
-  const propType = schema?.properties[fieldName]?.type
-  if (propType === 'Edm.Int64') {
-    // Defaults to 'number' per the DataShape contract in connection.ts: no shape (or one without `int64Mode`)
-    // means "behave like the documented default", not "leave the wire value untouched".
-    const mode = shape?.int64Mode ?? DEFAULT_SHAPE.int64Mode
-    if (mode === 'bigint' || mode === 'number') return int64Value(v, fieldName, mode)
+  if (Object.hasOwn(schema.properties, key))
+    return mapTyped(v, (schema.properties[key] as PropertySchema).type, ctx, at)
+  // A name the schema declares a navigation is one — never a composite's entity.
+  if (schema.navigation !== undefined && Object.hasOwn(schema.navigation, key)) {
+    return mapNavigation(v, schema.navigation[key] as NavigationSchema, ctx, at)
   }
-  if (typeof v === 'string') return convertStringValue(v, fieldName, propType, shape, opts)
-  // A schema-typed date-time is a string or null on the wire; anything else would reach a `Date`-typed field
-  // as-is. `dateMode: 'string'` passes values through untouched, this one included.
-  if (propType === 'Edm.DateTime' && v !== null && shape?.dateMode !== 'string') {
-    const shown = JSON.stringify(v)?.slice(0, 64) ?? String(v)
-    throw new ParseError(
-      `Edm.DateTime field ${fieldName}: expected a date-time string or null, got ${typeof v} ${shown}`,
-    )
-  }
-  // Nested entities (tabular parts, ComplexTypes, entities an `$expand` brought) are parsed with THEIR OWN
-  // schema, resolved from the field's declared type or, for a navigation property, its target — not the
-  // parent's. Without this, a nested `Edm.Int64` / `Edm.DateTime` / ValueStorage field is looked up in the
-  // parent schema (absent → no conversion), diverging from the write path (write-transform.ts), which
-  // already recurses with the nested type.
-  if (Array.isArray(v)) {
-    const childOpts = withNestedTypeHint(opts, schema, fieldName, propType, row)
-    // An array inside the array (no OData V3 collection holds one) is read as an array again, never handed
-    // to `mapEntity`, which would turn it into an object keyed `"0"`, `"1"`, …. The field's declared type
-    // describes the items of this array, not those of one nested in it: that one is read schema-less.
-    return v.map((item) =>
-      Array.isArray(item)
-        ? mapValue(item, fieldName, undefined, shape, opts)
-        : typeof item === 'object' && item !== null
-          ? mapEntity(item as Record<string, unknown>, childOpts)
-          : mapValue(item, fieldName, schema, shape, opts),
-    )
-  }
-  if (typeof v === 'object' && v !== null) {
-    return mapEntity(v as Record<string, unknown>, withNestedTypeHint(opts, schema, fieldName, propType, row))
+  if (key.endsWith(EXPANDED) && isCompositeReference(schema, key.slice(0, -EXPANDED.length))) {
+    return mapComposite(v, key.slice(0, -EXPANDED.length), ctx, at, row)
   }
   return v
+}
+
+/**
+ * A value of the declared type `type` — `Edm.*`, `Collection(…)` of either
+ * kind, or a complex type of the index. `null` is `null` whatever the type.
+ */
+function mapTyped(v: unknown, type: string, ctx: ReadContext, at: string): unknown {
+  if (v === null) return null
+  const item = /^Collection\((.*)\)$/.exec(type)?.[1]
+  if (item !== undefined) {
+    if (!Array.isArray(v)) throw formMismatch(at, type, v)
+    return v.map((el, i) => (el === null ? null : mapTyped(el, item, ctx, `${at}[${i}]`)))
+  }
+  if (type.startsWith('Edm.')) return mapPrimitive(v, type, ctx, at)
+  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, type, v)
+  return mapEntity(v as Record<string, unknown>, localTypeName(ctx.index, type, at), ctx, at)
+}
+
+/** An `Edm.*` value: a JSON scalar, converted where its type asks for it. */
+function mapPrimitive(v: unknown, type: string, ctx: ReadContext, at: string): unknown {
+  if (typeof v === 'object' && v !== null) throw formMismatch(at, type, v)
+  if (type === 'Edm.Int64') {
+    const mode = ctx.shape.int64Mode ?? DEFAULT_SHAPE.int64Mode
+    return mode === 'string' ? v : int64Value(v, at, mode)
+  }
+  if (type === 'Edm.DateTime') {
+    // `dateMode: 'string'` passes the value through untouched, whatever it is.
+    if (ctx.shape.dateMode === 'string') return v
+    if (typeof v !== 'string') {
+      throw new ParseError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describeJson(v)}`)
+    }
+    if (v === ONEC_EMPTY_DATE) return null
+    return parseDateTime(v, at, ctx.serverTimezone)
+  }
+  return v
+}
+
+/** An entity an `$expand` of a navigation brought — one, or a collection where the schema says so. */
+function mapNavigation(v: unknown, nav: NavigationSchema, ctx: ReadContext, at: string): unknown {
+  if (v === null) return null
+  if (nav.collection === true) {
+    if (!Array.isArray(v)) throw formMismatch(at, `Collection(${nav.type})`, v)
+    return v.map((el, i) => {
+      if (typeof el !== 'object' || el === null || Array.isArray(el)) throw formMismatch(`${at}[${i}]`, nav.type, el)
+      return mapEntity(el as Record<string, unknown>, nav.type, ctx, `${at}[${i}]`)
+    })
+  }
+  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, nav.type, v)
+  return mapEntity(v as Record<string, unknown>, nav.type, ctx, at)
+}
+
+/** The key 1С sends the entity an `$expand` through a reference of composite type brought under (17.4.6.4). */
+const EXPANDED = '_Expanded'
+
+/**
+ * The entity under `<base>_Expanded`, `base` a composite reference: read by
+ * the type the row names in `<base>_Type` (`StandardODATA.Catalog_Организации`)
+ * — only the row says it: 1С expands the reference whatever type its value
+ * has, the type segment of the `$expand` steering only what is expanded inside
+ * (checked live). A row naming no type there (none, an empty one, a
+ * collection's), or one the index does not hold (`StandardODATA.Undefined`
+ * among them), is a `ParseError`.
+ */
+function mapComposite(v: unknown, base: string, ctx: ReadContext, at: string, row: Record<string, unknown>): unknown {
+  if (v === null) return null
+  const typeKey = `${base}_Type`
+  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, `the type in ${typeKey}`, v)
+  const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
+  if (typeof named !== 'string' || named === '' || named.startsWith('Collection(')) {
+    throw new ParseError(
+      `Field ${at}: the row names no entity type for it in ${typeKey} (got ${named === undefined ? 'none' : describeJson(named)})`,
+    )
+  }
+  return mapEntity(v as Record<string, unknown>, localTypeName(ctx.index, named, at), ctx, at)
+}
+
+/** The local name of the type `typeRef` names (`<ns>.T`), where the index holds it — else a `ParseError`. */
+function localTypeName(index: MetadataIndex, typeRef: string, at: string): string {
+  const local = typeNameOfRef(index, typeRef)
+  if (local === undefined) throw new ParseError(`Field ${at}: no schema for its type ${typeRef}`)
+  return local
+}
+
+/** A value whose JSON form does not fit the type the schema declares for it. */
+function formMismatch(at: string, type: string, v: unknown): ParseError {
+  return new ParseError(`Field ${at}: expected a value of ${type}, got ${describeJson(v)}`)
 }
 
 /**
@@ -368,7 +452,6 @@ function mapValue(
  * JSON number reached a `bigint`-typed field as-is, a fraction included.
  */
 function int64Value(v: unknown, fieldName: string, mode: 'bigint' | 'number'): unknown {
-  if (v === null) return null
   // A JSON number is no Edm.Int64 by the OData V3 spec, but a server or proxy sending a whole one costs no
   // value as long as it is a safe integer — refusing it would fail every read of the set for nothing.
   const n =
@@ -400,106 +483,20 @@ function int64OfWire(v: string): bigint | undefined {
   return n >= INT64_MIN && n <= INT64_MAX ? n : undefined
 }
 
-/** Convert a string wire value per its declared (or heuristically-detected) type. */
-function convertStringValue(
-  v: string,
-  fieldName: string,
-  propType: string | undefined,
-  shape: DataShape | undefined,
-  opts: ParseOptions,
-): unknown {
-  // Edm.DateTime — by schema or regex heuristic.
-  // `Collection(Edm.DateTime)` not handled here — 1С declares no such property
-  // (0 occurrences in the УТ and БП EDMX), so the wire elements are left
-  // strings rather than guessed at.
-  if (propType === 'Edm.DateTime' || (propType === undefined && DATETIME_FIELD.test(v))) {
-    if (shape?.dateMode === 'string') return v
-    if (v === ONEC_EMPTY_DATE) return null
-    return parseDateTime(v, fieldName, propType !== undefined, opts.serverTimezone)
-  }
-  return v
-}
-
 /**
  * A wire date-time → `Date` in the server's zone. A time a daylight-saving
  * switch skips or passes twice still parses (`parseInZone`'s `'compatible'`
  * rule): 1С stores wall-clock time without checking it. What does not name a
- * real date-time (`2026-02-30T00:00:00`) is, for a field the schema declares
- * `Edm.DateTime`, a `ParseError` naming the field and the value — the reply
- * breaks its own schema; for a field matched by the schema-less heuristic it
- * was never a date-time, and stays the string it came as.
+ * real date-time (`2026-02-30T00:00:00`) is a `ParseError` naming the field
+ * and the value — the reply breaks its own schema.
  */
-function parseDateTime(v: string, fieldName: string, typed: boolean, serverTimezone: string): Date | string {
+function parseDateTime(v: string, fieldName: string, serverTimezone: string): Date {
   try {
     return parseInZone(v, serverTimezone)
   } catch (err) {
     if (!(err instanceof InvalidArgumentError) || err.argument !== 'naive') throw err
-    if (!typed) return v
     throw new ParseError(`Edm.DateTime field ${fieldName}: ${err.message}`, { cause: err })
   }
-}
-
-/**
- * Build the `ParseOptions` for a nested value: adopt the nested type's own
- * `typeHint` when resolvable — a declared property's type, else, for a
- * navigation property an `$expand` brought, its target (`schema.navigation`),
- * else, for the `<reference>_Expanded` an `$expand` through a reference of
- * composite type brought (1С sends the entity under that key, beside
- * `<reference>`, whatever type the reference holds; #302), the type the row
- * names in `<reference>_Type` — otherwise drop the parent `typeHint` so the
- * nested value is parsed schema-less: safer than misapplying the parent
- * schema. An index without `navigation` (one built before it was recorded)
- * reads an expanded entity schema-less, as it did; so does a composite
- * reference whose row carries no `<reference>_Type`, an empty one, or one
- * naming a type the index does not hold (`StandardODATA.Undefined` among
- * them).
- */
-function withNestedTypeHint(
-  opts: ParseOptions,
-  schema: EntitySchema | undefined,
-  fieldName: string,
-  propType: string | undefined,
-  row: Record<string, unknown> | undefined,
-): ParseOptions {
-  const { typeHint: _parent, ...rest } = opts
-  let typeHint: string | undefined
-  if (propType !== undefined) {
-    typeHint = typeNameOfRef(opts.metadataIndex, propType)
-  } else if (schema?.navigation !== undefined && Object.hasOwn(schema.navigation, fieldName)) {
-    // A name the schema declares a navigation is one, its target known or not — never a composite's entity.
-    typeHint = typeNameOfNavigation(opts.metadataIndex, schema, fieldName)
-  } else {
-    typeHint = compositeTypeOf(opts, schema, fieldName, row)
-  }
-  return typeHint !== undefined ? { ...rest, typeHint } : rest
-}
-
-/** The key 1С sends the entity an `$expand` through a reference of composite type brought under (17.4.6.4). */
-const EXPANDED = '_Expanded'
-
-/**
- * The type of the entity under `<reference>_Expanded`, a composite reference
- * of `schema`: the one `row` names in `<reference>_Type`
- * (`StandardODATA.Catalog_Организации`), where the index holds it — else
- * `undefined`. Only the row says it: 1С expands the reference whatever type
- * its value has, the type segment of the `$expand` steering only what is
- * expanded inside (checked live).
- */
-function compositeTypeOf(
-  opts: ParseOptions,
-  schema: EntitySchema | undefined,
-  fieldName: string,
-  row: Record<string, unknown> | undefined,
-): string | undefined {
-  if (row === undefined || !fieldName.endsWith(EXPANDED)) return undefined
-  const base = fieldName.slice(0, -EXPANDED.length)
-  if (!isCompositeReference(schema, base)) return undefined
-  const typeKey = `${base}_Type`
-  const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
-  // One entity's type, never a collection's: `Collection(…)` names no entity under `<P>_Expanded`.
-  return typeof named === 'string' && named !== '' && !named.startsWith('Collection(')
-    ? typeNameOfRef(opts.metadataIndex, named)
-    : undefined
 }
 
 function safeParse(s: string): unknown {

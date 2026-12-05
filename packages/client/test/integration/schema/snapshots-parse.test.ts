@@ -57,7 +57,7 @@ describe('integration: real EDMX snapshots from snapshots/', () => {
         expect(model.entityContainer.functionImports.length).toBe(fx.functionImportCount)
       })
 
-      it('buildMetadataIndex() covers the full model with resolved shape defaults', () => {
+      it('buildMetadataIndex() covers the full model, and holds no shape', () => {
         const idx = buildMetadataIndex(model)
 
         expect(idx.schemaNamespace).toBe('StandardODATA')
@@ -65,8 +65,8 @@ describe('integration: real EDMX snapshots from snapshots/', () => {
         expect(Object.keys(idx.schemas).length).toBe(fx.entityTypeCount + fx.complexTypeCount)
         // One mapping per EntitySet — parity with the parsed container.
         expect(Object.keys(idx.entitySetToType).length).toBe(model.entityContainer.entitySets.length)
-        // Shape is ALWAYS persisted with resolved defaults (runtime parser contract).
-        expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+        // The index is the schema alone: the data shape is the client's (#367).
+        expect(idx).not.toHaveProperty('shape')
         // Enum catalog is deduped first-occurrence-wins, so it may be smaller.
         const enumCount = Object.keys(idx.enums ?? {}).length
         expect(enumCount).toBeGreaterThan(0)

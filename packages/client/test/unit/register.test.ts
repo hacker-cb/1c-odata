@@ -8,6 +8,7 @@ import {
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { type SchemaSpec, testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -16,6 +17,37 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+/** Every virtual table of every register here returns rows of `Register_Rows`. */
+const TABLES = [
+  'Balance',
+  'Turnovers',
+  'BalanceAndTurnovers',
+  'SliceLast',
+  'SliceFirst',
+  'DrCrTurnovers',
+  'ExtDimensions',
+  'RecordsWithExtDimensions',
+]
+const REGISTERS = ['AccumulationRegister_X', 'AccountingRegister_X', 'InformationRegister_X', 'Register_X']
+const spec: SchemaSpec = {
+  sets: {
+    ...Object.fromEntries(REGISTERS.map((r) => [r, { Recorder: 'Edm.String', Recorder_Type: 'Edm.String' }])),
+    AccumulationRegister_X_RecordType: { Period: 'Edm.DateTime', Сумма: 'Edm.Double' },
+  },
+  entities: {
+    Register_Rows: {
+      A: 'Edm.Double',
+      Количество: 'Edm.Double',
+      СуммаTurnoverDr: 'Edm.Double',
+      Period: 'Edm.DateTime',
+      Account_Key: 'Edm.Guid',
+      Type_Key: 'Edm.Guid',
+      Номенклатура_Key: 'Edm.Guid',
+    },
+  },
+  functions: Object.fromEntries(REGISTERS.map((r) => [r, Object.fromEntries(TABLES.map((t) => [t, 'Register_Rows']))])),
+}
+const metadataIndex = testIndex(withCommonSets(spec))
 
 describe('client.register(...).recordsets / records', () => {
   it('recordsets() returns a query against the parent register EntitySet', async () => {
@@ -27,7 +59,7 @@ describe('client.register(...).recordsets / records', () => {
         }),
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.register('AccumulationRegister_X').recordsets().get()
     expect(r.value).toHaveLength(1)
     expect((r.value[0] as { Recorder: string }).Recorder).toBe('g1')
@@ -42,7 +74,7 @@ describe('client.register(...).recordsets / records', () => {
         }),
       ),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.register('AccumulationRegister_X').records().get()
     expect(r.value).toHaveLength(1)
   })
@@ -57,7 +89,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [{ Количество: 5 }] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.register('AccumulationRegister_X').balance({ Period: new Date(2025, 0, 1) })
     expect(url).toContain('AccumulationRegister_X/Balance()')
     expect(r).toEqual([{ Количество: 5 }])
@@ -71,7 +103,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccumulationRegister_X').turnovers({
       Period: { from: new Date(2025, 0, 1), to: new Date(2025, 11, 31) },
     })
@@ -91,7 +123,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccumulationRegister_X').turnovers({ Period: { from: new Date(2025, 0, 1) } })
     expect(url).toContain('StartPeriod=datetime')
     expect(url).not.toContain('EndPeriod')
@@ -105,7 +137,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccumulationRegister_X').balanceAndTurnovers({
       Period: { from: new Date(2025, 0, 1), to: new Date(2025, 11, 31) },
     })
@@ -115,7 +147,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
   })
 
   it('turnovers() rejects a bare Date period at runtime (no silent all-periods query)', async () => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     // A point Date is not a valid turnovers period (no single-point form in 1С).
     // The type forbids it; this simulates an untyped (JS) caller bypassing it —
     // it must fail loudly, not silently emit no period (→ all-periods query).
@@ -133,7 +165,7 @@ describe('RegisterHelper.sliceFirst / sliceLast (IR)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('InformationRegister_X').sliceLast({ Period: new Date(2025, 0, 1) })
     expect(url).toContain('InformationRegister_X/SliceLast()')
   })
@@ -146,7 +178,7 @@ describe('RegisterHelper.sliceFirst / sliceLast (IR)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('InformationRegister_X').sliceFirst({ Period: new Date(2025, 0, 1) })
     expect(url).toContain('SliceFirst')
   })
@@ -161,7 +193,7 @@ describe('RegisterHelper bookkeeping methods (AR)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccountingRegister_X').drCrTurnovers({
       Period: { from: new Date(2025, 0, 1), to: new Date(2025, 11, 31) },
       AccountCondition: "Account_Key eq guid'g1'",
@@ -176,7 +208,7 @@ describe('RegisterHelper bookkeeping methods (AR)', () => {
   })
 
   it('drCrTurnovers rejects a bare Date period at runtime', async () => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const args = { Period: new Date(2025, 0, 1) } as unknown as DrCrTurnoversArgs
     await expect(c.register('AccountingRegister_X').drCrTurnovers(args)).rejects.toThrow(InvalidArgumentError)
   })
@@ -189,7 +221,7 @@ describe('RegisterHelper bookkeeping methods (AR)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccountingRegister_X').extDimensions()
     expect(url).toContain('AccountingRegister_X/ExtDimensions()')
     expect(url).not.toContain('Account_Key')
@@ -203,7 +235,7 @@ describe('RegisterHelper bookkeeping methods (AR)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccountingRegister_X').recordsWithExtDimensions({
       Period: { from: new Date(2025, 0, 1), to: new Date(2025, 11, 31) },
       Top: 10,
@@ -224,7 +256,7 @@ describe('RegisterHelper ReadFiOptions ($top)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccumulationRegister_X').balance({ Period: new Date(2025, 0, 1) }, { top: 5 })
     expect(url !== null && decodeURIComponent(url)).toContain('$top=5')
     expect(url).toContain('Period=datetime')
@@ -238,13 +270,13 @@ describe('RegisterHelper ReadFiOptions ($top)', () => {
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccountingRegister_X').extDimensions({ top: 3 })
     expect(url !== null && decodeURIComponent(url)).toContain('ExtDimensions()?$top=3')
   })
 
   it('rejects a non-integer $top before issuing the request', async () => {
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await expect(c.register('AccumulationRegister_X').balance({}, { top: 1.5 })).rejects.toThrow(InvalidArgumentError)
     await expect(c.register('AccumulationRegister_X').balance({}, { top: -1 })).rejects.toThrow(InvalidArgumentError)
   })
@@ -262,7 +294,7 @@ describe('RegisterHelper ReadFiOptions ($select / $filter)', () => {
     )
     return { url: () => url }
   }
-  const client = () => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+  const client = () => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
 
   it('appends $select (the grouping) and $filter, encoded like a collection query', async () => {
     const seen = capture(/\/AccountingRegister_X\/Turnovers\(\).*/)
@@ -362,7 +394,7 @@ describe('RegisterHelper ReadFiOptions ($skip / $orderby / count) — server-sid
     const countUrl = () => decodeURIComponent(urls.find((u) => u.includes('/$count')) ?? '')
     return { urls, pageUrl, countUrl }
   }
-  const client = () => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+  const client = () => new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
 
   it('sends $orderby, $top and $skip after the FI parameters, never $inlinecount', async () => {
     const seen = capture('AccountingRegister_X/Turnovers\\(\\)', {
@@ -494,7 +526,7 @@ describe('RegisterHelper forwards AccountingRegister filters on shared FIs', () 
         return HttpResponse.json({ 'odata.metadata': '#X', value: [] })
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.register('AccountingRegister_X').turnovers({
       Period: { from: new Date(2025, 0, 1), to: new Date(2025, 11, 31) },
       AccountCondition: "Account_Key eq guid'g1'",

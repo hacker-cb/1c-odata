@@ -9,10 +9,36 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { parseV3Collection, parseV3Count, parseV3Single } from '../../src/parser.js'
-import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../../src/validate.js'
-import { serializeWriteBody } from '../../src/write-transform.js'
+import { type EntitySchema, ValidationError, validateEntity } from '../../src/validate.js'
+import { serializeWriteBody as serialize } from '../../src/write-transform.js'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const TZ = 'Europe/Moscow'
+/** The schema every client and parse of this file reads by — 0.14 reads and writes nothing without one. */
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Catalog_X: {
+        Ref_Key: { type: 'Edm.Guid', nullable: false },
+        Code: 'Edm.String',
+        Файл: 'Edm.Stream',
+        Файл_Base64Data: 'Edm.Binary',
+        Файл_Type: 'Edm.String',
+      },
+      Document_X: {
+        Ref_Key: { type: 'Edm.Guid', nullable: false },
+        DataVersion: 'Edm.String',
+        Сумма: 'Edm.Double',
+        Курс: 'Edm.Double',
+        Кратность: 'Edm.Int64',
+        Курсы: 'Collection(Edm.Double)',
+        Товары: 'Collection(Document_X_Товары_RowType)',
+      },
+    },
+    complex: { Document_X_Товары_RowType: { Количество: 'Edm.Double' } },
+  }),
+)
+const PARSE = { serverTimezone: TZ, metadataIndex, typeHint: 'Catalog_X' }
 const ENVELOPE = {
   'odata.error': { code: '6', message: { lang: 'ru', value: 'Обнаружены лишние сегменты в запросе!' } },
 }
@@ -29,18 +55,18 @@ function thrown(fn: () => unknown): ParseError {
 
 describe('an odata.error envelope in a 2xx body (#301)', () => {
   it('parseV3Single refuses it, naming the code and the message', () => {
-    expect(thrown(() => parseV3Single(JSON.stringify(ENVELOPE), { serverTimezone: TZ })).message).toBe(
+    expect(thrown(() => parseV3Single(JSON.stringify(ENVELOPE), PARSE)).message).toBe(
       'Expected an entity in the response, got an odata.error envelope (code "6"): Обнаружены лишние сегменты в запросе!',
     )
   })
 
   it('parseV3Collection refuses it with the same message, ahead of the missing value', () => {
-    expect(thrown(() => parseV3Collection(JSON.stringify(ENVELOPE), { serverTimezone: TZ })).message).toBe(
+    expect(thrown(() => parseV3Collection(JSON.stringify(ENVELOPE), PARSE)).message).toBe(
       'Expected a "value" array in the collection response, got an odata.error envelope (code "6"): Обнаружены лишние сегменты в запросе!',
     )
     // Even beside a `value` — an error is never read as rows.
     const both = JSON.stringify({ ...ENVELOPE, value: [] })
-    expect(() => parseV3Collection(both, { serverTimezone: TZ })).toThrow(ParseError)
+    expect(() => parseV3Collection(both, PARSE)).toThrow(ParseError)
   })
 
   it.each([
@@ -49,14 +75,14 @@ describe('an odata.error envelope in a 2xx body (#301)', () => {
     [{ 'odata.error': {} }, ': Unknown OData error'],
     [{ 'odata.error': [1] }, ': Unknown OData error'],
   ])('tolerates a drifted envelope — %j', (body, tail) => {
-    expect(thrown(() => parseV3Single(JSON.stringify(body), { serverTimezone: TZ })).message).toBe(
+    expect(thrown(() => parseV3Single(JSON.stringify(body), PARSE)).message).toBe(
       `Expected an entity in the response, got an odata.error envelope${tail}`,
     )
   })
 
   it('cuts a long message at 1000 characters', () => {
     const body = JSON.stringify({ 'odata.error': { code: '-1', message: { value: 'Ж'.repeat(5000) } } })
-    const msg = thrown(() => parseV3Single(body, { serverTimezone: TZ })).message
+    const msg = thrown(() => parseV3Single(body, PARSE)).message
     expect(msg).toBe(
       `Expected an entity in the response, got an odata.error envelope (code "-1"): ${'Ж'.repeat(1000)}…`,
     )
@@ -70,14 +96,14 @@ describe('an odata.error envelope in a 2xx body (#301)', () => {
   })
 
   it('a null odata.error is no envelope — as the error mapping of a non-2xx reads it', () => {
-    expect(parseV3Single(JSON.stringify({ 'odata.error': null, Ref_Key: 'a' }), { serverTimezone: TZ })).toEqual({
+    expect(parseV3Single(JSON.stringify({ 'odata.error': null, Ref_Key: 'a' }), PARSE)).toEqual({
       'odata.error': null,
       Ref_Key: 'a',
     })
   })
 
   it('an entity without the key reads as before', () => {
-    expect(parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: 'a' }), { serverTimezone: TZ })).toEqual({
+    expect(parseV3Single(JSON.stringify({ 'odata.metadata': 'm', Ref_Key: 'a' }), PARSE)).toEqual({
       Ref_Key: 'a',
     })
   })
@@ -93,7 +119,7 @@ const auth = BasicAuth({ username: 'u', password: 'p' })
 const key = '00000000-0000-0000-0000-000000000001'
 
 describe('entity handles over a 200 odata.error (#301)', () => {
-  const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+  const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
   beforeEach(() => {
     const reply = () => HttpResponse.json(ENVELOPE, { status: 200 })
     server.use(http.get(/Catalog_X/, reply), http.post(/Catalog_X/, reply), http.patch(/Catalog_X/, reply))
@@ -111,7 +137,7 @@ describe('entity handles over a 200 odata.error (#301)', () => {
 })
 
 describe('writes whose reply is not read, over a 200 odata.error (#301)', () => {
-  const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+  const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
 
   it('post(), unpost(), delete(), writeStream() and a write function reject', async () => {
     const reply = () => HttpResponse.json(ENVELOPE, { status: 200 })
@@ -174,11 +200,7 @@ describe('validateEntity — a number that is not finite (#303)', () => {
 })
 
 describe('the write path refuses NaN / ±Infinity (#303)', () => {
-  const index: MetadataIndex = {
-    schemaNamespace: 'StandardODATA',
-    schemas: { Document_X: SCHEMA },
-    entitySetToType: { Document_X: 'Document_X' },
-  }
+  const index = metadataIndex
   let hit: boolean
   beforeEach(() => {
     hit = false
@@ -200,8 +222,8 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
     expect(hit).toBe(false)
   })
 
-  it('without validateOnWrite or an index: an InvalidArgumentError naming the path, nested ones too', async () => {
-    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+  it('without validateOnWrite: an InvalidArgumentError naming the path, nested ones too', async () => {
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
     const err = await client
       .entity('Document_X')
       .create({ Товары: [{ Количество: 1 }, { Количество: 1 / 0 }] })
@@ -233,7 +255,7 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
         return HttpResponse.json({ Ref_Key: key, DataVersion: 'v1' })
       }),
     )
-    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
     await expect(
       client.entity('Document_X', key).patch({ Сумма: Number.NaN }, { expectVersion: 'v1' }),
     ).rejects.toThrow(InvalidArgumentError)
@@ -252,7 +274,7 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
         return HttpResponse.json({ Ref_Key: key, DataVersion: 'v1' })
       }),
     )
-    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
     await expect(
       client.entity('Document_X', key).patch({ Сумма: Number.NaN, toJSON: () => ({ Сумма: 0 }) }),
     ).resolves.toBeDefined()
@@ -275,7 +297,7 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
         return reads === 1 ? 5 : Number.NaN
       },
     }
-    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ })
+    const client = new ODataV3Client({ baseUrl, auth, serverTimezone: TZ, metadataIndex })
     let sent: unknown
     server.use(
       http.patch(/Document_X/, async ({ request }) => {
@@ -313,6 +335,15 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
   })
 
   it('serializeWriteBody: a bare non-finite body, Number objects by what JSON writes, finite values as before', () => {
+    const schema: EntitySchema = {
+      properties: {
+        a: { type: 'Edm.Double', nullable: true },
+        b: { type: 'Edm.Int64', nullable: true },
+        c: { type: 'Collection(Edm.Double)', nullable: true },
+        d: { type: 'Edm.Double', nullable: true },
+      },
+    }
+    const serializeWriteBody = (body: unknown) => serialize(body, schema, metadataIndex)
     expect(() => serializeWriteBody(Number.NaN)).toThrow(
       'Cannot write NaN in the write body: JSON has no such number, and it would reach 1С as null',
     )

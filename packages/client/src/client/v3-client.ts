@@ -6,17 +6,11 @@ import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import { requestWithRetry } from '../http/retry.js'
 import { request, requestStream } from '../http/transport.js'
+import { requirePathSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
-import { schemaOfSet } from '../schema-lookup.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
-import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
-import {
-  SerializedBody,
-  serializeWriteBody,
-  splitValueStorages,
-  transformDatesToWire,
-  transformDateValuesUntyped,
-} from '../write-transform.js'
+import { type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
+import { SerializedBody, serializeWriteBody, splitValueStorages, transformDatesToWire } from '../write-transform.js'
 import {
   assertFetch,
   assertRetryPolicy,
@@ -30,20 +24,21 @@ import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handle
 import { V3QueryBuilder } from './v3-query.js'
 
 /**
- * V3-specific client options. Extends core's `ClientOptions` with optional
- * schema-driven behaviors powered by a runtime `MetadataIndex`.
+ * V3-specific client options. Extends core's `ClientOptions` with the schema
+ * every value is read and written by — a runtime `MetadataIndex`.
  *
  * @public
  */
 export interface ODataV3ClientOptions extends ClientOptions {
   /**
-   * Runtime schema index. Any source conforming to the `MetadataIndex`
-   * contract works: an index a `SchemaSource` built from a live `$metadata`
-   * (`createClient` passes it), one built from EDMX text
-   * (`buildMetadataIndex`), or a revived entry (`parseMetadataIndex`). Required when
-   * `validateOnWrite` is `true`.
+   * Runtime schema index — required: every value of a reply is read, and every
+   * field of a write body written, by the type it declares; a set it does not
+   * hold is refused before the request. Any source conforming to the
+   * `MetadataIndex` contract works: an index a `SchemaSource` built from a live
+   * `$metadata` (`createClient` passes it), one built from EDMX text
+   * (`buildMetadataIndex`), or a revived entry (`parseMetadataIndex`).
    */
-  metadataIndex?: MetadataIndex
+  metadataIndex: MetadataIndex
   /**
    * Opt-in: when `true`, every `.create()` / `.patch()` / `.put()` runs
    * `validateEntity` against the corresponding schema BEFORE issuing the
@@ -57,16 +52,16 @@ export interface ODataV3ClientOptions extends ClientOptions {
    */
   validateOnWrite?: boolean
   /**
-   * Override `metadataIndex?.shape` at runtime. Useful when running without
-   * any schema (no `metadataIndex`) but still wanting a non-default
-   * `dateMode` or `int64Mode` applied. Precedence: `shape` wins over
-   * `metadataIndex.shape`.
+   * How values are shaped — `int64Mode`, `dateMode` (`DataShape`); absent:
+   * `DEFAULT_SHAPE`. A setting of the client, not of the schema: one index
+   * serves clients with different shapes. `clientOptionsFromConnection`
+   * forwards a connection's `shape` here.
    *
    * @example
    * ```ts
-   * // schema-less client that leaves DateTime wire strings untouched:
+   * // a client that leaves DateTime wire strings untouched:
    * const client = new ODataV3Client({
-   *   baseUrl, auth, serverTimezone: 'Europe/Moscow',
+   *   baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex,
    *   shape: { dateMode: 'string' },
    * })
    * ```
@@ -90,19 +85,18 @@ const V3_BASE_HEADERS = {
  * `ODataV3FunctionsBase`, an open-ended index signature; with a hand-written
  * `Functions` interface the call sites become fully typed.
  *
- * Works without codegen: construct with just `baseUrl` / `auth` /
- * `serverTimezone` and query entity sets by name with
- * `query<UntypedEntity>(...)`. Add a `metadataIndex` (file, runtime fetch, or
- * cache — see `ODataV3ClientOptions.metadataIndex`) to enable schema-driven
- * Int64 / ValueStorage handling and write validation.
+ * Always built with a schema (`metadataIndex`): `createClient` loads it from
+ * the base's `$metadata`; `buildMetadataIndex` builds one from EDMX text you
+ * hold, `parseMetadataIndex` revives a stored one. Entity sets are queried by
+ * name with `query<T>(...)`, the row type `T` the caller's own.
  *
  * @example
  * ```ts
- * // schema-less (no codegen, no metadata):
  * const client = new ODataV3Client({
  *   baseUrl: 'http://1c.example.com/base/odata/standard.odata',
  *   auth: BasicAuth({ username: 'user', password: 'pass' }),
  *   serverTimezone: 'Europe/Moscow',
+ *   metadataIndex: buildMetadataIndex(edmxXml),
  * })
  * const { value } = await client.query<UntypedEntity>('Catalog_Валюты').top(5).get()
  * ```
@@ -168,12 +162,11 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // a signal that is no AbortSignal left the timer holding the process (#356).
     assertSignal(signal, 'opts.signal')
     assertFetch(fetch, 'opts.fetch')
-    if (validateOnWrite && metadataIndex === undefined) {
+    // Shape only — the index is trusted as a `MetadataIndex` (`parseMetadataIndex` checks a stored one whole).
+    if (typeof metadataIndex !== 'object' || metadataIndex === null || typeof metadataIndex.schemas !== 'object') {
       throw new InvalidArgumentError(
-        'validateOnWrite requires metadataIndex (createClient loads it, or a SchemaSource; buildMetadataIndex for EDMX text, parseMetadataIndex for a stored one)',
-        {
-          argument: 'opts.metadataIndex',
-        },
+        'metadataIndex is required: the client reads and writes every value by the schema — use createClient, which loads it, or pass buildMetadataIndex(edmxXml) / parseMetadataIndex(stored)',
+        { argument: 'opts.metadataIndex', received: metadataIndex },
       )
     }
     // `auth` is left out of both copies: the header lives in #authHeader alone.
@@ -195,9 +188,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     this.opts = kept
     // The schema options as read above — an options object answering them
     // through getters (its prototype's among them) is not read again.
-    const v3Opts: Omit<ODataV3ClientOptions, 'auth'> = { ...rest }
-    if (metadataIndex === undefined) delete v3Opts.metadataIndex
-    else v3Opts.metadataIndex = metadataIndex
+    const v3Opts: Omit<ODataV3ClientOptions, 'auth'> = { ...rest, metadataIndex }
     if (validateOnWrite === undefined) delete v3Opts.validateOnWrite
     else v3Opts.validateOnWrite = validateOnWrite
     this.v3Opts = v3Opts
@@ -216,41 +207,47 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   /** Runtime schema index (`ODataV3ClientOptions.metadataIndex`). */
-  get metadataIndex(): MetadataIndex | undefined {
+  get metadataIndex(): MetadataIndex {
     return this.v3Opts.metadataIndex
   }
 
   /**
-   * Effective DataShape — `opts.shape` (Connection-level override) or
-   * `opts.metadataIndex?.shape` (codegen-emitted). Read by parser/write-
+   * The client's DataShape — `opts.shape` as the constructor checked it;
+   * `undefined` for none (`DEFAULT_SHAPE` applies). Read by parser/write-
    * transform to apply `dateMode` / `int64Mode` transformations.
    *
    * @internal
    */
   get shape(): DataShape | undefined {
-    return this.checkedShape ?? this.v3Opts.metadataIndex?.shape
+    return this.checkedShape
   }
 
   /**
    * Internal: check and serialize a write payload, before any request of the
-   * write — the `expectVersion` read included. With `validateOnWrite`, against
-   * the codegen schema (forward-compat: an entity set the loaded
-   * `entitySetToType` map does not list — a newer server schema — is not
-   * checked); then into wire form, once (`serializeWriteBody`), which refuses a
-   * number that is not finite anywhere in it (#303).
+   * write — the `expectVersion` read included. A set the schema does not hold
+   * is refused (`requirePathSchema`); with `validateOnWrite` the payload is
+   * checked against the set's schema; then put into wire form, once
+   * (`serializeWriteBody`), which refuses a field the schema does not declare
+   * and a number that is not finite anywhere in it (#303).
    *
    * @internal
    */
   prepareWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): SerializedBody {
+    requirePathSchema(this.v3Opts.metadataIndex, entitySet)
     this.validateAgainstSchema(entitySet, body, method)
-    return new SerializedBody(serializeWriteBody(this.transformWriteBody(body, entitySet)))
+    return new SerializedBody(this.serializeForSet(body, entitySet))
+  }
+
+  /** A write body of `entitySet` in wire form, checked against the set's schema. @internal */
+  private serializeForSet(body: unknown, entitySet: string): string | undefined {
+    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
+    return serializeWriteBody(this.transformWriteBody(body, entitySet), schema, this.v3Opts.metadataIndex)
   }
 
   /** `validateOnWrite`'s check of a write payload against its set's schema. @internal */
   private validateAgainstSchema(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
     if (!this.v3Opts.validateOnWrite) return
-    const schema = this.schemaForSet(entitySet)
-    if (schema === undefined) return // no index / forward-compat unknown set — skip
+    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
     // `Nullable="false"` in 1С's EDMX is no write requirement: 1С fills a field a POST leaves out itself, and a
     // PATCH keeps what it holds (17.4, «PATCH … можно указывать только те свойства, которые необходимо обновить»).
     // A PUT carries the whole entity (17.4: «Для PUT-запроса необходимо указывать значения всех свойств
@@ -266,34 +263,16 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   /**
-   * Resolve the EntityType schema for an entity set via
-   * `entitySetToType` → `schemas`. Returns `undefined` when there is no loaded
-   * index, or for an entity set absent from it (forward-compat with a newer
-   * server schema) — own keys only, per `schema-lookup.ts`. Shared by
-   * `validateBeforeWrite` and `transformWriteBody`.
+   * Internal: transform a write body into wire form by its set's schema:
    *
-   * @internal
-   */
-  private schemaForSet(entitySet: string): EntitySchema | undefined {
-    return schemaOfSet(this.v3Opts.metadataIndex, entitySet)
-  }
-
-  /**
-   * Internal: transform a write body into wire form. Three-level rule:
-   *
-   * 1. Effective `dateMode: 'string'` → dates pass through untouched (the
-   *    `DataShape` contract promises the write path does not touch
-   *    Edm.DateTime fields); with a schema, a grouped ValueStorage is still
-   *    split into its wire halves — that is no date (#293).
-   * 2. Schema available (metadataIndex + known entity set) → schema-driven
-   *    `transformDatesToWire`: `Date` → naive ISO in `serverTimezone`,
-   *    `null` → `ONEC_EMPTY_DATE` sentinel, recursion into tabular parts;
-   *    fields missing from the schema fall back to the value heuristic.
-   * 3. No schema (no metadataIndex, or unknown entity set — forward-compat
-   *    with newer server schemas) → value heuristic
-   *    `transformDateValuesUntyped`: every `Date` instance → naive ISO in
-   *    `serverTimezone`; `null` left as-is (no sentinel without a schema —
-   *    pass `ONEC_EMPTY_DATE` explicitly to clear a date).
+   * 1. `dateMode: 'string'` → dates pass through untouched (the `DataShape`
+   *    contract promises the write path does not touch Edm.DateTime fields);
+   *    a grouped ValueStorage is still split into its wire halves — that is no
+   *    date (#293).
+   * 2. Otherwise `transformDatesToWire`: `Date` → naive ISO in
+   *    `serverTimezone`, `null` → `ONEC_EMPTY_DATE` sentinel, recursion into
+   *    tabular parts; a field the schema does not declare is left as given,
+   *    for `serializeWriteBody` to refuse.
    *
    * `body === undefined` (DELETE) and non-object bodies pass through.
    *
@@ -302,15 +281,12 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   private transformWriteBody(body: unknown, entitySet: string): unknown {
     if (body === undefined) return undefined
     if (typeof body !== 'object' || body === null) return body
-    const stringDates = this.shape?.dateMode === 'string'
     const idx = this.v3Opts.metadataIndex
-    const schema = this.schemaForSet(entitySet)
-    if (idx === undefined || schema === undefined) {
-      return stringDates ? body : transformDateValuesUntyped(body, this.opts.serverTimezone)
-    }
-    const dated = stringDates
-      ? (body as Record<string, unknown>)
-      : transformDatesToWire(body as Record<string, unknown>, schema, this.opts.serverTimezone, idx, 'date')
+    const { schema } = requirePathSchema(idx, entitySet)
+    const dated =
+      this.shape?.dateMode === 'string'
+        ? (body as Record<string, unknown>)
+        : transformDatesToWire(body as Record<string, unknown>, schema, this.opts.serverTimezone, idx, 'date')
     return splitValueStorages(dated, schema, idx)
   }
 
@@ -383,16 +359,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
   ): Promise<{ status: number; statusText: string; body: string; headers: Record<string, string> }> {
-    // A body `prepareWrite` serialized goes as it is; any other one is transformed and serialized here — bigint
-    // as its wire string, a non-finite number refused (Date can't be fixed by a replacer — toJSON runs before it;
-    // dates are handled in transformWriteBody).
-    const transformed = body instanceof SerializedBody ? body : this.transformWriteBody(body, entitySet)
-    const serialized =
-      transformed instanceof SerializedBody
-        ? transformed.json
-        : transformed !== undefined
-          ? serializeWriteBody(transformed)
-          : ''
+    // A body `prepareWrite` serialized goes as it is; any other one is transformed and serialized here, checked
+    // against its set's schema — bigint as its wire string, a non-finite number refused (Date can't be fixed by a
+    // replacer — toJSON runs before it; dates are handled in transformWriteBody).
+    const transformed =
+      body instanceof SerializedBody || body === undefined
+        ? body
+        : new SerializedBody(this.serializeForSet(body, entitySet))
+    const serialized = transformed instanceof SerializedBody ? transformed.json : ''
     // Library-managed headers go LAST so they win the case-insensitive merge,
     // overriding any user attempt to set them via withHeader(). For a body
     // request we set ONLY Content-Type and let fetch/undici derive Content-Length

@@ -18,7 +18,7 @@ describe('parseMetadataIndex', () => {
     expect(idx.entitySetToType).toEqual({})
   })
 
-  it('loads an index with shape and enums', () => {
+  it('loads an index with enums', () => {
     const data = revive({
       schemaNamespace: 'StandardODATA',
       schemas: {
@@ -27,7 +27,6 @@ describe('parseMetadataIndex', () => {
         },
       },
       entitySetToType: { Catalog_X: 'Catalog_X' },
-      shape: { int64Mode: 'number', dateMode: 'date' },
       enums: {
         СтатусыВнутреннихЗаказов: {
           underlyingType: 'Edm.Int32',
@@ -36,7 +35,7 @@ describe('parseMetadataIndex', () => {
       },
     })
     const idx = parseMetadataIndex(data)
-    expect(idx.shape?.dateMode).toBe('date')
+    expect(idx.schemas.Catalog_X?.properties.Code?.maxLength).toBe(25)
     expect(idx.enums?.СтатусыВнутреннихЗаказов?.members[0]?.name).toBe('Закрыт')
   })
 
@@ -46,28 +45,17 @@ describe('parseMetadataIndex', () => {
     expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(/Invalid metadata at cache\.json /)
   })
 
-  it('accepts partial shape (only int64Mode)', () => {
-    const data = revive({
-      schemaNamespace: 'X',
-      schemas: {},
-      entitySetToType: {},
-      shape: { int64Mode: 'bigint' },
-    })
-    const idx = parseMetadataIndex(data)
-    expect(idx.shape?.int64Mode).toBe('bigint')
-    expect(idx.shape?.dateMode).toBeUndefined()
-  })
-
-  it('accepts empty shape {}', () => {
-    const data = revive({
-      schemaNamespace: 'X',
-      schemas: {},
-      entitySetToType: {},
-      shape: {},
-    })
-    const idx = parseMetadataIndex(data)
-    expect(idx.shape).toEqual({})
-  })
+  // 0.14 (#367): the index holds no shape — a 0.13 cache carrying one is refused, whatever it holds.
+  it.each([[{ int64Mode: 'bigint' }], [{}], [{ int64Mode: 'number', dateMode: 'date' }], [null]])(
+    'refuses an index carrying shape %j, pointing at the client option',
+    (shape) => {
+      const data = revive({ schemaNamespace: 'X', schemas: {}, entitySetToType: {}, shape })
+      expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(MetadataError)
+      expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(
+        'Invalid metadata at cache.json $.shape: the index holds no data shape since 0.14 — set ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
+      )
+    },
+  )
 
   it('throws MetadataError on non-string property.type', () => {
     const data = revive({
@@ -96,14 +84,21 @@ describe('parseMetadataIndex', () => {
         entitySetToType: {},
       })
 
-    it('loads an index whose schema records navigations, a target it lacks included', () => {
+    it('loads an index whose schema records navigations', () => {
       const navigation = {
         Контрагент: { type: 'T' },
         Строки: { type: 'T', collection: true },
-        Висячая: { type: 'Нет' },
       }
       const idx = parseMetadataIndex(withNavigation(navigation))
       expect(idx.schemas.E?.navigation).toEqual(navigation)
+    })
+
+    it('refuses a navigation to a target it lacks — no expanded entity is read without a schema (#367)', () => {
+      const data = withNavigation({ Контрагент: { type: 'T' }, Висячая: { type: 'Нет' } })
+      expect(() => parseMetadataIndex(data)).toThrow(MetadataError)
+      expect(() => parseMetadataIndex(data)).toThrow(
+        '$.schemas.E.navigation.Висячая.type: type "Нет" is not in $.schemas',
+      )
     })
 
     it.each([

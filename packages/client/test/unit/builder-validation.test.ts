@@ -1,5 +1,6 @@
 import { BasicAuth, InvalidArgumentError, ODataV3Client, QueryBuilder } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 type Phantom = { Code: string }
 
@@ -65,6 +66,7 @@ describe('V3QueryBuilder.stream() pageSize validation', () => {
       baseUrl: 'http://1c.test/odata',
       auth: BasicAuth({ username: 'u', password: 'p' }),
       serverTimezone: 'Europe/Moscow',
+      metadataIndex: testIndex(withCommonSets()),
     })
     return client.query<{ Code: string }>('Catalog_X').stream({ pageSize })
   }

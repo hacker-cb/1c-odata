@@ -11,12 +11,19 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { parseV3Collection } from '../../src/parser.js'
+import { testIndex } from '../fixtures/schema.js'
 
 const TZ = 'Europe/Moscow'
+const index = testIndex({
+  sets: { Catalog_X: { Code: 'Edm.String', Ref_Key: 'Edm.Guid' }, AccumulationRegister_X: { Recorder: 'Edm.String' } },
+  entities: { AccumulationRegister_X_Balance: { Сумма: 'Edm.Double' } },
+  functions: { AccumulationRegister_X: { Balance: 'AccumulationRegister_X_Balance' } },
+})
+const P = { serverTimezone: TZ, metadataIndex: index, typeHint: 'Catalog_X' }
 
 function parseError(body: unknown): ParseError {
   try {
-    parseV3Collection(JSON.stringify(body), { serverTimezone: TZ })
+    parseV3Collection(JSON.stringify(body), P)
   } catch (e) {
     expect(e).toBeInstanceOf(ParseError)
     return e as ParseError
@@ -79,16 +86,16 @@ describe('parseV3Collection — a body without a value array', () => {
   })
 
   it('a number past the JSON range shows as Infinity, not null', () => {
-    expect(() => parseV3Collection('{"value": 1e999}', { serverTimezone: TZ })).toThrow(
+    expect(() => parseV3Collection('{"value": 1e999}', P)).toThrow(
       new ParseError('Expected a "value" array in the collection response, got "value" number Infinity'),
     )
-    expect(() => parseV3Collection('{"odata.count": 1e999, "value": []}', { serverTimezone: TZ })).toThrow(
+    expect(() => parseV3Collection('{"odata.count": 1e999, "value": []}', P)).toThrow(
       new ParseError('Expected a non-negative integer row count in odata.count, got: number Infinity'),
     )
   })
 
   it('an empty value array is an empty collection', () => {
-    expect(parseV3Collection(JSON.stringify({ value: [] }), { serverTimezone: TZ }).value).toEqual([])
+    expect(parseV3Collection(JSON.stringify({ value: [] }), P).value).toEqual([])
   })
 })
 
@@ -102,7 +109,7 @@ describe('every collection read refuses a body without value', () => {
   const gatewayError = { error: { code: 502, message: 'upstream timed out' } }
   const client = new ODataV3Client<{
     AccumulationRegister_X: { Balance(args: Record<string, unknown>): Promise<unknown> }
-  }>({ baseUrl, auth: BasicAuth({ username: 'u', password: 'p' }), serverTimezone: TZ })
+  }>({ baseUrl, auth: BasicAuth({ username: 'u', password: 'p' }), serverTimezone: TZ, metadataIndex: index })
 
   it('query().get() and stream()', async () => {
     server.use(http.get(`${baseUrl}/Catalog_X`, () => HttpResponse.json(gatewayError)))

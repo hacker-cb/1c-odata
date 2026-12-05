@@ -117,12 +117,11 @@ export function all(
 
 /**
  * A GUID literal — `guid'…'` — to compare a field with. A comparison on a
- * field the DSL knows holds a GUID writes a GUID string so by itself: an
- * `Edm.Guid` field of the query's schema (a `MetadataIndex`), or, for a field
- * the schema does not list or with no schema at all, a 1С reference named
- * `*_Key` (`Ref_Key`, `Контрагент_Key`). `guid()` is for the rest — an
- * `Edm.Guid` attribute queried without a schema, through a navigation path,
- * or on a virtual table (`Register_X/SliceLast()`). 1С matches no rows for a
+ * field the DSL knows holds a GUID writes a GUID string so by itself: a
+ * field the query's schema (a `MetadataIndex`) types `Edm.Guid`, by name or
+ * at the end of a path (`'Контрагент/Ref_Key'`). `guid()` is for the rest —
+ * an operand the schema does not type, such as a computed expression. 1С
+ * matches no rows for a
  * GUID written as a plain string `'…'` against a reference, and fails the
  * request against another `Edm.Guid` field. It is a value for a comparison
  * (`eq` / `ne` / `gt` / `ge` / `lt` / `le`) only: as the operand of a string,

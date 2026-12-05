@@ -44,8 +44,8 @@ for (const { fixture } of activeFixtures()) {
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
       // ValueStorage detection over the wire.
       expect(idx.schemas['Catalog_Файлы']?.valueStorages).toContain('ФайлХранилище')
-      // Shape defaults are always resolved and persisted.
-      expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
+      // The index is the schema alone: the data shape is the client's (#367).
+      expect(idx).not.toHaveProperty('shape')
     })
 
     it('createClient queries a base with zero generated files', STALL_TEST, async () => {

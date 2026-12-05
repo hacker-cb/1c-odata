@@ -2,6 +2,7 @@ import { BasicAuth, ODataV3Client } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -10,6 +11,15 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+const metadataIndex = testIndex(
+  withCommonSets({
+    sets: {
+      Document_РТУ: { Ref_Key: 'Edm.Guid' },
+      BusinessProcess_X: { Ref_Key: 'Edm.Guid' },
+      Task_X: { Ref_Key: 'Edm.Guid' },
+    },
+  }),
+)
 
 // A Functions interface of the caller's own — Promise<void> write FIs gain
 // `ref` via WithInstanceRef.
@@ -31,7 +41,7 @@ describe('client.document(...).post / .unpost', () => {
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.document('Document_РТУ', REF).post({ PostingModeOperational: false })
     expect(method).toBe('POST')
     expect(url).toContain('PostingModeOperational=false')
@@ -45,7 +55,7 @@ describe('client.document(...).post / .unpost', () => {
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.document('Document_РТУ', REF).unpost()
     // undici encodes Cyrillic but leaves `'` unescaped in URL paths.
     expect(url).toContain(`Document_%D0%A0%D0%A2%D0%A3(guid'${REF}')/Unpost()`)
@@ -62,7 +72,7 @@ describe('functions proxy: BusinessProcess.Start + Task.ExecuteTask (replaces re
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.functions.BusinessProcess_X.Start({ ref: REF })
     expect(url).toContain(`BusinessProcess_X(guid'${REF}')/Start()`)
   })
@@ -75,7 +85,7 @@ describe('functions proxy: BusinessProcess.Start + Task.ExecuteTask (replaces re
         return HttpResponse.json({})
       }),
     )
-    const c = new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow' })
+    const c = new ODataV3Client<TestFunctions>({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     await c.functions.Task_X.ExecuteTask({ ref: REF })
     expect(url).toContain(`Task_X(guid'${REF}')/ExecuteTask()`)
   })

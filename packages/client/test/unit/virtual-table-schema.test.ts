@@ -7,7 +7,14 @@
 // Checked live (GET only, УТ 11.5): `InformationRegister_КурсыВалют/SliceLast()`
 // sends `Кратность` (Edm.Int64) as `"1"`; `Balance()` answers with
 // `odata.metadata …#Collection(StandardODATA.AccumulationRegister_ТоварыНаСкладах_Balance)`.
-import { BasicAuth, MetadataError, type MetadataIndex, ODataV3Client, parseMetadataIndex } from '@1c-odata/client'
+import {
+  BasicAuth,
+  InvalidArgumentError,
+  MetadataError,
+  type MetadataIndex,
+  ODataV3Client,
+  parseMetadataIndex,
+} from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -54,7 +61,6 @@ const index: MetadataIndex = {
     AccumulationRegister_Товары: 'AccumulationRegister_Товары',
     InformationRegister_Файлы: 'InformationRegister_Файлы',
   },
-  shape: { int64Mode: 'number', dateMode: 'date' },
   functions: {
     InformationRegister_Курсы: {
       SliceLast: { type: 'InformationRegister_Курсы' },
@@ -62,7 +68,7 @@ const index: MetadataIndex = {
     },
     AccumulationRegister_Товары: {
       Balance: { type: 'AccumulationRegister_Товары_Balance' },
-      Turnovers: { type: 'AccumulationRegister_Товары_Turnover' }, // dangling: rows schema-less
+      Turnovers: { type: 'AccumulationRegister_Товары_Turnover' }, // dangling: no load lets it through (#367)
     },
     InformationRegister_Файлы: { SliceLast: { type: 'InformationRegister_Файлы' } },
   },
@@ -100,11 +106,10 @@ describe('typeNameOfPath', () => {
     expect(typeNameOfPath(index, path)).toBeUndefined()
   })
 
-  it('an index without functions — one built before it recorded them — reads a virtual table schema-less', () => {
+  it('an index without functions types no virtual table — its set still its own', () => {
     const { functions: _, ...old } = index
     expect(typeNameOfPath(old, 'InformationRegister_Курсы/SliceLast()')).toBeUndefined()
     expect(typeNameOfPath(old, 'InformationRegister_Курсы')).toBe('InformationRegister_Курсы')
-    expect(typeNameOfPath(undefined, 'InformationRegister_Курсы/SliceLast()')).toBeUndefined()
     expect(schemaOfPath(index, 'AccumulationRegister_Товары/Balance()')).toBe(
       index.schemas.AccumulationRegister_Товары_Balance,
     )
@@ -138,8 +143,16 @@ describe('typeNameOfPath', () => {
 })
 
 describe('parseMetadataIndex — functions', () => {
-  it('accepts the shape, a dangling type included', () => {
-    expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).functions).toEqual(index.functions)
+  it('accepts the shape', () => {
+    const data = JSON.parse(JSON.stringify(index))
+    delete data.functions.AccumulationRegister_Товары.Turnovers
+    expect(parseMetadataIndex(data).functions).toEqual(data.functions)
+  })
+
+  it('refuses a dangling row type — no virtual table is read without its schema (#367)', () => {
+    expect(() => parseMetadataIndex(JSON.parse(JSON.stringify(index)))).toThrow(
+      'Invalid metadata at <metadata index> $.functions.AccumulationRegister_Товары.Turnovers.type: type "AccumulationRegister_Товары_Turnover" is not in $.schemas',
+    )
   })
 
   it.each([
@@ -215,13 +228,10 @@ describe('query over a virtual table (#300)', () => {
     expect(r.value[0]?.Файл).toEqual({ contentType: 'text/plain', base64Data: 'eA==' })
   })
 
-  it('a function whose row type the index lacks reads schema-less, as before', async () => {
-    server.use(
-      http.get(/Turnovers/, () => HttpResponse.json({ value: [{ Счётчик: '7', Period: '2026-01-01T00:00:00' }] })),
-    )
-    const r = await client().query<Record<string, unknown>>('AccumulationRegister_Товары/Turnovers()').get()
-    expect(r.value[0]?.Счётчик).toBe('7')
-    expect(r.value[0]?.Period).toBeInstanceOf(Date) // the schema-less heuristic
+  it('a function whose row type the index lacks is refused before any request (#367)', async () => {
+    await expect(
+      client().query<Record<string, unknown>>('AccumulationRegister_Товары/Turnovers()').get(),
+    ).rejects.toThrow(InvalidArgumentError)
   })
 })
 

@@ -3,8 +3,8 @@
 import { guardWrite } from '../concurrency.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
+import { requirePathSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { typeNameOfPath } from '../schema-lookup.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
@@ -147,6 +147,7 @@ export class V3EntityHandle<T> {
 
   /** Physical DELETE. Returns void on 204. */
   async delete(opts: MutationOptions = {}): Promise<void> {
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
@@ -170,12 +171,14 @@ export class V3EntityHandle<T> {
 
   /** Read `ХранилищеЗначения` content via GET `<entity>/<prop>/$value`. */
   async readStream(prop: string, opts: RequestOptions = {}): Promise<ReadStreamResult> {
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
     return readStream(this.client, this.entitySet, key, prop, opts)
   }
 
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
     // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
     const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
@@ -202,6 +205,7 @@ export class V3DocumentHandle {
 
   /** Post (provesti) the document. URL: `<set>(<key>)/Post()?args`. */
   async post(args: Record<string, unknown> = {}): Promise<void> {
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const url = buildFunctionUrl(
       this.client.baseUrl,
       this.entitySet,
@@ -216,6 +220,7 @@ export class V3DocumentHandle {
 
   /** Unpost (otmenit' provedenie) the document. URL: `<set>(<key>)/Unpost()`. */
   async unpost(): Promise<void> {
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const url = buildFunctionUrl(
       this.client.baseUrl,
       this.entitySet,
@@ -236,7 +241,7 @@ export class V3DocumentHandle {
  */
 function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
   const index = client.metadataIndex
-  return readFormat(index, typeNameOfPath(index, entitySet))
+  return readFormat(index, requirePathSchema(index, entitySet).schema)
 }
 
 /**
