@@ -243,7 +243,8 @@ An offset read of a set written meanwhile can skip or repeat rows. **`consistenc
 ```ts
 for await (const page of client.query<Row>('Catalog_Номенклатура').pages({ pageSize: 1000, consistency: 'checked' })) {
   await save(page)
-} // a ConsistencyError (reason 'shift' | 'count' | 'rows') where the set changed while it was read
+} // a ConsistencyError (reason 'shift' | 'count' | 'rows') where the set changed while it was read — or, reason 'rows',
+//   where a server answers pages shorter than asked (a page of its anchor alone ends the read); 1С does not
 ```
 
 - The read is ordered by the rows' key (`EntitySchema.key` — a catalog's `Ref_Key`, a register's record set's `Recorder`, `Recorder_Type`); an `orderBy()` or `select()` of your own must name every key field.
