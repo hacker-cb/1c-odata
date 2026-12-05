@@ -63,7 +63,7 @@ pnpm changeset                         # add a release note (consumer-facing)
 ## Conventions
 
 - **Cyrillic identifiers everywhere.** 1С metadata uses Russian (`Catalog_Валюты`, `ФайлХранилище`, `Document_РеализацияТоваровУслуг`). `.gitattributes` forces `eol=lf` + `UTF-8 working-tree-encoding` for `.ts`.
-- **Per-tenant TLS/proxy unsupported.** Network config is process-wide via Node env vars (see README "Network configuration"). Different per-tenant config = separate Node processes.
+- **Network config: process-wide by default, per client through `ClientOptions.fetch`.** Node env vars set TLS/proxy for the whole process (README "Network configuration"); a client given its own `fetch` (an undici dispatcher inside) gets its own TLS/proxy/mTLS. The transport reads `globalThis.fetch` at each request where no `fetch` is given, so MSW keeps intercepting in tests.
 - **`serverTimezone` is required, no default.** Wrong timezone silently shifts DateTime parsing — library forces an explicit IANA choice via `validateConnection`.
 - **No backwards-compat shims in v0.x.** Public API is unstable; every break gets a release note in [GitHub Releases](https://github.com/hacker-cb/1c-odata/releases) with migration. v1.0 will switch to strict semver.
 

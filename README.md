@@ -249,7 +249,7 @@ Also available: `balanceAndTurnovers`, `sliceFirst`, `extDimensions`, `recordsWi
 
 ## Network configuration
 
-TLS verification, HTTP proxy, and corporate CAs are configured **process-wide** via Node env vars / CLI flags, not per-client:
+TLS verification, HTTP proxy, and corporate CAs are configured **process-wide** via Node env vars / CLI flags — or **per client** through your own `fetch` (below):
 
 ```bash
 export NODE_EXTRA_CA_CERTS=/path/to/corp-ca.pem
@@ -263,7 +263,21 @@ export NODE_TLS_REJECT_UNAUTHORIZED=0        # DEV ONLY — never in production
 
 A 1С server behind a certificate from a corporate / Active Directory CA fails TLS verification in Node unless that CA is trusted: point `NODE_EXTRA_CA_CERTS` at the CA's PEM, or set `NODE_USE_SYSTEM_CA=1` to use the OS certificate store, where a domain-joined machine usually already has it. A `NetworkError` names the underlying cause — e.g. `Network error: fetch failed (UNABLE_TO_GET_ISSUER_CERT_LOCALLY: unable to get local issuer certificate)`, `ENOTFOUND`, `ECONNREFUSED` — and the original error stays in `error.cause`.
 
-For TLS-inspecting proxies (Zscaler, Netskope), combine `NODE_EXTRA_CA_CERTS` (the inspector's CA) with the proxy env vars. For the MCP server these variables go in the `env` block of its entry in the MCP client's config, since the client launches it without your shell profile — see [`packages/mcp/README.md`](./packages/mcp/README.md). Per-tenant TLS/proxy and mTLS are not supported — run separate Node processes if you need different config per tenant.
+For TLS-inspecting proxies (Zscaler, Netskope), combine `NODE_EXTRA_CA_CERTS` (the inspector's CA) with the proxy env vars. For the MCP server these variables go in the `env` block of its entry in the MCP client's config, since the client launches it without your shell profile — see [`packages/mcp/README.md`](./packages/mcp/README.md). 
+**Per client.** Where clients of one process need different network settings — a proxy for one base only, a corporate CA or a client certificate (mTLS) per tenant, connection limits — give each its own `fetch` (`ClientOptions.fetch`) carrying an undici dispatcher:
+
+```ts
+import { Agent, ProxyAgent } from 'undici' // an undici whose major matches Node's own
+const viaProxy = new ProxyAgent({ uri: 'http://corp-proxy.example.com:8080', requestTls: { ca: corpCa } })
+const mtls = new Agent({ connect: { ca: corpCa, cert, key } })
+
+const a = new ODataV3Client({ ...optsA, fetch: (url, init) => fetch(url, { ...init, dispatcher: viaProxy } as RequestInit) })
+const b = new ODataV3Client({ ...optsB, fetch: (url, init) => fetch(url, { ...init, dispatcher: mtls } as RequestInit) })
+```
+
+The function is called as `fetch(url, init)` and must honour `init.signal` (the timeout and aborts ride on it); it is also the way to stub the network in tests without a global mock. A client without one uses `globalThis.fetch` and the process-wide settings above.
+
+**Credentials in logs.** The client keeps the `Authorization` header in a private field — printing the client never shows it — and scrubs it, its credentials and (for `Basic`) the decoded `user:password` and password out of `HTTPError` / `NetworkError` text a server or proxy echoed back (`[redacted]`). It does reach your hooks: `RequestEvent.headers` carries `Authorization`, and `ResponseEvent.body` is the body as it came — an echo of the credentials included, which `consoleHook({ logBodies: true })` logs — so mask both in a hook that logs them.
 
 ## Cross-platform setup
 

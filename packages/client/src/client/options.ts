@@ -3,6 +3,14 @@ import { InvalidArgumentError } from '../errors.js'
 import type { RequestHooks } from '../hooks/types.js'
 
 /**
+ * A `fetch` a client sends its requests with (`ClientOptions.fetch`): called as
+ * `fetch(url, init)`, resolving to a `Response`. `globalThis.fetch` is one; so
+ * is a wrapper adding an undici `dispatcher`.
+ * @public
+ */
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
+
+/**
  * Per-client default options. See spec §3.6 / §4.10 for full semantics.
  * @public
  */
@@ -21,15 +29,65 @@ export interface ClientOptions {
    */
   serverTimezone: string
 
-  /** Authentication strategy. Use `BasicAuth({ username, password })`. */
+  /**
+   * Authentication strategy. Use `BasicAuth({ username, password })`.
+   *
+   * The client keeps the header in a private field: printing the client
+   * (`console.log`, `util.inspect`, `JSON.stringify`) never shows it — and a
+   * JavaScript `Proxy` wrapped around the client must call its methods with
+   * the client itself as `this`, or they fail with a `TypeError`. It does
+   * travel in every request's `headers` handed to `hooks` — `Authorization`
+   * among them — so a hook that logs `req.headers` logs the credentials: drop
+   * or mask that header in your hook. Hooks also get the response body as it
+   * came (`ResponseEvent.body`, what `consoleHook({ logBodies: true })` logs),
+   * an echo of the credentials included: the scrubbing below is the errors'. An error the client throws never carries
+   * it: `HTTPError.message` / `.rawBody` / `.odata` and a `NetworkError`'s
+   * message have the header, its credentials and (for `Basic`) the decoded
+   * `user:password` and the password replaced by `[redacted]` wherever a
+   * server or a proxy echoed them back. An error's `cause` (the platform's own
+   * error) is passed on as it is.
+   */
   auth: AuthOptions
 
   /**
    * Client-level "umbrella" signal — aborts ALL pending requests of this client
    * when fired, a call given its own `RequestOptions.signal` included, and ends
-   * a retry's pause between attempts at once.
+   * a retry's pause between attempts at once. Anything but an `AbortSignal` or
+   * `undefined` is an `InvalidArgumentError` (`argument: 'opts.signal'`) when
+   * the client is created.
    */
   signal?: AbortSignal
+
+  /**
+   * The `fetch` this client sends its requests with — `globalThis.fetch` by
+   * default, read at each request (so a test double installed on `globalThis`,
+   * MSW's among them, still answers). Give one to configure the network of this
+   * client alone: a proxy, TLS (a corporate CA, a client certificate) or
+   * connection limits through an undici dispatcher, or a stub for tests with no
+   * global mock:
+   *
+   * ```ts
+   * import { ProxyAgent } from 'undici' // an undici whose major matches Node's own
+   * const dispatcher = new ProxyAgent({ uri: 'http://proxy.corp:3128', requestTls: { ca } })
+   * const client = new ODataV3Client({
+   *   ...clientOptionsFromConnection(conn),
+   *   fetch: (url, init) => fetch(url, { ...init, dispatcher } as RequestInit),
+   * })
+   * ```
+   *
+   * It is called as `fetch(url, init)` — `url` a string, `init` carrying the
+   * method, headers (`Authorization` among them), body and the request's
+   * `signal`, which it must honour for the timeout and aborts to work — and
+   * must resolve to a `Response`, following redirects as `fetch` does: a `3xx`
+   * it returns is taken for a success. What it throws is taken for a network
+   * failure (`NetworkError`, retried where the policy allows it), an abort for
+   * the abort; what it resolves to that is no `Response` fails the call with
+   * an `InvalidArgumentError` (`argument: 'fetch'`), never retried. Anything
+   * but a function or `undefined` is an `InvalidArgumentError`
+   * (`argument: 'opts.fetch'`) when the client is created. A call cannot
+   * override it.
+   */
+  fetch?: FetchLike
 
   /**
    * Default per-request timeout in milliseconds, applied to every request
@@ -76,6 +134,9 @@ export interface RequestOptions {
   /**
    * Per-call signal — combined with the client-level signal via
    * `AbortSignal.any`: either one aborts the call, a retry's pause included.
+   * Anything but an `AbortSignal` or `undefined` fails the call with an
+   * `InvalidArgumentError` (`argument: 'signal'`) before any request — and
+   * before its timeout is started, so no timer is left holding the process.
    */
   signal?: AbortSignal
   /**
@@ -234,6 +295,48 @@ export function assertTimeout(value: unknown, argument: string): asserts value i
       { argument, received: value },
     )
   }
+}
+
+/**
+ * Check an abort signal — `ClientOptions.signal`, `RequestOptions.signal`, the
+ * `$metadata` download's `signal` — before a request starts its timer:
+ * `undefined` or an `AbortSignal`. Throws `InvalidArgumentError` naming
+ * `argument` otherwise. Without it a string or a plain object reached
+ * `AbortSignal.any` only after the timeout's timer had started: the call failed
+ * with a `TypeError` and the timer held the process until it fired (#356).
+ *
+ * Not public API: reached through the transport and the client's constructor.
+ */
+export function assertSignal(value: unknown, argument: string): asserts value is AbortSignal | undefined {
+  if (value === undefined) return
+  // What the transport's `AbortSignal.any` will take: a real signal of this
+  // realm — not one that only looks like it (`Object.create(AbortSignal.prototype)`),
+  // whose `aborted` getter throws on it.
+  if (value instanceof AbortSignal) {
+    try {
+      void value.aborted
+      return
+    } catch {
+      // Refused below.
+    }
+  }
+  throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
+}
+
+/**
+ * Check a `fetch` — `ClientOptions.fetch`, the transport's `fetch` — before a
+ * request is made with it: `undefined` (the platform's `globalThis.fetch`) or a
+ * function. Throws `InvalidArgumentError` naming `argument` otherwise, rather
+ * than a `TypeError` the transport would take for a network failure.
+ *
+ * Not public API: reached through the transport and the client's constructor.
+ */
+export function assertFetch(value: unknown, argument: string): asserts value is FetchLike | undefined {
+  if (value === undefined || typeof value === 'function') return
+  throw new InvalidArgumentError(`${argument} must be a fetch function (url, init) => Promise<Response>, or left out`, {
+    argument,
+    received: value,
+  })
 }
 
 /**

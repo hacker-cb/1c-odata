@@ -7,6 +7,7 @@ import {
   PermissionError,
   type RequestContext,
 } from '../errors.js'
+import { noScrub, type Scrub } from './secrets.js'
 
 /**
  * Map an HTTP error response to a typed `ODataError` subclass.
@@ -25,18 +26,30 @@ import {
  * what the caller (and retry, #307) acts on — a `ParseError` stays for a
  * malformed body where data was expected.
  *
+ * `scrub` keeps the request's credentials out of what the error carries
+ * (`http/secrets.ts`): the body is parsed and classified as it came — a
+ * password that is also a word of the envelope (`error`, `message`) must not
+ * break it — and what the error then shows is scrubbed: `statusText`, the
+ * `content-type` it quotes, the envelope's code and message (decoded, where XML
+ * entities or JSON escapes had spelled a credential otherwise), the body's
+ * preview and `rawBody`; a JSON parser's error kept as the cause quotes nothing
+ * of a body that carried credentials.
+ *
  * @internal — wired into `http/transport.ts`; not part of the public surface.
  * Consumers should catch the typed error thrown by `request()` / `requestStream()`
  * instead of calling this directly.
  */
 export async function mapResponseToError(
   status: number,
-  statusText: string,
+  rawStatusText: string,
   headers: Record<string, string>,
   body: string,
   request: RequestContext,
+  scrub: Scrub = noScrub,
 ): Promise<ODataError> {
+  const statusText = scrub(rawStatusText)
   const ct = headers['content-type'] ?? ''
+  const none = (cause?: unknown): HTTPError => noEnvelopeError(status, statusText, ct, body, request, scrub, cause)
   // The media type alone — its parameters never decide the body's format —
   // compared case-insensitively (RFC 9110 §8.3.1).
   const mediaType = (ct.split(';')[0] ?? '').trim().toLowerCase()
@@ -50,7 +63,7 @@ export async function mapResponseToError(
     } catch (e) {
       // Not even JSON, whatever the content-type says: no envelope. The
       // parser's error stays as the cause.
-      return noEnvelopeError(status, statusText, ct, body, request, e)
+      return none(e)
     }
     // `null`, a number, a string, an array, an object without `odata.error`
     // (a balancer's `{"message":…}`, `application/problem+json`): valid JSON,
@@ -59,7 +72,7 @@ export async function mapResponseToError(
       typeof obj === 'object' && obj !== null && !Array.isArray(obj)
         ? (obj as { 'odata.error'?: unknown })['odata.error']
         : undefined
-    if (err === undefined || err === null) return noEnvelopeError(status, statusText, ct, body, request)
+    if (err === undefined || err === null) return none()
     // Tolerate envelope-shape drift: a present-but-odd `odata.error` still yields
     // a usable HTTPError with the envelope's code and message.
     parsed = jsonErrorBody(err)
@@ -70,16 +83,18 @@ export async function mapResponseToError(
     // its markup — is treated as no-envelope (same as HTML) rather than a
     // fabricated category error.
     const xmlBody = parseXmlError(body)
-    if (!xmlBody) return noEnvelopeError(status, statusText, ct, body, request)
+    if (!xmlBody) return none()
     parsed = xmlBody
     format = 'xml'
   } else {
-    return noEnvelopeError(status, statusText, ct, body, request)
+    return none()
   }
 
-  // Status-based dispatch (a real OData envelope is present)
-  const message = `HTTP ${status} ${statusText}: ${parsed.message}`
-  const opts = { status, statusText, code: parsed.code, errorFormat: format, odata: parsed, request }
+  // Status-based dispatch (a real OData envelope is present) — on the code as
+  // 1С sent it; what the error carries is scrubbed.
+  const shown = scrubBody(parsed, scrub)
+  const message = `HTTP ${status} ${statusText}: ${shown.message}`
+  const opts = { status, statusText, code: shown.code, errorFormat: format, odata: shown, request }
   if (status === 500 && parsed.code === '-1') return new BusinessError(message, opts)
   if (status === 401) return new PermissionError(message, opts)
   if (status === 412) return new ConcurrencyError(message, opts)
@@ -87,21 +102,45 @@ export async function mapResponseToError(
 }
 
 /**
+ * The JSON parser's error kept as the cause, without the credentials of a body
+ * that carried them: V8 quotes the text it failed on — cut short, so a
+ * credential may stand there only in part, which no scrub would find. Such a
+ * cause is replaced by a `SyntaxError` quoting nothing. Anything else as it is.
+ */
+function scrubbedCause(cause: unknown, bodyHadCredentials: boolean): unknown {
+  if (!(cause instanceof SyntaxError) || !bodyHadCredentials) return cause
+  return new SyntaxError('The error body is not valid JSON (its text is left out: it carried the credentials)')
+}
+
+/** An envelope's code and message with the request's credentials scrubbed. */
+function scrubBody(body: ODataErrorBody, scrub: Scrub): ODataErrorBody {
+  return { code: scrub(body.code), message: scrub(body.message) }
+}
+
+/**
  * Build the `errorFormat: 'none'` HTTPError for a non-2xx whose body is not a
  * recognizable OData envelope (HTML/XHTML/proxy page or JSON, wrong path,
  * over-long URL). The real status survives; a short preview goes inline in the
  * message and the full truncated body travels in `rawBody`.
+ *
+ * The page is recognized on the response as it came (`ct`, `body`); what the
+ * error shows of them is scrubbed whole first, so no truncation cuts a
+ * credential in two. `statusText` arrives scrubbed.
  */
 function noEnvelopeError(
   status: number,
   statusText: string,
-  ct: string,
-  body: string,
+  rawCt: string,
+  rawBody: string,
   request: RequestContext,
-  cause?: unknown,
+  scrub: Scrub,
+  parseError?: unknown,
 ): HTTPError {
-  const rawBody = truncateRaw(body, 512)
-  const message = iisInvalidUrlMessage(status, statusText, ct, body, request.url) ?? genericMessage()
+  const body = scrub(rawBody)
+  const ct = scrub(rawCt)
+  const cause = scrubbedCause(parseError, body !== rawBody)
+  const snippet = truncateRaw(body, 512)
+  const message = iisInvalidUrlMessage(status, statusText, rawCt, rawBody, request.url) ?? genericMessage()
   function genericMessage(): string {
     const preview = truncateRaw(body, 160)
     // A 5xx without 1С's envelope usually comes from what stands in front of
@@ -123,7 +162,7 @@ function noEnvelopeError(
     statusText,
     errorFormat: 'none',
     request,
-    ...(rawBody ? { rawBody } : {}),
+    ...(snippet ? { rawBody: snippet } : {}),
     ...(cause !== undefined ? { cause } : {}),
   })
 }
