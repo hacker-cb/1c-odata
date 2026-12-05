@@ -1,4 +1,4 @@
-import { ConsistencyError, InvalidArgumentError, ParseError } from '../errors.js'
+import { ConsistencyError, type ConsistencyReason, InvalidArgumentError, ParseError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
@@ -204,12 +204,20 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       const remaining = userTop !== undefined ? userTop - received : undefined
       if (remaining !== undefined && remaining <= 0) break
       const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
-      const q = new V3QueryBuilder<T>(query.entitySet, this.client)._cloneState(query).top(thisPageSize).skip(offset)
+      // A checked page after the first overlaps the one before by a row — its anchor (#376): the last row read must
+      // stand where it stood, or the page boundary moved.
+      const anchored = checked !== undefined && tally?.anchored === true
+      const skip = anchored ? offset - 1 : offset
+      const q = new V3QueryBuilder<T>(query.entitySet, this.client)
+        ._cloneState(query)
+        .top(anchored ? thisPageSize + 1 : thisPageSize)
+        .skip(skip)
       if (checked !== undefined) q.state.orderBy = checked.orderBy
-      const read = await q._readAt(at, callOpts, offset)
+      const read = await q._readAt(at, callOpts, skip)
       if (checked !== undefined && read.at !== at) sameKey(checked, read.at, query, offset)
       at = read.at
-      const rows = read.value.value
+      let rows = read.value.value
+      if (anchored && checked !== undefined && tally !== undefined) rows = tally.anchor(rows, checked.key, skip)
       if (rows.length === 0) break
       // Defensive cap: a server that ignores $top must not take the read past `.top()`.
       let page = remaining !== undefined && rows.length > remaining ? rows.slice(0, remaining) : rows
@@ -255,21 +263,27 @@ export interface PageOptions extends RequestOptions {
    *   with the query's `.top()` / `.skip()` — after the last page, or as soon as
    *   more rows than that were handed out.
    *
-   * What it does not see: a change that leaves the count and the rows read
-   * balanced — a row removed before the cursor while another is written past
-   * it (one row skipped, none repeated, the counts equal) — and, under an
-   * `orderBy()` led by a field other than the key, a row whose field changes
-   * and carries it more than a page on (read twice, a neighbour skipped). The
-   * check is the counts' and the page boundary's, no more. A schema refreshed
-   * mid-read (#370) that gives the rows another key ends the read with an
-   * `InvalidArgumentError`; a row without a key field, a `ParseError`.
+   * - opens every page after the first with the last row read — `$skip` one
+   *   less, `$top` one more — and fails with `reason: 'shift'` where that row
+   *   is not there: a row removed, written or moved across the cursor since
+   *   the page before moved the boundary. The anchor row is dropped.
+   *
+   * **The guarantee:** every row that existed through the whole read is
+   * handed out exactly once — else a `ConsistencyError` (`reason`: `'shift'`,
+   * `'count'`, `'rows'`). Changes past the cursor do not break it; changes
+   * before it that cancel out between two pages do not either — save two rows
+   * crossing the cursor in opposite directions between the same two pages
+   * (one read twice, one missed, the boundary in place), which no offset read
+   * tells. A schema refreshed mid-read (#370) that gives the rows another key
+   * ends the read with an `InvalidArgumentError`; a row without a key field, a
+   * `ParseError`.
    *
    * A path whose rows have no key — a register's virtual table
    * (`AccumulationRegister_X/Balance()`), a path into a tabular part — is an
    * `InvalidArgumentError` before any request: read it unchecked, or read the
    * register's records set (`<Reg>_RecordType`).
    *
-   * **Cost.** Two `$count` requests per read, and each page ordered by the
+   * **Cost.** Two `$count` requests and a row more per page, and each page ordered by the
    * key: 1С sorts the whole set for every page. Measured on УТ 11.5 (a test
    * base, 2026-12-05): `$count` 0.05–0.11 s; a page of an accumulation
    * register's `_RecordType` (30 000 records) 0.46 s unordered, about 2.3–2.7 s
@@ -352,11 +366,29 @@ class Tally {
   #distinct = 0
   #duplicates = 0
   #before = new Set<string>()
+  /** The key of the last row read — the anchor the next page must open with; none before the first page. */
+  #last: string | undefined
 
   constructor(entitySet: string, counted: number, top: number | undefined, skip: number) {
     this.#entitySet = entitySet
     this.#counted = counted
     this.#expected = Math.min(top ?? Number.POSITIVE_INFINITY, Math.max(0, counted - skip))
+  }
+
+  /** Whether a page was read: the next one opens with its last row, the anchor. */
+  get anchored(): boolean {
+    return this.#last !== undefined
+  }
+
+  /**
+   * The rows of a page read from `skip` — one before the cursor — without its anchor: the first row must be the
+   * last row read, by its key, or the page boundary moved — a row removed, written or moved across the cursor
+   * since the page before (a `ConsistencyError`, `reason: 'shift'`).
+   */
+  anchor<R>(rows: R[], key: readonly string[], skip: number): R[] {
+    const first = rows.length > 0 ? keyOfRow(rows[0], key, this.#entitySet, skip) : undefined
+    if (first !== this.#last) throw this.#error('shift', undefined, skip)
+    return rows.slice(1)
   }
 
   /**
@@ -377,22 +409,30 @@ class Tally {
       kept.push(row)
     }
     this.#before = keys
+    if (page.length > 0) this.#last = keyOfRow(page[page.length - 1], key, this.#entitySet, offset + page.length - 1)
     this.#distinct += kept.length
-    if (this.#distinct > this.#expected) throw this.#error(undefined)
+    if (this.#distinct > this.#expected) throw this.#error('rows', undefined)
     return kept
   }
 
   /** The check after the last page, by the `$count` taken then. */
   settle(countedAfter: number): void {
-    if (countedAfter !== this.#counted || this.#distinct !== this.#expected) throw this.#error(countedAfter)
+    if (countedAfter !== this.#counted) throw this.#error('count', countedAfter)
+    if (this.#distinct !== this.#expected) throw this.#error('rows', countedAfter)
   }
 
-  #error(countedAfter: number | undefined): ConsistencyError {
-    const after = countedAfter === undefined ? 'the read stopped early' : `$count after ${countedAfter}`
+  #error(reason: ConsistencyReason, countedAfter: number | undefined, skip?: number): ConsistencyError {
+    const why =
+      reason === 'shift'
+        ? `the page at $skip ${skip} did not open with the last row read — the page boundary moved`
+        : reason === 'count'
+          ? `$count before ${this.#counted}, after ${countedAfter}`
+          : `${this.#distinct} distinct rows read, ${this.#expected} expected (${this.#duplicates} duplicates dropped)${countedAfter === undefined ? ' — the read stopped early' : ''}`
     return new ConsistencyError(
-      `The read of ${JSON.stringify(this.#entitySet)} is not consistent — the set changed while it was read: $count before ${this.#counted}, ${after}; ${this.#distinct} distinct rows handed out, ${this.#expected} expected, ${this.#duplicates} duplicates dropped. The rows handed out stand as read: read again, or refuse them`,
+      `The read of ${JSON.stringify(this.#entitySet)} is not consistent — the set changed while it was read: ${why}. The rows handed out stand as read: read again, or refuse them`,
       {
         entitySet: this.#entitySet,
+        reason,
         counted: this.#counted,
         countedAfter,
         distinct: this.#distinct,

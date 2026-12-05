@@ -16,6 +16,7 @@ function base1C(
   n: number,
   pageOf?: (all: Row[], skip: number, top: number, call: number) => Row[],
   spec: SchemaSpec = {},
+  countOf: (all: Row[]) => number = (all) => all.length,
 ) {
   const rows: Row[] = Array.from({ length: n }, (_, i) => ({ Ref_Key: guid(i), Code: `C${i}` }))
   const urls: URL[] = []
@@ -23,7 +24,7 @@ function base1C(
   const fetch = vi.fn(async (input: string) => {
     const url = new URL(input)
     urls.push(url)
-    if (url.pathname.endsWith('/$count')) return new Response(String(rows.length))
+    if (url.pathname.endsWith('/$count')) return new Response(String(countOf(rows)))
     const skip = Number(url.searchParams.get('$skip') ?? '0')
     const top = Number(url.searchParams.get('$top') ?? String(rows.length))
     const value = pageOf ? pageOf(rows, skip, top, call++) : rows.slice(skip, skip + top)
@@ -129,13 +130,13 @@ describe("consistency: 'checked' (#376)", () => {
     }
   })
 
-  it('a row written before the cursor mid-read: its duplicate on the next page is dropped, then a ConsistencyError', async () => {
+  it('a row written before the cursor mid-read moves the page boundary: reason shift, before the next page is handed out', async () => {
     let inserted = false
-    const { client } = base1C(6, (all, skip, top) => {
+    const { client, urls } = base1C(6, (all, skip, top) => {
       const page = all.slice(skip, skip + top)
       if (!inserted && skip === 0) {
         inserted = true
-        all.unshift({ Ref_Key: guid(99).replace(/^0/, '/'), Code: 'NEW' })
+        all.unshift({ Ref_Key: guid(99), Code: 'NEW' })
       }
       return page
     })
@@ -145,40 +146,73 @@ describe("consistency: 'checked' (#376)", () => {
         got.push(...p)
     })().catch((err: unknown) => err)
     expect(e).toBeInstanceOf(ConsistencyError)
-    const ce = e as ConsistencyError
-    expect(ce).toMatchObject({
-      entitySet: 'Catalog_X',
-      counted: 6,
-      countedAfter: 7,
-      distinct: 6,
-      duplicates: 1,
-      expected: 6,
-    })
-    // C2 came twice — on the first page, and shifted onto the second: handed out once.
-    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1', 'C2', 'C3', 'C4', 'C5'])
+    expect(e).toMatchObject({ entitySet: 'Catalog_X', reason: 'shift', counted: 6, countedAfter: undefined })
+    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1', 'C2'])
+    // The second page asked from one row back, one row more: its anchor.
+    expect(reads(urls).map((u) => [u.searchParams.get('$skip'), u.searchParams.get('$top')])).toEqual([
+      ['0', '3'],
+      ['2', '4'],
+    ])
   })
 
-  it('more rows than the window held stops the read at once, countedAfter undefined', async () => {
-    // A server that ignores $skip: every page is the first one.
-    const { urls, client } = base1C(4, (all, _skip, top, call) =>
-      all.slice(0, top).map((r) => ({ ...r, Ref_Key: guid(call * 10 + Number(r.Code.slice(1))) })),
+  it('a removal before the cursor balanced by a write past it (U3) is a shift, not a silent skip', async () => {
+    let changed = false
+    const { client } = base1C(6, (all, skip, top) => {
+      const page = all.slice(skip, skip + top)
+      if (!changed && skip === 0) {
+        changed = true
+        all.splice(0, 1)
+        all.push({ Ref_Key: guid(50), Code: 'G' })
+      }
+      return page
+    })
+    const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 2, consistency: 'checked' })).catch(
+      (err: unknown) => err,
     )
+    expect(e).toMatchObject({ reason: 'shift' })
+  })
+
+  it('the anchor matching, it is dropped: no row handed out twice, the read whole', async () => {
+    const { client, urls } = base1C(5)
+    const got = (await all(client.query<Row>('Catalog_X').pages({ pageSize: 2, consistency: 'checked' }))).flat()
+    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1', 'C2', 'C3', 'C4'])
+    expect(reads(urls).map((u) => u.searchParams.get('$skip'))).toEqual(['0', '1', '3', '4'])
+  })
+
+  it('more distinct rows than the window held stops the read at once: reason rows, countedAfter undefined', async () => {
+    // A $count below the rows the set holds: the first page already reads past the window.
+    const { urls, client } = base1C(6, undefined, {}, () => 3)
     const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 4, consistency: 'checked' })).catch(
       (err: unknown) => err,
     )
     expect(e).toBeInstanceOf(ConsistencyError)
-    expect(e).toMatchObject({ counted: 4, countedAfter: undefined, distinct: 8, expected: 4 })
+    expect(e).toMatchObject({ reason: 'rows', counted: 3, countedAfter: undefined, distinct: 4, expected: 3 })
     expect(counts(urls)).toHaveLength(1)
   })
 
-  it('a key dropped as a duplicate is still remembered: the page after it drops it again', async () => {
-    // pageSize 1, two rows written before the cursor: the same row comes three pages running.
-    const { client } = base1C(3, (all, skip, top, call) => (call <= 2 ? all.slice(0, 1) : all.slice(skip, skip + top)))
-    const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 1, consistency: 'checked' })).catch(
+  it('the counts differing at the end is reason count', async () => {
+    let n = 4
+    const { client } = base1C(4, undefined, {}, (rows) => {
+      const c = n
+      n = rows.length + 1
+      return c
+    })
+    const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 10, consistency: 'checked' })).catch(
       (err: unknown) => err,
     )
-    expect(e).toBeInstanceOf(ConsistencyError)
-    expect(e).toMatchObject({ duplicates: 2 })
+    expect(e).toMatchObject({ reason: 'count', counted: 4, countedAfter: 5, distinct: 4 })
+  })
+
+  it('a row twice within one page is handed out once, counted as a duplicate', async () => {
+    const { client } = base1C(2, (all, skip) => (skip === 0 ? [all[0] as Row, all[0] as Row, all[1] as Row] : []))
+    const got: Row[] = []
+    const e = await (async () => {
+      for await (const p of client.query<Row>('Catalog_X').pages({ pageSize: 3, consistency: 'checked' }))
+        got.push(...p)
+    })().catch((err: unknown) => err)
+    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1'])
+    // The reply took the offset one row past the set: the next page finds no anchor.
+    expect(e).toMatchObject({ reason: 'shift', duplicates: 1, distinct: 2 })
   })
 
   it('a row without its key field is a ParseError, never a key of null', async () => {

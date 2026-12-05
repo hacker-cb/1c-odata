@@ -18,6 +18,7 @@ export {
 export type {
   ConcurrencyErrorOptions,
   ConsistencyErrorOptions,
+  ConsistencyReason,
   ErrorFormat,
   HTTPErrorOptions,
   InvalidArgumentErrorOptions,
