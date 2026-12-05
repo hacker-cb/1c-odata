@@ -3,10 +3,10 @@
 // `UnknownSchemaNameError` with where it is, when the schema was loaded and similar names; nothing goes to 1С.
 
 import { InvalidArgumentError, type ODataV3Client, UnknownSchemaNameError } from '@1c-odata/client'
-import { any, raw } from '@1c-odata/client/filter'
+import { and, any, raw } from '@1c-odata/client/filter'
 import { describe, expect, it, vi } from 'vitest'
-import { similarNames } from '../../src/query/schema-check.js'
-import { CATALOG_FIELDS, testClient } from '../fixtures/schema.js'
+import { noteSchemaLoadedAt, similarNames } from '../../src/query/schema-check.js'
+import { CATALOG_FIELDS, testClient, testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const SPEC = {
   sets: {
@@ -28,11 +28,15 @@ const SPEC = {
         Договор_Type: 'Edm.String',
         Контрагент_Key: 'Edm.Guid',
         Товары: 'Collection(Document_Y_Товары_RowType)',
+        Метки: 'Collection(Edm.String)',
+        ValueType: 'TypeDescription',
       },
       navigation: { Контрагент: 'Catalog_X' },
     },
   },
   complex: {
+    TypeDescription: { Types: 'Collection(Edm.String)', NumberQualifiers: 'NumberQualifiers' },
+    NumberQualifiers: { Digits: 'Edm.Int64', FractionDigits: 'Edm.Int64' },
     Document_Y_Товары_RowType: { LineNumber: 'Edm.Int64', Номенклатура_Key: 'Edm.Guid', Количество: 'Edm.Double' },
   },
 }
@@ -112,6 +116,15 @@ describe('the path a request goes to', () => {
     expect(sent).toEqual([])
   })
 
+  it('a load time no Date can show is left out of the message, not a RangeError', async () => {
+    const index = testIndex(withCommonSets(SPEC))
+    noteSchemaLoadedAt(index, -9e15)
+    const c = testClient(SPEC, { metadataIndex: index })
+    const e = await rejection(c.query('Catalog_Z').get())
+    expect(e.schemaLoadedAt).toBe(-9e15)
+    expect(e.message).not.toContain('schema loaded')
+  })
+
   it('the error tells when the schema was loaded', async () => {
     const before = Date.now()
     const { c } = client()
@@ -188,6 +201,61 @@ describe('$select', () => {
     expect(e.suggestions).toContain('Catalog_X')
     const f = await rejection(c.query('Document_Y').select('Договор/Catalog_X/Descr').get())
     expect(f).toMatchObject({ segment: 'Descr', owner: 'Catalog_X' })
+  })
+})
+
+describe('$select — what 1С reads beyond the EDMX, and what a path cannot go through', () => {
+  it('presentation fields: Presentation, <field>____Presentation, *____Presentation (docs 17.4)', async () => {
+    const { c, sent } = client()
+    await c
+      .query('Catalog_X')
+      .select('Ref_Key', 'Presentation', 'Code____Presentation', 'Owner____Presentation', '*____Presentation' as never)
+      .get()
+    expect(sent).toHaveLength(1)
+    const e = await rejection(
+      c
+        .query('Catalog_X')
+        .select('Cod____Presentation' as never)
+        .get(),
+    )
+    expect(e).toMatchObject({ place: '$select', segment: 'Cod____Presentation' })
+  })
+
+  it('a path through a complex value; a collection of primitives has nothing under it', async () => {
+    const { c, sent } = client()
+    await c
+      .query('Document_Y')
+      .select('ValueType/NumberQualifiers/Digits', 'ValueType/Types' as never)
+      .get()
+    expect(sent).toHaveLength(1)
+    const e = await rejection(
+      c
+        .query('Document_Y')
+        .select('ValueType/NumberQualifiers/Digit' as never)
+        .get(),
+    )
+    expect(e).toMatchObject({ segment: 'Digit', owner: 'NumberQualifiers' })
+    expect(e.suggestions).toEqual(['Digits', 'FractionDigits'])
+    const m = await rejection(
+      c
+        .query('Document_Y')
+        .select('Метки/Нет' as never)
+        .get(),
+    )
+    expect(m).toMatchObject({ segment: 'Метки', owner: 'Document_Y' })
+  })
+
+  it('an entry that is no string is checked as the URL builder writes it', async () => {
+    const { c, sent } = client()
+    // biome-ignore lint/style/useConsistentBuiltinInstantiation: a String object, as untyped code may pass one
+    const e = await rejection(
+      c
+        .query('Catalog_X')
+        .select(new String('Cdoe') as never)
+        .get(),
+    )
+    expect(e).toMatchObject({ segment: 'Cdoe' })
+    expect(sent).toEqual([])
   })
 })
 
@@ -330,6 +398,46 @@ describe('the filter DSL', () => {
     expect(e).toMatchObject({ path: 'Number', segment: 'Number' })
     expect(e.message).toMatch(/no tabular part "Number"/)
     expect(e.suggestions).toEqual([])
+  })
+
+  it('a field read off the proxy and put in no expression is not checked (JSON.stringify(f) reads toJSON)', async () => {
+    const { c, sent } = client()
+    await c
+      .query<CatalogRow>('Catalog_X')
+      .filter((f) => {
+        JSON.stringify(f)
+        void f.Nope
+        return f.Code.eq('1')
+      })
+      .get()
+    expect(sent).toHaveLength(1)
+  })
+
+  it('the fields travel with the expression: reused by another query, or joined by and()', async () => {
+    const { c, sent } = client()
+    const q1 = c.query<CatalogRow>('Catalog_X').filter((f) => f.Coode.eq('1'))
+    const kept = q1.state.filter
+    if (kept === undefined) throw new Error('no filter')
+    await c
+      .query('Catalog_X')
+      .filter(() => kept)
+      .get()
+      .catch(() => undefined)
+    await rejection(q1.get())
+    const joined = c.query<CatalogRow>('Catalog_X').filter((f) => and(kept, f.Code.eq('2')))
+    expect((await rejection(joined.get())).segment).toBe('Coode')
+    expect(sent).toEqual([])
+  })
+
+  it('a field the other side of a comparison uses is checked too', async () => {
+    const { c } = client()
+    const e = await rejection(
+      c
+        .query<CatalogRow>('Catalog_X')
+        .filter((f) => f.Code.eq(f.Coode))
+        .get(),
+    )
+    expect(e.segment).toBe('Coode')
   })
 
   it('raw() is not checked', async () => {

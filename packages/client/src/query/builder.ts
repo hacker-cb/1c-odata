@@ -6,9 +6,7 @@ import {
   type FieldExprMap,
   type FilterExpression,
   makeFieldProxy,
-  noteFilterFields,
 } from './filter-internal.js'
-import type { FilterFieldUse } from './schema-check.js'
 
 /**
  * Internal accumulated state of a query. Public for inspection by V3 url-builder
@@ -112,14 +110,11 @@ export class QueryBuilder<T = Record<string, unknown>> {
       serverTimezone: this.serverTimezone,
       lambdaCounter: { value: 0 },
       metadataIndex: schema?.metadataIndex,
-      fields: [],
+      rows: schema?.entity,
     }
     const f = makeFieldProxy<T>('', ctx, schema?.entity)
     // Checked before it is stored: a filter set before stays as it was.
-    const filter = asCondition(fn(f), 'filter() callback result')
-    // The fields it used, for the check against the schema the request goes with.
-    noteFilterFields(filter, ctx.fields as FilterFieldUse[])
-    this.state.filter = filter
+    this.state.filter = asCondition(fn(f), 'filter() callback result')
     return this
   }
 

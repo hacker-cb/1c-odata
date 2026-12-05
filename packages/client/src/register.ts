@@ -509,7 +509,9 @@ export class RegisterHelper<T> {
     args: Record<string, unknown>,
     opts: ReadFiOptions | ReadFiCountOptions,
   ): Promise<R[] | ReadFiPage<R>> {
-    const { top, skip, orderBy, count, select, filter, ...reqOpts } = opts
+    // The options read once: what is checked against the schema is what the request sends.
+    const read = { ...opts }
+    const { top, skip, orderBy, count, select, filter, ...reqOpts } = read
     const fiUrl = buildFunctionUrl(this.client.baseUrl, this.entitySet, funcName, {}, args, this.client.serverTimezone)
     // The rows are of the table's own type (`MetadataIndex.functions`, #300): read with its schema, a
     // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
@@ -517,7 +519,7 @@ export class RegisterHelper<T> {
     const index = this.client.metadataIndex
     const root = requirePathSchema(index, path)
     const { schema } = root
-    const params = readFiQueryParams(opts, (fields) => wireSelect(index, schema, fields) ?? fields)
+    const params = readFiQueryParams(read, (fields) => wireSelect(index, schema, fields) ?? fields)
     // Its `$select` / `$orderby` by the rows' schema, once their own form is checked; `filter` is raw text, and the
     // table's parameters (`Condition`, …) are 1С's query language — neither is checked.
     checkQueryNames(index, path, root, { select, orderBy })
@@ -527,7 +529,11 @@ export class RegisterHelper<T> {
     const rows = async (call: RequestOptions): Promise<R[]> =>
       parseV3Collection<R>(
         (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,
-        parseOptsFor(this.client, path),
+        // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding.
+        parseOptsFor(
+          { serverTimezone: this.client.serverTimezone, metadataIndex: index, shape: this.client.shape },
+          path,
+        ),
       ).value
     if (count !== true) return rows(reqOpts)
     const total = async (call: RequestOptions): Promise<number> =>

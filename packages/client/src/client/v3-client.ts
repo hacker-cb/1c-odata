@@ -144,6 +144,22 @@ export function adoptClientSchema(
   adoptSchema(client, schema, detail)
 }
 
+/**
+ * What a call reads its reply by — the client's zone and shape, and its
+ * schema as it stands when the call starts, read once: a call is built and
+ * its reply read by one snapshot, a refresh landing while it is under way
+ * notwithstanding. For `parseOptsFor`.
+ *
+ * @internal
+ */
+export function schemaView(client: ODataV3Client<unknown>): {
+  serverTimezone: string
+  metadataIndex: MetadataIndex
+  shape: DataShape | undefined
+} {
+  return { serverTimezone: client.serverTimezone, metadataIndex: client.metadataIndex, shape: client.shape }
+}
+
 /** The user name of a `Basic` header — `''` for a header of another scheme, or one that does not decode. */
 function basicUser(header: string): string {
   const m = /^Basic\s+(\S+)$/i.exec(header)
@@ -152,6 +168,9 @@ function basicUser(header: string): string {
   const colon = decoded.indexOf(':')
   return colon < 0 ? '' : decoded.slice(0, colon)
 }
+
+/** How often (ms) at most a client asks its source for a background load past `ttl`. */
+const LOAD_ASK_INTERVAL = 1000
 
 const V3_BASE_HEADERS = {
   Accept: NOMETADATA_JSON,
@@ -343,12 +362,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     const { source, conn } = binding
     const current = source.peek(conn)
     if (current !== undefined) {
-      // Past `ttl`: the source loads anew in the background, as `get` does (within its window, joined) — asked
-      // once per `refreshWindow` by this client, not at each of the reads a call makes.
+      // Past `ttl`: the source loads anew in the background, as `get` does — its window and joining decide
+      // whether it does. Asked at most once a second by this client, not at each of the reads a call makes; with
+      // the client's `fetch`, as the first load was.
       const now = Date.now()
       if (now - current.loadedAt >= source.ttl && now >= this.#nextLoadAt) {
-        this.#nextLoadAt = now + source.refreshWindow
-        source.get(conn).catch(() => {
+        this.#nextLoadAt = now + LOAD_ASK_INTERVAL
+        const fetch = this.opts.fetch
+        source.get(conn, fetch !== undefined ? { fetch } : {}).catch(() => {
           // Told to the source's `onEvent` as `load-failed`; the snapshot in memory stays.
         })
       }
@@ -382,10 +403,13 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     if (next === previous) return
     this.#schema = next
     noteSchemaLoadedAt(next.index, next.loadedAt)
+    // The options kept hold the index the client was made with: the new one there, so the old one is let go.
+    this.v3Opts.metadataIndex = next.index
+    ;(this.opts as { metadataIndex?: MetadataIndex }).metadataIndex = next.index
     if (previous === undefined) return
     try {
-      const hook = this.opts.hooks?.schemaRefreshed
-      if (typeof hook !== 'function') return
+      const hooks = this.opts.hooks
+      if (typeof hooks?.schemaRefreshed !== 'function') return
       const event: SchemaRefreshedEvent = {
         key: next.key,
         previous,
@@ -394,7 +418,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
         ...(detail.entitySet !== undefined ? { entitySet: detail.entitySet } : {}),
         ...(detail.fields !== undefined ? { fields: Object.freeze([...detail.fields]) } : {}),
       }
-      const result: unknown = hook(event)
+      // Called on `hooks`, as the transport calls the other hooks: a method of a logger keeps its `this`.
+      const result: unknown = hooks.schemaRefreshed(event)
       if (result !== null && typeof result === 'object' && typeof (result as Promise<void>).then === 'function') {
         ;(result as Promise<void>).then(undefined, () => {})
       }

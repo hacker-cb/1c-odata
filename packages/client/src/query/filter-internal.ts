@@ -66,12 +66,8 @@ export interface CompileContext {
    * `any()`/`all()` resolve a tabular part's row type through it.
    */
   readonly metadataIndex?: MetadataIndex | undefined
-  /**
-   * Where the fields the filter used are written down — each path from the
-   * query's rows, for the check against the schema the request goes with
-   * (`checkQueryNames`). None: not recorded.
-   */
-  readonly fields?: FilterFieldUse[] | undefined
+  /** The schema of the query's rows, where the query has one: what its fields' paths start from. */
+  readonly rows?: EntitySchema | undefined
 }
 
 /**
@@ -82,20 +78,93 @@ export interface CompileContext {
 const fieldPaths = new WeakMap<object, string>()
 
 /**
- * The fields each filter `filter()` stored used, as {@link CompileContext.fields}
- * recorded them — kept beside the expression, so a query's copy (`stream()`'s
- * pages) carries them with its state.
+ * The fields each expression the DSL built uses — the field itself, the
+ * fields of a comparison or a computed expression, every field of what
+ * `and` / `or` / `not` / `any` / `all` joined — by their paths from the
+ * query's rows. Kept with the expression, so it travels wherever the
+ * expression goes: a filter composed of parts built apart, a query's copy
+ * (`stream()`'s pages). A field read off the proxy and never put in an
+ * expression (`JSON.stringify(f)` reading `toJSON`) is in none.
  */
-const filterFields = new WeakMap<object, readonly FilterFieldUse[]>()
+const exprUses = new WeakMap<object, readonly FilterFieldUse[]>()
 
-/** @internal — note the fields `filter` used. */
-export function noteFilterFields(filter: FilterExpression, fields: readonly FilterFieldUse[]): void {
-  filterFields.set(filter, fields)
+/** The field uses of each of `values` the DSL built — none for a scalar, `raw()` or a foreign object. */
+function usesOf(...values: readonly unknown[]): FilterFieldUse[] {
+  const out: FilterFieldUse[] = []
+  for (const v of values) {
+    if (typeof v !== 'object' || v === null) continue
+    const uses = exprUses.get(v)
+    if (uses !== undefined) out.push(...uses)
+  }
+  return out
 }
 
-/** @internal — the fields `filter` used, where `filter()` noted them. */
+/** `target`, its field uses recorded. */
+function withUses<T extends object>(target: T, uses: readonly FilterFieldUse[]): T {
+  if (uses.length > 0) exprUses.set(target, Object.freeze(uses))
+  return target
+}
+
+/**
+ * `makeFilter(expr)` built of `operands` — the expressions `and` / `or` /
+ * `not` joined — carrying the fields they use.
+ *
+ * @internal
+ */
+export function makeFilterOf(expr: string, operands: readonly unknown[]): FilterExpression {
+  return withUses(makeFilter(expr), usesOf(...operands))
+}
+
+/**
+ * The fields `filter` uses, by their paths from the query's rows — what the
+ * check before the request reads; `undefined` for none.
+ *
+ * @internal
+ */
 export function filterFieldsOf(filter: FilterExpression | undefined): readonly FilterFieldUse[] | undefined {
-  return filter === undefined ? undefined : filterFields.get(filter)
+  return filter === undefined ? undefined : exprUses.get(filter)
+}
+
+/**
+ * How a value compared with a field of the declared type `type` is written
+ * (`edm.ts` `literalOfType`): `guid'…'`, `datetime'…'`, a number or a boolean
+ * bare, a string quoted — or, with no type, by the value's JS type.
+ */
+function literalKind(type: string | undefined): 'untyped' | 'guid' | 'datetime' | 'number' | 'boolean' | 'string' {
+  if (type === undefined) return 'untyped'
+  if (type === 'Edm.Guid') return 'guid'
+  if (type === 'Edm.DateTime') return 'datetime'
+  if (type === 'Edm.Boolean') return 'boolean'
+  return /^Edm\.(S?Byte|Int16|Int32|Int64|Double|Single|Decimal)$/.test(type) ? 'number' : 'string'
+}
+
+/**
+ * The first field `uses` (a query's filter's) whose literals, written by the
+ * schema and rows the DSL had at `filter()`, `index` — the schema the request
+ * goes with — and `rows` would write otherwise: the field typed otherwise now
+ * (`Edm.String` then, `Edm.Guid` now), or written by its value's JS type then
+ * (no type then — a builder with no schema) where a GUID or a date-time now
+ * takes its own form. A filter built for this very schema and rows is never
+ * one. `undefined`: none.
+ *
+ * @internal
+ */
+export function staleFilterField(
+  index: MetadataIndex,
+  rows: EntitySchema,
+  uses: readonly FilterFieldUse[] | undefined,
+): string | undefined {
+  const ctx: CompileContext = { serverTimezone: '', lambdaCounter: { value: 0 }, metadataIndex: index }
+  for (const use of uses ?? []) {
+    const built = use.built
+    if (built === undefined || (built.index?.deref() === index && built.rows?.deref() === rows)) continue
+    const then = literalKind(built.type)
+    const now = literalKind(fieldType(ctx, rows, use.path))
+    if (then === now) continue
+    if (then === 'untyped' && now !== 'guid' && now !== 'datetime') continue
+    return use.path
+  }
+  return undefined
 }
 
 /**
@@ -600,19 +669,25 @@ export function makeFieldProxy<T>(
   prefix: string,
   ctx: CompileContext,
   schema?: EntitySchema,
-  rowsPath = '',
+  rowsPath: string | undefined = '',
 ): FieldExprMap<T> {
   return new Proxy({} as FieldExprMap<T>, {
     get(_, key) {
       if (typeof key !== 'string') return undefined
       if (key === '_expr' || key === '_phantom' || key === '_ctx') return undefined
       const propType = fieldType(ctx, schema, key)
-      const field = wrapField<unknown>(prefix + key, ctx, propType)
+      // Its path from the query's rows, for the check before the request — and the type the DSL wrote it by.
+      const path = rowsPath === undefined ? undefined : rowsPath + key
+      // Held weakly: a kept query does not keep a schema the client has let go of.
+      const built = {
+        index: ctx.metadataIndex === undefined ? undefined : new WeakRef(ctx.metadataIndex),
+        rows: ctx.rows === undefined ? undefined : new WeakRef(ctx.rows),
+        type: propType,
+      }
+      const uses: FilterFieldUse[] = path === undefined ? [] : [{ path, built }]
+      const field = wrapField<unknown>(prefix + key, ctx, propType, uses)
       if (propType !== undefined) fieldTypes.set(field, propType)
-      // Its path from the query's rows, written down for the check before the request.
-      const path = rowsPath + key
-      fieldPaths.set(field, path)
-      ctx.fields?.push({ path })
+      if (path !== undefined) fieldPaths.set(field, path)
       return field
     },
   })
@@ -620,20 +695,29 @@ export function makeFieldProxy<T>(
 
 /**
  * The field proxy of a lambda (`any()` / `all()`) over the collection `field`,
- * its variable `id`: fields of the collection's rows, written `<id>/<Field>`.
- * The collection is written down as one — a tabular part, by the check
- * before the request — and the lambda's fields by their path from the
- * query's rows through it.
+ * its variable `id`: fields of the collection's rows, written `<id>/<Field>`,
+ * each used by its path from the query's rows through the collection. A
+ * collection the proxy did not name (a computed expression) has no such
+ * path: its rows' fields are not checked.
  *
  * @internal
  */
 export function lambdaFieldProxy(field: object, ctx: CompileContext, id: string): FieldExprMap<unknown> {
   const path = fieldPaths.get(field)
-  // A collection the proxy did not name (a computed expression) has no path: its rows' fields are not written down.
-  if (path === undefined)
-    return makeFieldProxy<unknown>(`${id}/`, { ...ctx, fields: undefined }, rowSchemaOf(field, ctx))
-  ctx.fields?.push({ path, collection: true })
-  return makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx), `${path}/`)
+  return makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx), path === undefined ? undefined : `${path}/`)
+}
+
+/**
+ * The filter `text` of a lambda over `field` whose condition is `body` —
+ * using the collection, which must be a tabular part, and the fields of
+ * `body`.
+ *
+ * @internal
+ */
+export function makeLambdaFilter(text: string, field: object, body: unknown): FilterExpression {
+  const path = fieldPaths.get(field)
+  const uses: FilterFieldUse[] = path === undefined ? [] : [{ path, collection: true }]
+  return withUses(makeFilter(text), [...uses, ...usesOf(body)])
 }
 
 /**
@@ -654,71 +738,77 @@ function wrapField<V>(
   expr: string,
   ctx: CompileContext,
   propType?: string,
+  uses: readonly FilterFieldUse[] = [],
 ): FieldExprFor<V> & FieldExpr<V> & { _ctx: CompileContext } {
-  // A field holding a GUID writes a string operand as `guid'…'`; a computed
-  // expression (`cast()`, arithmetic, functions) is of unknown kind and never does.
+  // A comparison writes its operand as the field's declared type takes it (`guid'…'`, `datetime'…'`, a number
+  // bare); a computed expression takes the type its result has, or none.
   const comparand = (v: unknown) => formatComparand(v, ctx, expr, propType)
+  // What this expression builds uses its own fields and those of its operand (`f.A.eq(f.B)`).
+  const filter = (text: string, operand?: unknown) => withUses(makeFilter(text), [...uses, ...usesOf(operand)])
+  const derived = <T>(text: string, type?: string, operand?: unknown) =>
+    wrapField<T>(text, ctx, type, [...uses, ...usesOf(operand)])
   // Each arithmetic operation in its own parentheses: OData binds mul/div
   // tighter than add/sub, so a chain written bare — `A add 1 mul 2` — would not
   // compute what the calls say, `(A add 1) mul 2`.
   // A numeric result compares as a number: a decimal text against it is written bare, never quoted.
   const arithmetic = (op: 'add' | 'sub' | 'mul' | 'div', v: unknown) =>
-    wrapField<number>(`(${expr} ${op} ${formatLiteral(v, ctx, expr)})`, ctx, NUMERIC)
+    derived<number>(`(${expr} ${op} ${formatLiteral(v, ctx, expr)})`, NUMERIC, v)
   // Frozen: a registered expression's text cannot be swapped after the fact.
   const f = dslExpression(
     Object.freeze({
       _expr: expr,
       _ctx: ctx,
-      eq: (v: unknown) => makeFilter(`${expr} eq ${comparand(v)}`),
-      ne: (v: unknown) => makeFilter(`${expr} ne ${comparand(v)}`),
-      gt: (v: unknown) => makeFilter(`${expr} gt ${comparand(v)}`),
-      ge: (v: unknown) => makeFilter(`${expr} ge ${comparand(v)}`),
-      lt: (v: unknown) => makeFilter(`${expr} lt ${comparand(v)}`),
-      le: (v: unknown) => makeFilter(`${expr} le ${comparand(v)}`),
-      startsWith: (v: string) => makeFilter(`startswith(${expr}, ${formatLiteral(v, ctx, expr)})`),
-      endsWith: (v: string) => makeFilter(`endswith(${expr}, ${formatLiteral(v, ctx, expr)})`),
-      substringof: (v: string) => makeFilter(`substringof(${formatLiteral(v, ctx, expr)}, ${expr})`),
-      like: (pat: string) => makeFilter(`like(${expr}, ${formatLiteral(pat, ctx, expr)})`),
-      concat: (other: unknown) => wrapField<string>(`concat(${expr}, ${formatLiteral(other, ctx, expr)})`, ctx),
+      eq: (v: unknown) => filter(`${expr} eq ${comparand(v)}`, v),
+      ne: (v: unknown) => filter(`${expr} ne ${comparand(v)}`, v),
+      gt: (v: unknown) => filter(`${expr} gt ${comparand(v)}`, v),
+      ge: (v: unknown) => filter(`${expr} ge ${comparand(v)}`, v),
+      lt: (v: unknown) => filter(`${expr} lt ${comparand(v)}`, v),
+      le: (v: unknown) => filter(`${expr} le ${comparand(v)}`, v),
+      startsWith: (v: string) => filter(`startswith(${expr}, ${formatLiteral(v, ctx, expr)})`, v),
+      endsWith: (v: string) => filter(`endswith(${expr}, ${formatLiteral(v, ctx, expr)})`, v),
+      substringof: (v: string) => filter(`substringof(${formatLiteral(v, ctx, expr)}, ${expr})`, v),
+      like: (pat: string) => filter(`like(${expr}, ${formatLiteral(pat, ctx, expr)})`, pat),
+      concat: (other: unknown) => derived<string>(`concat(${expr}, ${formatLiteral(other, ctx, expr)})`, undefined, other),
       substring: (start: number, length?: number) => {
         const s = intLiteral(start, `${expr}:substring.start`)
         const inner =
           length !== undefined
             ? `substring(${expr}, ${s}, ${intLiteral(length, `${expr}:substring.length`)})`
             : `substring(${expr}, ${s})`
-        return wrapField<string>(inner, ctx)
+        return derived<string>(inner)
       },
       add: (v: unknown) => arithmetic('add', v),
       sub: (v: unknown) => arithmetic('sub', v),
       mul: (v: unknown) => arithmetic('mul', v),
       div: (v: unknown) => arithmetic('div', v),
-      round: () => wrapField<number>(`round(${expr})`, ctx, NUMERIC),
-      year: () => wrapField<number>(`year(${expr})`, ctx, NUMERIC),
-      month: () => wrapField<number>(`month(${expr})`, ctx, NUMERIC),
-      day: () => wrapField<number>(`day(${expr})`, ctx, NUMERIC),
-      hour: () => wrapField<number>(`hour(${expr})`, ctx, NUMERIC),
-      minute: () => wrapField<number>(`minute(${expr})`, ctx, NUMERIC),
-      second: () => wrapField<number>(`second(${expr})`, ctx, NUMERIC),
-      dayofweek: () => wrapField<number>(`dayofweek(${expr})`, ctx, NUMERIC),
-      dayofyear: () => wrapField<number>(`dayofyear(${expr})`, ctx, NUMERIC),
-      quarter: () => wrapField<number>(`quarter(${expr})`, ctx, NUMERIC),
+      round: () => derived<number>(`round(${expr})`, NUMERIC),
+      year: () => derived<number>(`year(${expr})`, NUMERIC),
+      month: () => derived<number>(`month(${expr})`, NUMERIC),
+      day: () => derived<number>(`day(${expr})`, NUMERIC),
+      hour: () => derived<number>(`hour(${expr})`, NUMERIC),
+      minute: () => derived<number>(`minute(${expr})`, NUMERIC),
+      second: () => derived<number>(`second(${expr})`, NUMERIC),
+      dayofweek: () => derived<number>(`dayofweek(${expr})`, NUMERIC),
+      dayofyear: () => derived<number>(`dayofyear(${expr})`, NUMERIC),
+      quarter: () => derived<number>(`quarter(${expr})`, NUMERIC),
       dateadd: (unit: string, amount: number) =>
-        wrapField<OneCDateTime>(
+        derived<OneCDateTime>(
           `dateadd(${expr}, '${dateUnit(unit, `${expr}:dateadd.unit`)}', ${intLiteral(amount, `${expr}:dateadd.amount`)})`,
-          ctx,
           // A date-time still: a value compared with it is written `datetime'…'`.
           'Edm.DateTime',
         ),
       datedifference: (other: unknown, unit: string) =>
-        wrapField<number>(
+        derived<number>(
           `datedifference(${expr}, ${formatComparand(other, ctx, expr, 'Edm.DateTime')}, '${dateUnit(unit, `${expr}:datedifference.unit`)}')`,
-          ctx,
           NUMERIC,
+          other,
         ),
-      isof: (typeName: string) => makeFilter(`isof(${expr}, ${formatLiteral(typeName, ctx, expr)})`),
-      cast: (typeName: string) => wrapField<string>(`cast(${expr}, ${formatLiteral(typeName, ctx, expr)})`, ctx),
+      isof: (typeName: string) => filter(`isof(${expr}, ${formatLiteral(typeName, ctx, expr)})`),
+      cast: (typeName: string) => derived<string>(`cast(${expr}, ${formatLiteral(typeName, ctx, expr)})`),
     }),
   )
+  // A field used as a condition by itself (a boolean field) uses itself.
+  withUses(f, uses)
   return f as unknown as FieldExprFor<V> & FieldExpr<V> & { _ctx: CompileContext }
 }
 

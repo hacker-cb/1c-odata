@@ -5,6 +5,7 @@
 import {
   BasicAuth,
   createClient,
+  InvalidArgumentError,
   ODataV3Client,
   type SchemaRefreshedEvent,
   SchemaSource,
@@ -25,15 +26,21 @@ const conn = {
  * collections answer empty; `loads` counts the `$metadata` downloads, `sent` the other requests.
  */
 function base(fields: Record<string, string>) {
-  const state = { fields, loads: 0, sent: [] as string[] }
+  const state = {
+    fields: fields as Record<string, string> | null,
+    loads: 0,
+    sent: [] as string[],
+    /** Run while a collection request is under way, before its reply. */
+    during: undefined as (() => Promise<unknown>) | undefined,
+  }
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/$metadata')) {
       state.loads++
-      return new Response(testEdmx({ sets: { Catalog_X: state.fields } }), {
-        headers: { 'content-type': 'application/xml' },
-      })
+      const sets = state.fields === null ? { Catalog_Other: { Ref_Key: 'Edm.Guid' } } : { Catalog_X: state.fields }
+      return new Response(testEdmx({ sets }), { headers: { 'content-type': 'application/xml' } })
     }
     state.sent.push(url)
+    await state.during?.()
     return new Response(JSON.stringify({ 'odata.metadata': 'm', value: [] }), {
       headers: { 'content-type': 'application/json' },
     })
@@ -141,6 +148,89 @@ describe('client.schema — bound to its SchemaSource', () => {
     await flush()
     // The source's own window (60 s from the first load) holds that one too: nothing loaded.
     expect(state.loads).toBe(1)
+  })
+
+  it('the background load goes with the client’s fetch, not past it', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    // The source has no fetch of its own: a load it starts by itself would take globalThis.fetch.
+    const source = new SchemaSource({ ttl: 0, refreshWindow: 0 })
+    const global = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('not this fetch'))
+    try {
+      const client = await createClient(conn, { schemaSource: source, fetch })
+      await client.query('Catalog_X').get()
+      await vi.waitFor(() => expect(state.loads).toBe(2))
+      expect(global).not.toHaveBeenCalled()
+    } finally {
+      global.mockRestore()
+    }
+  })
+
+  it('a call is built and its reply read by one snapshot, a refresh landing meanwhile notwithstanding', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    const source = new SchemaSource({ fetch })
+    const client = await createClient(conn, { schemaSource: source, fetch })
+    const old = client.schema
+    // While the request is under way the base loses the set, and the source takes that schema.
+    state.during = async () => {
+      state.during = undefined
+      state.fields = null
+      await source.refresh(conn)
+    }
+    await expect(client.query('Catalog_X').get()).resolves.toMatchObject({ value: [] })
+    expect(source.peek(conn)).not.toBe(old)
+    // The next call reads by the new one: the set is gone.
+    await expect(client.query('Catalog_X').get()).rejects.toThrow(UnknownSchemaNameError)
+  })
+
+  it('a filter built by an older schema whose field the new one types otherwise is refused — built again, it goes', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid', Ссылка: 'Edm.String' })
+    const source = new SchemaSource({ fetch })
+    const client = await createClient(conn, { schemaSource: source, fetch })
+    const id = '818ed18b-76c9-11e4-8918-003048663bbb'
+    const q = client.query<{ Ссылка: string }>('Catalog_X').filter((f) => f.Ссылка.eq(id))
+    state.fields = { Ref_Key: 'Edm.Guid', Ссылка: 'Edm.Guid' }
+    await source.refresh(conn)
+    const e = await q.get().catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect(e).toMatchObject({ argument: 'filter', received: 'Ссылка' })
+    expect(state.sent).toEqual([])
+    await client
+      .query<{ Ссылка: string }>('Catalog_X')
+      .filter((f) => f.Ссылка.eq(id))
+      .get()
+    expect(decodeURIComponent(state.sent[0] ?? '')).toContain(`Ссылка eq guid'${id}'`)
+  })
+
+  it('schemaRefreshed is called on the hooks object: a logger’s method keeps its this', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    const source = new SchemaSource({ fetch })
+    class Log {
+      readonly events: SchemaRefreshedEvent[] = []
+      schemaRefreshed(e: SchemaRefreshedEvent) {
+        this.events.push(e)
+      }
+    }
+    const log = new Log()
+    const client = await createClient(conn, { schemaSource: source, fetch, hooks: log })
+    state.fields = { Ref_Key: 'Edm.Guid', Name: 'Edm.String' }
+    await source.refresh(conn)
+    void client.schema
+    expect(log.events).toHaveLength(1)
+  })
+
+  it('after a refresh the client lets go of the index it was made with', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    const source = new SchemaSource({ fetch })
+    const client = await createClient(conn, { schemaSource: source, fetch })
+    const old = client.schema.index
+    state.fields = { Ref_Key: 'Edm.Guid', Name: 'Edm.String' }
+    await source.refresh(conn)
+    void client.schema
+    const { inspect } = await import('node:util')
+    const held = client as unknown as { v3Opts: { metadataIndex: unknown }; opts: { metadataIndex: unknown } }
+    expect(held.v3Opts.metadataIndex).not.toBe(old)
+    expect(held.opts.metadataIndex).not.toBe(old)
+    expect(inspect(client)).toBeDefined()
   })
 
   it('within ttl no call loads', async () => {

@@ -133,6 +133,15 @@ function pathError(index: MetadataIndex, path: unknown): InvalidArgumentError {
 export interface FilterFieldUse {
   readonly path: string
   readonly collection?: boolean
+  /**
+   * The schema and rows the DSL wrote the field's literals by (none for a
+   * builder with no schema; held weakly), and the type it gave the field there.
+   */
+  readonly built?: {
+    readonly index: WeakRef<MetadataIndex> | undefined
+    readonly rows: WeakRef<EntitySchema> | undefined
+    readonly type: string | undefined
+  }
 }
 
 /**
@@ -178,7 +187,7 @@ export function checkQueryNames(
   names: QueryNames,
 ): void {
   for (const name of listNames(names.select)) checkPath(index, entitySet, root, '$select', name, true)
-  for (const { field } of names.orderBy ?? []) checkPath(index, entitySet, root, '$orderby', field, true)
+  for (const { field } of names.orderBy ?? []) checkPath(index, entitySet, root, '$orderby', String(field), true)
   for (const name of listNames(names.expand)) checkPath(index, entitySet, root, '$expand', name, true)
   for (const use of names.filter ?? []) {
     checkPath(index, entitySet, root, use.collection === true ? 'collection' : 'filter', use.path, false)
@@ -188,8 +197,9 @@ export function checkQueryNames(
 /** A list of `$select` / `$expand` names as 1С reads them: comma-separated entries split, trimmed, blanks dropped. */
 function listNames(list: readonly string[] | undefined): string[] {
   if (list === undefined) return []
+  // Read as the URL builder reads it (`nonBlank`): whatever an entry is, its string goes on the wire.
   return list
-    .filter((n): n is string => typeof n === 'string')
+    .map((n) => String(n ?? ''))
     .flatMap((n) => n.split(','))
     .map((s) => s.trim())
     .filter((s) => s !== '')
@@ -267,13 +277,39 @@ function nextLevel(index: MetadataIndex, at: EntitySchema, segment: string): Lev
     return schema === undefined || typeName === undefined ? 'end' : { schema, typeName }
   }
   if (Object.hasOwn(at.properties, segment)) {
-    const type = at.properties[segment]?.type
-    if (type?.startsWith('Collection(') !== true) return 'none'
+    // A tabular part to its rows, a complex value (`ValueType/NumberQualifiers`) to its type; a primitive — or a
+    // collection of them — has nothing under it.
+    const type = at.properties[segment]?.type ?? ''
+    const item = /^Collection\((.*)\)$/.exec(type)?.[1] ?? type
+    if (item.startsWith('Edm.')) return 'none'
     const typeName = typeNameOfRef(index, type)
     const schema = schemaOfRef(index, type)
-    return schema === undefined || typeName === undefined ? 'end' : { schema, typeName }
+    if (schema !== undefined && typeName !== undefined) return { schema, typeName }
+    // An enumeration is a scalar; any other type the index does not hold is past what can be checked.
+    return index.enums !== undefined && Object.hasOwn(index.enums, localName(item)) ? 'none' : 'end'
   }
   return 'none'
+}
+
+/** The local name of a type reference — `<ns>.T` → `T`. */
+function localName(type: string): string {
+  return type.slice(type.lastIndexOf('.') + 1)
+}
+
+/** The suffix of a presentation field — `<field>____Presentation` (four `_`), docs 17.4. */
+const PRESENTATION = '____Presentation'
+
+/**
+ * Whether `segment` is a presentation field of `at`, which 1С reads in a
+ * `$select` but `$metadata` leaves out (docs 17.4, «____Presentation»): the
+ * entity's own `Presentation`, `*____Presentation` (every field's), or
+ * `<field>____Presentation` of a field or navigation `at` holds.
+ */
+function presentation(at: EntitySchema, segment: string): boolean {
+  if (segment === 'Presentation' || segment === `*${PRESENTATION}`) return true
+  if (!segment.endsWith(PRESENTATION)) return false
+  const base = segment.slice(0, -PRESENTATION.length)
+  return Object.hasOwn(at.properties, base) || (at.navigation !== undefined && Object.hasOwn(at.navigation, base))
 }
 
 /** Whether `segment` may end a path of `walk` at `at`. */
@@ -284,7 +320,12 @@ function endsWell(at: EntitySchema, segment: string, walk: Walk): boolean {
   switch (walk) {
     case '$select':
       return (
-        segment === '*' || segment === '**' || property || navigation || at.valueStorages?.includes(segment) === true
+        segment === '*' ||
+        segment === '**' ||
+        property ||
+        navigation ||
+        at.valueStorages?.includes(segment) === true ||
+        presentation(at, segment)
       )
     case '$expand':
       return segment === '*' || navigation || collection || isCompositeReference(at, segment)
@@ -349,7 +390,10 @@ interface UnknownName {
 function unknownName(index: MetadataIndex, u: UnknownName): UnknownSchemaNameError {
   const suggestions = similarNames(u.segment, u.candidates, u.tails === true)
   const loadedAt = loadedAtOf.get(index)
-  const when = loadedAt === undefined ? '' : `; schema loaded ${new Date(loadedAt).toISOString()}`
+  const when =
+    loadedAt === undefined || !Number.isFinite(new Date(loadedAt).getTime())
+      ? ''
+      : `; schema loaded ${new Date(loadedAt).toISOString()}`
   const lacks = `${u.owner === undefined ? 'the schema' : u.owner} has ${u.what} ${JSON.stringify(u.segment)}`
   const head =
     u.place === 'entitySet'

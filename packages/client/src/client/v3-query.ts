@@ -1,12 +1,13 @@
+import { InvalidArgumentError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
-import { filterFieldsOf } from '../query/filter-internal.js'
+import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
 import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
-import type { ODataV3Client } from './v3-client.js'
+import { type ODataV3Client, schemaView } from './v3-client.js'
 
 /**
  * V3-aware QueryBuilder subclass. Adds terminal methods (get/raw/count/stream).
@@ -35,10 +36,12 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Execute the query and return parsed `{ value, count?, odataMetadata }`. */
   async get(opts: RequestOptions = {}): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
-    const { select, format } = queryWire(this.client, this)
+    // One snapshot of the schema for the call: the request is built, and its reply read, by it.
+    const at = schemaView(this.client)
+    const { select, format } = queryWire(at.metadataIndex, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Collection<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Collection<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 
   /** Escape hatch — return native `Response` without parsing. */
@@ -144,10 +147,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
  * request it always sent.
  */
 function queryWire(
-  client: ODataV3Client<unknown>,
+  index: MetadataIndex,
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
-  const index = client.metadataIndex
   const { schema } = checkedRoot(index, q, true)
   const select = wireSelect(index, schema, q.state.select, q.state.expand)
   return { select, format: readFormat(index, schema, { select: select ?? q.state.select, expand: q.state.expand }) }
@@ -171,5 +173,14 @@ function checkedRoot(
     orderBy: orderBy ? q.state.orderBy : undefined,
     filter: filterFieldsOf(q.state.filter),
   })
+  // A field whose literals `filter()` wrote by another schema — one that did not type it `Edm.Guid` where this
+  // one does, or the reverse — would go with a literal 1С matches nothing by: built again, it is written right.
+  const stale = staleFilterField(index, root.schema, filterFieldsOf(q.state.filter))
+  if (stale !== undefined) {
+    throw new InvalidArgumentError(
+      `The filter of ${JSON.stringify(q.entitySet)} was built by another schema than the one now held: ${JSON.stringify(stale)} is typed otherwise there, and its value was written for that — build the filter again (call filter() anew)`,
+      { argument: 'filter', received: stale },
+    )
+  }
   return root
 }

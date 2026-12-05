@@ -10,10 +10,10 @@ import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { dateTime } from '../scalars.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
-import type { EntitySchema } from '../validate.js'
+import type { EntitySchema, MetadataIndex } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
-import type { ODataV3Client } from './v3-client.js'
+import { type ODataV3Client, schemaView } from './v3-client.js'
 
 /**
  * V3 entity-set-level handle. Currently exposes only `.create(body)` (POST to set).
@@ -49,11 +49,12 @@ export class V3EntitySetHandle<T> {
 
   /** POST a new entity. Returns the full entity (including auto-`Ref_Key` + `DataVersion`). */
   async create(body: Partial<T>, opts: RequestOptions = {}): Promise<T> {
+    const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'POST')
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
-    const format = entityFormat(this.client, this.entitySet)
+    const format = entityFormat(at.metadataIndex, this.entitySet)
     const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 }
 
@@ -76,8 +77,8 @@ export class V3EntityHandle<T> {
   ) {}
 
   /** The schema of the set the key addresses — its fields' types write a composite key. */
-  private keySchema(): EntitySchema {
-    return requireSetSchema(this.client.metadataIndex, this.entitySet).schema
+  private keySchema(index: MetadataIndex = this.client.metadataIndex): EntitySchema {
+    return requireSetSchema(index, this.entitySet).schema
   }
 
   /**
@@ -122,65 +123,68 @@ export class V3EntityHandle<T> {
 
   async get(opts: RequestOptions = {}): Promise<T> {
     const key = this.keyNow()
-    const format = entityFormat(this.client, this.entitySet)
+    const at = schemaView(this.client)
+    const format = entityFormat(at.metadataIndex, this.entitySet)
     const url = buildV3KeyUrl(
       this.client.baseUrl,
       this.entitySet,
       key,
       this.client.serverTimezone,
-      this.keySchema(),
+      this.keySchema(at.metadataIndex),
       format,
     )
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 
   /** Partial update via PATCH. Returns the full updated entity. */
   async patch(body: Partial<T>, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
+    const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     // The URL is built before the check, from the one key and schema of this call: the write goes where the
     // check looked.
-    const format = entityFormat(this.client, this.entitySet)
+    const format = entityFormat(at.metadataIndex, this.entitySet)
     const url = buildV3KeyUrl(
       this.client.baseUrl,
       this.entitySet,
       key,
       this.client.serverTimezone,
-      this.keySchema(),
+      this.keySchema(at.metadataIndex),
       format,
     )
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 
   /** Full replacement via PUT. Returns the full updated entity. */
   async put(body: T, opts: MutationOptions = {}): Promise<T> {
     const key = this.keyNow()
+    const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     // The URL is built before the check, from the one key and schema of this call: the write goes where the
     // check looked.
-    const format = entityFormat(this.client, this.entitySet)
+    const format = entityFormat(at.metadataIndex, this.entitySet)
     const url = buildV3KeyUrl(
       this.client.baseUrl,
       this.entitySet,
       key,
       this.client.serverTimezone,
-      this.keySchema(),
+      this.keySchema(at.metadataIndex),
       format,
     )
     const writeOpts =
       expected === undefined ? opts : await guardWrite(this.client, this.entitySet, key, expected, opts, headers)
     const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 
   /** Physical DELETE. Returns void on 204. */
@@ -287,8 +291,7 @@ export class V3DocumentHandle {
  * entity `create()` / `patch()` / `put()` return: `minimalmetadata` where its
  * type has a ValueStorage, whose `_Type` 1С withholds in `nometadata` (#289).
  */
-function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
-  const index = client.metadataIndex
+function entityFormat(index: MetadataIndex, entitySet: string): string {
   // An entity is one of a set — a virtual table (`<Set>/<Function>(…)`) has none to address by key.
   return readFormat(index, requireSetSchema(index, entitySet).schema)
 }

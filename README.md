@@ -112,7 +112,7 @@ audit.schema = client.schema.fingerprint.index // the schema that read ran under
 
 ### The schema is required
 
-A request goes only where the schema has it, and names only what it holds. Before any request every name of it is checked against the client's current schema — the entity set or virtual table it goes to, each name of its `$select` / `$orderby` / `$expand`, each field its filter DSL uses (a `raw()` expression is not checked, nor a virtual table's parameters such as `Condition`) — and one the schema does not hold is an `UnknownSchemaNameError` (an `InvalidArgumentError`): where it is (`place`: `entitySet`, `$select`, `$orderby`, `$expand`, `filter`), the path and the segment missing, the type it was looked for in, when the schema was loaded, and up to five similar names. Nothing goes to 1С, and the schema is **not** refreshed for it — a name the schema lacks is almost always a typo or another base, while a refresh downloads 10+ MB and costs 1С a couple of seconds. A field the base gained since the schema was loaded is known after `SchemaSource.refresh()`, a restart, or the schema's `ttl`.
+A request goes only where the schema has it, and names only what it holds. Before any request every name of it is checked against the client's current schema — the entity set or virtual table it goes to, each name of its `$select` / `$orderby` / `$expand`, each field its filter DSL uses (a `raw()` expression is not checked, nor a virtual table's parameters such as `Condition`) — and one the schema does not hold is an `UnknownSchemaNameError` (an `InvalidArgumentError`): where it is (`place`: `entitySet`, `$select`, `$orderby`, `$expand`, `filter`), the path and the segment missing, the type it was looked for in, when the schema was loaded, and up to five similar names. The request is not sent, and the schema is **not** refreshed for it — a name the schema lacks is almost always a typo or another base, while a refresh downloads 10+ MB and costs 1С a couple of seconds. A field the base gained since the schema was loaded is known after `SchemaSource.refresh()`, a restart, or the schema's `ttl`.
 
 ```ts
 try {
@@ -122,7 +122,7 @@ try {
 }
 ```
 
-A path walks from the rows through a navigation, a tabular part, or a reference of composite type with its type segment (`Договор/Document_X/Номер`); which types such a reference may hold the EDMX does not say, so any type the index holds passes. Inside, the schema decides each value:
+A path walks from the rows through a navigation, a tabular part, a complex value (`ValueType/NumberQualifiers/Digits`), or a reference of composite type with its type segment (`Договор/Document_X/Номер`); which types such a reference may hold the EDMX does not say, so any type the index holds passes. A `$select` may name the presentation fields `$metadata` leaves out — `Presentation`, `<field>____Presentation`, `*____Presentation` (docs 17.4). A call is built and its reply read by one snapshot of the schema; a filter built by an older one, whose field the new schema types otherwise (`Edm.Guid` or not), is refused — build it again. Inside, the schema decides each value:
 
 | Capability | By the schema |
 |---|---|
