@@ -1,12 +1,12 @@
 // packages/client/src/register.ts
 import type { RequestOptions } from './client/options.js'
-import type { ODataV3Client } from './client/v3-client.js'
+import { type ODataV3Client, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
 import { buildFunctionUrl } from './functions.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from './parser.js'
 import { assertNonNegativeInt } from './query/builder.js'
-import { requirePathSchema } from './query/schema-check.js'
+import { checkQueryNames, requirePathSchema } from './query/schema-check.js'
 import { readFormat, wireSelect } from './read-format.js'
 import { isDate } from './scalars.js'
 import { formatOrderBy, NOMETADATA_JSON, qp } from './url-builder.js'
@@ -509,21 +509,39 @@ export class RegisterHelper<T> {
     args: Record<string, unknown>,
     opts: ReadFiOptions | ReadFiCountOptions,
   ): Promise<R[] | ReadFiPage<R>> {
-    const { top, skip, orderBy, count, select, filter, ...reqOpts } = opts
+    // The options read once, by name as ever — a getter of a class's prototype among them — and each `orderBy`
+    // entry's `field` / `dir` once: what is checked against the schema is what the request sends.
+    const { top, skip, orderBy: given, count, select, filter, ...reqOpts } = opts
+    type OrderBy = NonNullable<ReadFiOptions['orderBy']>
+    const orderBy: OrderBy | undefined = Array.isArray(given)
+      ? (given as unknown[]).map((o) =>
+          o !== null && typeof o === 'object'
+            ? { field: (o as OrderBy[number]).field, dir: (o as OrderBy[number]).dir }
+            : (o as OrderBy[number]),
+        )
+      : given
+    const read = { top, skip, orderBy, count, select, filter } as ReadFiOptions | ReadFiCountOptions
     const fiUrl = buildFunctionUrl(this.client.baseUrl, this.entitySet, funcName, {}, args, this.client.serverTimezone)
     // The rows are of the table's own type (`MetadataIndex.functions`, #300): read with its schema, a
     // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
     const path = `${this.entitySet}/${funcName}`
-    const index = this.client.metadataIndex
-    const { schema } = requirePathSchema(index, path)
-    const params = readFiQueryParams(opts, (fields) => wireSelect(index, schema, fields) ?? fields)
+    // One snapshot of the schema for the call: the request is built, and its reply read, by it.
+    const at = schemaView(this.client)
+    const index = at.metadataIndex
+    const root = requirePathSchema(index, path, at.loadedAt)
+    const { schema } = root
+    const params = readFiQueryParams(read, (fields) => wireSelect(index, schema, fields) ?? fields)
+    // Its `$select` / `$orderby` by the rows' schema, once their own form is checked; `filter` is raw text, and the
+    // table's parameters (`Condition`, …) are 1С's query language — neither is checked.
+    checkQueryNames(index, path, root, { select, orderBy }, at.loadedAt)
     const format = readFormat(index, schema, { select: params.select })
     // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
     if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
     const rows = async (call: RequestOptions): Promise<R[]> =>
       parseV3Collection<R>(
         (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,
-        parseOptsFor(this.client, path),
+        // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding.
+        parseOptsFor(at, path),
       ).value
     if (count !== true) return rows(reqOpts)
     const total = async (call: RequestOptions): Promise<number> =>

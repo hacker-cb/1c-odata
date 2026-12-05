@@ -10,6 +10,7 @@ import { assertConnection, type Connection, pinConnection } from '../connection.
 import { InvalidArgumentError } from '../errors.js'
 import { settleWithin } from '../http/transport.js'
 import { parseMetadataIndex } from '../parse-metadata-index.js'
+import { noteSchemaLoadedAt } from '../query/schema-check.js'
 import type { MetadataIndex } from '../validate.js'
 import { fetchMetadataIndex } from './fetch.js'
 import { INDEX_FORMAT_VERSION, type SchemaFingerprint, schemaFingerprint } from './fingerprint.js'
@@ -249,6 +250,15 @@ export class SchemaSource {
     this.#retry = retry
     this.#fetch = fetch
     this.#onEvent = onEvent
+  }
+
+  /**
+   * {@link SchemaSourceOptions.ttl} as this source applies it — past it a
+   * schema is stale, and a client of the source starts a background load
+   * (as `get` does) at its next call.
+   */
+  get ttl(): number {
+    return this.#ttl
   }
 
   /** {@link SchemaSourceOptions.refreshWindow} as this source applies it. */
@@ -566,6 +576,8 @@ function checked(conn: Connection): Connection {
 
 function snapshot(key: string, index: MetadataIndex, loadedAt: number): Schema {
   deepFreeze(index)
+  // For a name a request carries that the schema lacks: the error says when the schema was loaded.
+  noteSchemaLoadedAt(index, loadedAt)
   return Object.freeze({
     key,
     index,

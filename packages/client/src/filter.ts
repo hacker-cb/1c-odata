@@ -3,10 +3,11 @@ import type { ChainedFieldExpr, FieldExpr, FieldExprMap, FilterExpression } from
 import {
   asCondition,
   lambdaContext,
-  makeFieldProxy,
+  lambdaFieldProxy,
   makeFilter,
+  makeFilterOf,
   makeGuidLiteral,
-  rowSchemaOf,
+  makeLambdaFilter,
 } from './query/filter-internal.js'
 import type { Guid } from './types/core.js'
 
@@ -65,7 +66,7 @@ export function and(...exprs: FilterExpression[]): FilterExpression {
   if (exprs.length === 0) throw new InvalidArgumentError('and() requires at least one expression')
   const ops = exprs.map((e, i) => asCondition(e, `and() operand ${i + 1}`))
   if (ops.length === 1) return ops[0] as FilterExpression
-  return makeFilter(ops.map((e) => (needsAndWrap(e._expr) ? `(${e._expr})` : e._expr)).join(' and '))
+  return makeFilterOf(ops.map((e) => (needsAndWrap(e._expr) ? `(${e._expr})` : e._expr)).join(' and '), ops)
 }
 
 /** Variadic OR. @public */
@@ -73,12 +74,13 @@ export function or(...exprs: FilterExpression[]): FilterExpression {
   if (exprs.length === 0) throw new InvalidArgumentError('or() requires at least one expression')
   const ops = exprs.map((e, i) => asCondition(e, `or() operand ${i + 1}`))
   if (ops.length === 1) return ops[0] as FilterExpression
-  return makeFilter(ops.map((e) => `(${e._expr})`).join(' or '))
+  return makeFilterOf(ops.map((e) => `(${e._expr})`).join(' or '), ops)
 }
 
 /** Negation. @public */
 export function not(e: FilterExpression): FilterExpression {
-  return makeFilter(`not (${asCondition(e, 'not() operand')._expr})`)
+  const op = asCondition(e, 'not() operand')
+  return makeFilterOf(`not (${op._expr})`, [op])
 }
 
 /** Lambda — at least one row matches. The collection may be typed nullable or optional (a tabular part in a row type of your own). @public */
@@ -93,9 +95,9 @@ export function any(
 ): FilterExpression {
   const { ctx, expr } = lambdaContext(field, 'any() collection')
   const id = `t${ctx.lambdaCounter.value++}`
-  const inner = makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx))
+  const inner = lambdaFieldProxy(field, ctx, id)
   const body = asCondition(fn(inner as never), 'any() lambda result')
-  return makeFilter(`${expr}/any(${id}: ${body._expr})`)
+  return makeLambdaFilter(`${expr}/any(${id}: ${body._expr})`, field, body)
 }
 
 /** Lambda — all rows match. The collection may be typed nullable or optional (a tabular part in a row type of your own). @public */
@@ -110,9 +112,9 @@ export function all(
 ): FilterExpression {
   const { ctx, expr } = lambdaContext(field, 'all() collection')
   const id = `t${ctx.lambdaCounter.value++}`
-  const inner = makeFieldProxy<unknown>(`${id}/`, ctx, rowSchemaOf(field, ctx))
+  const inner = lambdaFieldProxy(field, ctx, id)
   const body = asCondition(fn(inner as never), 'all() lambda result')
-  return makeFilter(`${expr}/all(${id}: ${body._expr})`)
+  return makeLambdaFilter(`${expr}/all(${id}: ${body._expr})`, field, body)
 }
 
 /**

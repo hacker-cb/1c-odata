@@ -6,6 +6,7 @@ import { ConcurrencyError } from './errors.js'
 import { parseOptsFor, parseV3Single } from './parser.js'
 import { requireSetSchema } from './query/schema-check.js'
 import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
+import type { MetadataIndex } from './validate.js'
 
 /**
  * Pre-mutation concurrency guard. Issues a GET against the entity, compares
@@ -27,6 +28,10 @@ import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
  * reaches the caller as its `HTTPError`. A `DataVersion` that is not a string
  * (`null`) counts as none: the error carries no `actualVersion`.
  *
+ * `index` is the schema of the write it guards — the snapshot that write's
+ * body and URL were built by (#369): the check is built, and its reply read,
+ * by it too, a refresh landing meanwhile notwithstanding.
+ *
  * @internal
  */
 export async function assertExpectedVersion(
@@ -36,18 +41,22 @@ export async function assertExpectedVersion(
   expected: string,
   opts: RequestOptions,
   extraHeaders: Record<string, string> = {},
+  index: MetadataIndex = client.metadataIndex,
 ): Promise<void> {
   const url = buildV3KeyUrl(
     client.baseUrl,
     entitySet,
     key,
     client.serverTimezone,
-    requireSetSchema(client.metadataIndex, entitySet).schema,
+    requireSetSchema(index, entitySet).schema,
     undefined,
     ['DataVersion'],
   )
   const raw = await client.transportGet(url, opts, undefined, extraHeaders)
-  const fresh = parseV3Single<{ DataVersion?: unknown }>(raw.body, parseOptsFor(client, entitySet))
+  const fresh = parseV3Single<{ DataVersion?: unknown }>(
+    raw.body,
+    parseOptsFor({ serverTimezone: client.serverTimezone, metadataIndex: index, shape: client.shape }, entitySet),
+  )
   const actual = typeof fresh.DataVersion === 'string' ? fresh.DataVersion : undefined
   if (actual !== expected) {
     const detail = `expectVersion mismatch: got DataVersion=${JSON.stringify(fresh.DataVersion)}, expected ${JSON.stringify(expected)}`
@@ -73,7 +82,8 @@ export async function assertExpectedVersion(
  *
  * Only for a call with `expectVersion` set; one without sends its write with
  * `opts` as they are, and never awaits this — the write's headers and body are
- * read in the same tick as before.
+ * read in the same tick as before. `index` — the write's schema snapshot, as
+ * `assertExpectedVersion` takes it.
  *
  * @internal
  */
@@ -84,12 +94,13 @@ export async function guardWrite(
   expected: string,
   opts: MutationOptions,
   extraHeaders: Record<string, string> = {},
+  index: MetadataIndex = client.metadataIndex,
 ): Promise<RequestOptions> {
   // What the write took before, less its retry: the call's own fields, and its signal read by name as the
   // transport reads it (an accessor on a prototype included) — read before the check, so an options object the
   // caller reuses for another call while it runs cannot hand this write that call's signal.
   const { expectVersion: _expected, ...own } = opts
   const signal = opts.signal
-  await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders)
+  await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders, index)
   return { ...own, ...(signal !== undefined ? { signal } : {}), retry: false }
 }

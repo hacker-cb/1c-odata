@@ -84,12 +84,13 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * subpath. Date values are formatted in the server's IANA timezone so filter
    * literals match the server's wall-clock interpretation.
    *
-   * **Footgun: field names on the proxy are NOT validated against the entity
-   * schema.** A typo such as `f.Кодё.eq('X')` (when the field is actually
-   * `Code`) generates `$filter=Кодё eq 'X'` — 1С silently returns an empty
-   * result, no runtime error. Provide a precise `<T>` generic (a row type
-   * of your own) to get IDE autocomplete and compile-time checks on field
-   * names.
+   * Every field the callback names — `f.Код`, a path `f['Контрагент/Наименование']`,
+   * a lambda's field of a tabular part — is checked against the client's
+   * current schema when the query is sent (`get()` / `count()` / `stream()` /
+   * `raw()`), before the request: one the schema does not hold is an
+   * `UnknownSchemaNameError` (`place: 'filter'`) with similar names, and
+   * nothing goes to 1С. A `raw()` expression is not checked. A precise `<T>`
+   * (a row type of your own) catches a typo at compile time already.
    *
    * A string compared with a field holding a GUID is written `guid'…'`, as 1С
    * needs it: a field the client's `MetadataIndex` types `Edm.Guid` — by name,
@@ -109,6 +110,7 @@ export class QueryBuilder<T = Record<string, unknown>> {
       serverTimezone: this.serverTimezone,
       lambdaCounter: { value: 0 },
       metadataIndex: schema?.metadataIndex,
+      rows: schema?.entity,
     }
     const f = makeFieldProxy<T>('', ctx, schema?.entity)
     // Checked before it is stored: a filter set before stays as it was.
@@ -138,6 +140,10 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * `expand()` through a reference of composite type (`Договор/Document_X/…`)
    * adds the reference's `Договор_Type` where the selection leaves it out — the
    * row's word on the type of the entity under `Договор_Expanded` (#302).
+   *
+   * Each name is checked against the client's current schema when the query is
+   * sent, before the request (`UnknownSchemaNameError`, `place: '$select'`) — see
+   * `filter()`.
    */
   select<K extends keyof T & string>(...fields: (K | '*' | '**')[]): this {
     this.state.select = fields as string[]
@@ -157,6 +163,10 @@ export class QueryBuilder<T = Record<string, unknown>> {
    * `$expand` navigation properties (comma-separated server-side). Stacks
    * across calls — an empty call adds nothing and removes nothing; while no
    * property is listed, no `$expand` is sent.
+   *
+   * Each name is checked against the client's current schema when the query is
+   * sent, before the request (`UnknownSchemaNameError`, `place: '$expand'`) — see
+   * `filter()`.
    */
   expand<K extends keyof T & string>(...props: K[]): this {
     this.state.expand = (this.state.expand ?? []).concat(props as string[])
@@ -165,6 +175,10 @@ export class QueryBuilder<T = Record<string, unknown>> {
 
   /**
    * `$orderby` with optional direction. Stacks across calls.
+   *
+   * Each name is checked against the client's current schema when the query is
+   * sent, before the request (`UnknownSchemaNameError`, `place: '$orderby'`) — see
+   * `filter()`.
    */
   orderBy<K extends keyof T & string>(field: K, dir: 'asc' | 'desc' = 'asc'): this {
     this.state.orderBy = (this.state.orderBy ?? []).concat({ field, dir })

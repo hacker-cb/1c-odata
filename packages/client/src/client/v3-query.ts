@@ -1,11 +1,13 @@
+import { InvalidArgumentError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
-import { requirePathSchema } from '../query/schema-check.js'
+import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
+import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
-import type { ODataV3Client } from './v3-client.js'
+import { type ODataV3Client, type SchemaView, schemaView } from './v3-client.js'
 
 /**
  * V3-aware QueryBuilder subclass. Adds terminal methods (get/raw/count/stream).
@@ -34,16 +36,26 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Execute the query and return parsed `{ value, count?, odataMetadata }`. */
   async get(opts: RequestOptions = {}): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
-    const { select, format } = queryWire(this.client, this)
+    return this._getAt(schemaView(this.client), opts)
+  }
+
+  /**
+   * `get()` by the snapshot `at`: the request is built, and its reply read, by
+   * it — one call's, or one `stream()`'s for all its pages.
+   *
+   * @internal
+   */
+  async _getAt(at: SchemaView, opts: RequestOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
+    const { select, format } = queryWire(at, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Collection<T>(raw.body, parseOptsFor(this.client, this.entitySet))
+    return parseV3Collection<T>(raw.body, parseOptsFor(at, this.entitySet))
   }
 
   /** Escape hatch — return native `Response` without parsing. */
   async raw(opts: RequestOptions = {}): Promise<Response> {
-    // Its reply is not read, but its path is checked as every request's is.
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    // Its reply is not read, but its path and names are checked as every query's are.
+    checkedRoot(schemaView(this.client), this, true)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
     return this.client.transportFetch(url, opts)
   }
@@ -60,8 +72,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * path in it needs its `expand()`.
    */
   async count(opts: RequestOptions = {}): Promise<number> {
-    const index = this.client.metadataIndex
-    const { schema } = requirePathSchema(index, this.entitySet)
+    const at = schemaView(this.client)
+    const index = at.metadataIndex
+    const { schema } = checkedRoot(at, this, false)
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
@@ -85,6 +98,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *
    * Per-page timeout via `opts.timeout`; total budget via `opts.signal`.
    *
+   * Every page is built and read by the schema the client held at the first
+   * `.next()`: a refresh landing mid-stream reaches the next stream, not this one.
+   *
    * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer.
    */
   async *stream(opts: RequestOptions & { pageSize?: number } = {}): AsyncGenerator<T> {
@@ -98,6 +114,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
     let yielded = 0
     let offset = userSkip
+    // One snapshot of the schema for the whole stream: every page is built and read by it, so a refresh landing
+    // mid-stream neither stops it nor reads its pages two ways.
+    const at = schemaView(this.client)
 
     while (true) {
       const remaining = userTop !== undefined ? userTop - yielded : undefined
@@ -109,7 +128,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
         ._cloneState(this)
         .top(thisPageSize)
         .skip(offset)
-        .get({
+        ._getAt(at, {
           ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
           ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
@@ -143,11 +162,49 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
  * request it always sent.
  */
 function queryWire(
-  client: ODataV3Client<unknown>,
+  at: SchemaView,
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
-  const index = client.metadataIndex
-  const { schema } = requirePathSchema(index, q.entitySet)
+  const index = at.metadataIndex
+  const { schema } = checkedRoot(at, q, true)
   const select = wireSelect(index, schema, q.state.select, q.state.expand)
   return { select, format: readFormat(index, schema, { select: select ?? q.state.select, expand: q.state.expand }) }
+}
+
+/**
+ * The schema of the rows `q` reads, its names checked against it — the path
+ * (`requirePathSchema`), then the `$select`, `$expand` and filter fields the
+ * request sends, and its `$orderby` where it sends one (not `count()`'s
+ * `/$count`) — by the one index the request is built with.
+ */
+function checkedRoot(
+  at: SchemaView,
+  q: V3QueryBuilder<unknown>,
+  orderBy: boolean,
+): { typeName: string; schema: EntitySchema } {
+  const index = at.metadataIndex
+  const root = requirePathSchema(index, q.entitySet, at.loadedAt)
+  checkQueryNames(
+    index,
+    q.entitySet,
+    root,
+    {
+      select: q.state.select,
+      expand: q.state.expand,
+      orderBy: orderBy ? q.state.orderBy : undefined,
+      filter: filterFieldsOf(q.state.filter),
+    },
+    at.loadedAt,
+  )
+  // A field whose literals `filter()` wrote by another type than this schema gives it (`Edm.Guid` now, a string
+  // then; `Edm.Int64` now, `Edm.Double` then) — would go with a literal written or checked for that type: built
+  // again, it is written, or refused, by this one.
+  const stale = staleFilterField(index, root.schema, filterFieldsOf(q.state.filter))
+  if (stale !== undefined) {
+    throw new InvalidArgumentError(
+      `The filter of ${JSON.stringify(q.entitySet)} was built by another schema than the one now held: ${JSON.stringify(stale)} is typed otherwise there, and its value was written for that — build the filter again (call filter() anew)`,
+      { argument: 'filter', received: stale },
+    )
+  }
+  return root
 }

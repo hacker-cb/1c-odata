@@ -1,5 +1,5 @@
 import { assertFetch, assertRetryPolicy, assertSignal, assertTimeout } from '../client/options.js'
-import { ODataV3Client, type ODataV3ClientOptions } from '../client/v3-client.js'
+import { bindClientSchema, ODataV3Client, type ODataV3ClientOptions } from '../client/v3-client.js'
 import { assertConnection, type Connection, pinConnection } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase } from '../functions.js'
@@ -92,11 +92,11 @@ export async function createClient<TFunctions = ODataV3FunctionsBase>(
     throw new InvalidArgumentError('schemaSource must be a SchemaSource', { argument: 'schemaSource' })
   }
   signal?.throwIfAborted()
-  const { index } = await schemaSource.get(pinned, {
+  const schema = await schemaSource.get(pinned, {
     ...(signal !== undefined ? { signal } : {}),
     ...(fetch !== undefined ? { fetch } : {}),
   })
-  return new ODataV3Client<TFunctions>({
+  const client = new ODataV3Client<TFunctions>({
     ...clientOptionsFromConnection(pinned),
     ...(timeout !== undefined ? { timeout } : {}),
     ...(retry !== undefined ? { retry } : {}),
@@ -104,6 +104,9 @@ export async function createClient<TFunctions = ODataV3FunctionsBase>(
     ...(signal !== undefined ? { signal } : {}),
     ...(fetch !== undefined ? { fetch } : {}),
     ...(validateOnWrite !== undefined ? { validateOnWrite } : {}),
-    metadataIndex: index,
+    metadataIndex: schema.index,
   })
+  // Bound to the source: the client reads the source's snapshot at each call, and a new one reaches it so.
+  bindClientSchema(client as ODataV3Client<unknown>, schemaSource, pinned, schema)
+  return client
 }

@@ -84,7 +84,7 @@ export function typeNameOfFunction(index: MetadataIndex, entitySet: string, fn: 
  * call ending the segment — else `undefined`. A `'…'` literal in the
  * arguments may hold `(`, `)` or `/` (`''` is a quote inside one).
  */
-function functionOfPath(rest: string): string | undefined {
+export function functionOfPath(rest: string): string | undefined {
   const open = rest.indexOf('(')
   const name = open < 0 ? rest : rest.slice(0, open)
   if (name === '' || name.includes('/')) return undefined
