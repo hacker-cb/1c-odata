@@ -117,7 +117,7 @@ function kindOfField(
     if (!Object.hasOwn(schema.properties, key)) {
       // A reference written by its entity's URI — `<Navigation>@odata.bind` (docs 17.4.13.1.3) — is no field of
       // its own: a string beside a navigation the schema declares.
-      if (isBind(schema, key) && typeof v === 'string') return undefined
+      if (isBind(schema, key) && typeof v === 'string' && v !== '') return undefined
       throw outsideSchema(schema, key, at)
     }
     type = (schema.properties[key] as { type: string }).type
@@ -126,7 +126,9 @@ function kindOfField(
   if (typeof v !== 'object' || v === null || isBoxedScalar(v)) {
     // A scalar fits an `Edm.*` type or an enumeration; `null` fits any. A complex value or a collection wants an
     // object or array.
-    if (v === null || type.startsWith('Edm.') || isEnumType(index, type)) return undefined
+    if (v === null || type.startsWith('Edm.') || (!type.startsWith('Collection(') && isEnumType(index, type))) {
+      return undefined
+    }
     throw formMismatch(at, type, v)
   }
   const items = /^Collection\((.*)\)$/.exec(type)?.[1]

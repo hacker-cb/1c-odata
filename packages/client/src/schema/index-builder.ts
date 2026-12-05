@@ -47,8 +47,9 @@ function dropDanglingProperties(model: EdmxModel, schemas: Record<string, Entity
     for (const [name, prop] of Object.entries(schema.properties)) {
       const inner = /^Collection\((.*)\)$/.exec(prop.type)?.[1] ?? prop.type
       if (inner.startsWith('Edm.')) continue
-      const local = inner.startsWith(prefix) ? inner.slice(prefix.length) : undefined
-      if (local === undefined || (!Object.hasOwn(schemas, local) && !enums.has(local))) delete schema.properties[name]
+      // A bare local name (`Collection(Строка)`) is read as the schema's own, as `typeNameOfRef` reads it.
+      const local = inner.startsWith(prefix) ? inner.slice(prefix.length) : inner
+      if (!Object.hasOwn(schemas, local) && !enums.has(local)) delete schema.properties[name]
     }
   }
 }

@@ -143,9 +143,9 @@ export function isEnumType(index: MetadataIndex, typeRef: string): boolean {
   let t = typeRef
   if (t.startsWith('Collection(') && t.endsWith(')')) t = t.slice('Collection('.length, -1)
   const prefix = `${index.schemaNamespace}.`
-  if (!t.startsWith(prefix)) return false
+  const local = t.startsWith(prefix) ? t.slice(prefix.length) : t
   const enums: unknown = index.enums
-  return typeof enums === 'object' && enums !== null && Object.hasOwn(enums, t.slice(prefix.length))
+  return typeof enums === 'object' && enums !== null && Object.hasOwn(enums, local)
 }
 
 /**

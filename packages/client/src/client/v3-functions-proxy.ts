@@ -2,7 +2,7 @@
 
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
-import { requirePathSchema } from '../query/schema-check.js'
+import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { NOMETADATA_JSON, qp } from '../url-builder.js'
 import type { ODataV3Client } from './v3-client.js'
@@ -55,7 +55,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // Heuristic: ref present → POST (write FI); absent → GET (read FI).
                 if (ref !== undefined) {
                   // A write function of an entity: its set must be one the schema holds, as for every write.
-                  requirePathSchema(client.metadataIndex, entitySet)
+                  requireSetSchema(client.metadataIndex, entitySet)
                   const raw = await client.transportPost(url, undefined, {}, entitySet)
                   refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
                   return undefined

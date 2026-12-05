@@ -213,7 +213,11 @@ describe('ClientOptions.fetch (#360)', () => {
   })
 
   it('keeps the schema options an options object answers through its prototype', () => {
-    const index = { entitySetToType: {}, schemas: {} } as unknown as import('@1c-odata/client').MetadataIndex
+    const index = {
+      schemaNamespace: 'StandardODATA',
+      entitySetToType: {},
+      schemas: {},
+    } as unknown as import('@1c-odata/client').MetadataIndex
     class Opts {
       baseUrl = base
       auth = auth

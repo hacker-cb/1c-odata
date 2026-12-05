@@ -4,7 +4,7 @@ import { guardWrite } from '../concurrency.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
-import { requirePathSchema } from '../query/schema-check.js'
+import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
@@ -148,7 +148,7 @@ export class V3EntityHandle<T> {
 
   /** Physical DELETE. Returns void on 204. */
   async delete(opts: MutationOptions = {}): Promise<void> {
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    requireSetSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
     const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
@@ -180,10 +180,12 @@ export class V3EntityHandle<T> {
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
     // The storage is checked before any request — the `expectVersion` read included.
-    const { schema } = requirePathSchema(this.client.metadataIndex, this.entitySet)
-    if (typeof prop !== 'string' || schema.valueStorages?.includes(prop) !== true) {
+    const { schema } = requireSetSchema(this.client.metadataIndex, this.entitySet)
+    // The two fields the PATCH writes must both be the schema's — `valueStorages` aside, which an index may omit.
+    const has = (name: string) => Object.hasOwn(schema.properties, name)
+    if (typeof prop !== 'string' || !has(`${prop}_Base64Data`) || !has(`${prop}_Type`)) {
       throw new InvalidArgumentError(
-        `writeStream: ${JSON.stringify(String(prop))} is no ValueStorage of ${this.entitySet} in the schema`,
+        `writeStream: ${typeof prop === 'string' ? JSON.stringify(prop) : `a ${typeof prop}`} is no ValueStorage of ${this.entitySet} in the schema (no ${typeof prop === 'string' ? `${prop}_Base64Data / ${prop}_Type` : 'such fields'})`,
         { argument: 'prop', received: prop },
       )
     }
@@ -213,7 +215,7 @@ export class V3DocumentHandle {
 
   /** Post (provesti) the document. URL: `<set>(<key>)/Post()?args`. */
   async post(args: Record<string, unknown> = {}): Promise<void> {
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    requireSetSchema(this.client.metadataIndex, this.entitySet)
     const url = buildFunctionUrl(
       this.client.baseUrl,
       this.entitySet,
@@ -228,7 +230,7 @@ export class V3DocumentHandle {
 
   /** Unpost (otmenit' provedenie) the document. URL: `<set>(<key>)/Unpost()`. */
   async unpost(): Promise<void> {
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    requireSetSchema(this.client.metadataIndex, this.entitySet)
     const url = buildFunctionUrl(
       this.client.baseUrl,
       this.entitySet,

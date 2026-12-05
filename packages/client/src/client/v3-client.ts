@@ -6,7 +6,7 @@ import { InvalidArgumentError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import { requestWithRetry } from '../http/retry.js'
 import { request, requestStream } from '../http/transport.js'
-import { requirePathSchema } from '../query/schema-check.js'
+import { requireSetSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
@@ -79,7 +79,7 @@ export interface ODataV3ClientOptions extends ClientOptions {
  */
 function assertIndexShape(index: unknown): asserts index is MetadataIndex {
   const o = index as Record<string, unknown> | null
-  const table = (k: string) => typeof o?.[k] === 'object' && o[k] !== null
+  const table = (k: string) => typeof o?.[k] === 'object' && o[k] !== null && !Array.isArray(o[k])
   if (
     typeof index !== 'object' ||
     o === null ||
@@ -248,7 +248,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /**
    * Internal: check and serialize a write payload, before any request of the
    * write — the `expectVersion` read included. A set the schema does not hold
-   * is refused (`requirePathSchema`); with `validateOnWrite` the payload is
+   * is refused (`requireSetSchema`); with `validateOnWrite` the payload is
    * checked against the set's schema; then put into wire form, once
    * (`serializeWriteBody`), which refuses a field the schema does not declare
    * and a number that is not finite anywhere in it (#303).
@@ -257,7 +257,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    */
   prepareWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): SerializedBody {
     // The set's schema found once, for the check, the transform and the serialization alike.
-    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
+    const { schema } = requireSetSchema(this.v3Opts.metadataIndex, entitySet)
     this.validateAgainstSchema(entitySet, schema, body, method)
     return new SerializedBody(this.serializeForSet(body, schema))
   }
@@ -389,7 +389,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // against its set's schema — bigint as its wire string, a non-finite number refused (Date can't be fixed by a
     // replacer — toJSON runs before it; dates are handled in transformWriteBody).
     // Every write goes to a set the schema holds — the backstop of the checks its caller made before any request.
-    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
+    const { schema } = requireSetSchema(this.v3Opts.metadataIndex, entitySet)
     const transformed =
       body instanceof SerializedBody || body === undefined
         ? body

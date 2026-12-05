@@ -637,4 +637,102 @@ describe('review r-a18f021a — the edges of the required schema', () => {
     expect(e).toBeInstanceOf(InvalidArgumentError)
     expect((e as Error).message).toMatch(/^A bigint is not in the schema/)
   })
+
+  it('validateOnWrite: a PUT setting a reference by <navigation>@odata.bind meets a non-nullable <navigation>_Key', async () => {
+    const spec2 = withCommonSets({
+      sets: {
+        Catalog_B: {
+          properties: {
+            Ref_Key: { type: 'Edm.Guid', nullable: false },
+            Владелец_Key: { type: 'Edm.Guid', nullable: false },
+          },
+          navigation: { Владелец: 'Catalog_X' },
+        },
+      },
+    })
+    server.use(http.put(/Catalog_B/, () => HttpResponse.json({ Ref_Key: G })))
+    const c = testClient(spec2, { validateOnWrite: true })
+    await expect(
+      c.entity('Catalog_B', G).put({ Ref_Key: G, 'Владелец@odata.bind': `Catalog_X(guid'${G}')` } as never),
+    ).resolves.toBeTruthy()
+    const e = await caught(() => c.entity('Catalog_B', G).put({ Ref_Key: G, 'Владелец@odata.bind': '' } as never))
+    expect(e).toBeTruthy()
+  })
+
+  it('refuses a scalar for a collection of enumerations', async () => {
+    const xml = testEdmx(
+      withCommonSets({ sets: { Catalog_C: { Ref_Key: 'Edm.Guid', Состояния: 'Collection(Состояния)' } } }),
+    ).replace(
+      '<EntityType Name="Catalog_C">',
+      '<EnumType Name="Состояния" UnderlyingType="Edm.Int32"><Member Name="Открыт"/></EnumType><EntityType Name="Catalog_C">',
+    )
+    const c = testClient({}, { metadataIndex: buildMetadataIndex(xml) })
+    const e = await caught(() => c.entity('Catalog_C').create({ Состояния: 'Открыт' } as never))
+    expect((e as InvalidArgumentError).argument).toBe('Состояния')
+  })
+
+  it('keeps a property typed by a bare local name of a declared type', () => {
+    const xml = testEdmx({
+      sets: { Catalog_D: { Ref_Key: 'Edm.Guid' } },
+      complex: { Строка: { Код: 'Edm.String' } },
+    }).replace(
+      '<Property Name="Ref_Key"',
+      '<Property Name="Строки" Type="Collection(Строка)" Nullable="true"/><Property Name="Ref_Key"',
+    )
+    const built = buildMetadataIndex(xml)
+    expect(built.schemas.Catalog_D?.properties.Строки?.type).toBe('Collection(Строка)')
+    expect(() => parseMetadataIndex(JSON.parse(JSON.stringify(built)))).not.toThrow()
+  })
+
+  it('writeStream takes a storage by its two fields, valueStorages absent, and refuses one missing a half', async () => {
+    const stored = testIndex(
+      withCommonSets({
+        sets: {
+          Catalog_F: {
+            Ref_Key: 'Edm.Guid',
+            Файл: 'Edm.Stream',
+            Файл_Base64Data: 'Edm.Binary',
+            Файл_Type: 'Edm.String',
+            Половина: 'Edm.Stream',
+            Половина_Base64Data: 'Edm.Binary',
+          },
+        },
+      }),
+    )
+    delete stored.schemas.Catalog_F?.valueStorages
+    server.use(http.patch(/Catalog_F/, () => new HttpResponse(null, { status: 204 })))
+    const c = testClient({}, { metadataIndex: stored })
+    await expect(
+      c.entity('Catalog_F', G).writeStream('Файл', { contentType: 'text/plain', base64Data: 'QQ==' }),
+    ).resolves.toBeUndefined()
+    const e = await caught(() =>
+      c
+        .entity('Catalog_F', G)
+        .writeStream('Половина', { contentType: 'text/plain', base64Data: '' }, { expectVersion: 'v1' }),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('prop')
+  })
+
+  it('refuses a write to a virtual table before any request', async () => {
+    const e = await caught(() =>
+      client()
+        .entity('AccumulationRegister_R/Balance()')
+        .create({} as never),
+    )
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as Error).message).toMatch(/virtual table — read-only/)
+  })
+
+  it('the constructor refuses arrays for the lookup tables', () => {
+    const e = thrown(
+      () =>
+        new ODataV3Client({
+          baseUrl: TEST_BASE_URL,
+          auth: BasicAuth({ username: 'u', password: 'p' }),
+          serverTimezone: TZ,
+          metadataIndex: { schemaNamespace: 'StandardODATA', schemas: [], entitySetToType: [] } as never,
+        }),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('opts.metadataIndex')
+  })
 })

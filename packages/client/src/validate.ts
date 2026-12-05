@@ -204,6 +204,8 @@ function fieldIssue(
   // name reads as before — a getter or a field a `toJSON` adds included.
   const v = Object.hasOwn(Object.prototype, name) && !Object.hasOwn(entity, name) ? undefined : entity[name]
   if (v === undefined && ignoreMissing) return undefined
+  // A reference written by its entity's URI (`<X>@odata.bind`, docs 17.4.13.1.3) sets its `<X>_Key`.
+  if (v === undefined && name.endsWith('_Key') && boundByUri(entity, name.slice(0, -'_Key'.length))) return undefined
   // A null date goes as the empty date of 1С under `dateMode: 'date'` — the usual way to clear one.
   if (v === null && prop.type === 'Edm.DateTime' && opts.dateMode === 'date') return undefined
   if (v === undefined || v === null) return prop.nullable ? undefined : { kind: 'required', field: name }
@@ -245,6 +247,14 @@ export function numberObjectValue(v: unknown): number | undefined {
     return undefined
   }
   return Number(v)
+}
+
+/** Whether `entity` carries `<reference>@odata.bind` — a non-empty URI string — as its own enumerable field. */
+function boundByUri(entity: Record<string, unknown>, reference: string): boolean {
+  const key = `${reference}@odata.bind`
+  return (
+    Object.prototype.propertyIsEnumerable.call(entity, key) && typeof entity[key] === 'string' && entity[key] !== ''
+  )
 }
 
 /** Property names belonging to a ValueStorage triple — excluded from validation. */

@@ -205,7 +205,8 @@ function danglingInSchema(
   for (const [name, prop] of Object.entries(schema.properties)) {
     const inner = /^Collection\((.*)\)$/.exec(prop.type)?.[1] ?? prop.type
     if (inner.startsWith('Edm.')) continue
-    if (!inner.startsWith(prefix) || !typed(inner.slice(prefix.length))) {
+    // A bare local name is read as the schema's own, as `typeNameOfRef` reads it.
+    if (!typed(inner.startsWith(prefix) ? inner.slice(prefix.length) : inner)) {
       return { at: `properties.${name}.type`, type: prop.type }
     }
   }
