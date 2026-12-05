@@ -31,6 +31,12 @@ import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handle
 import { V3QueryBuilder } from './v3-query.js'
 
 /**
+ * The statuses a `Response` carries no body for (Fetch: a null body status) — those of them it can carry at all:
+ * a 1xx is out of the constructor's 200–599 whatever the body, and `fetch` hands none on.
+ */
+const NULL_BODY_STATUS: ReadonlySet<number> = new Set([204, 205, 304])
+
+/**
  * V3-specific client options. Extends core's `ClientOptions` with the schema
  * every value is read and written by — a runtime `MetadataIndex`.
  *
@@ -881,7 +887,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
       },
       this.callTransportOpts(callOpts),
     )
-    return new Response(raw.body, {
+    // A status with no body (204, 205, 304) takes none — `new Response('', { status: 204 })` throws (#365).
+    return new Response(NULL_BODY_STATUS.has(raw.status) ? null : raw.body, {
       status: raw.status,
       statusText: raw.statusText,
       headers: raw.headers,

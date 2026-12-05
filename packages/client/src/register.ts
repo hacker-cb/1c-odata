@@ -1,5 +1,5 @@
 // packages/client/src/register.ts
-import type { RequestOptions } from './client/options.js'
+import { assertSignal, type RequestOptions } from './client/options.js'
 import { type ODataV3Client, readReply, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
@@ -511,7 +511,15 @@ export class RegisterHelper<T> {
   ): Promise<R[] | ReadFiPage<R>> {
     // The options read once, by name as ever — a getter of a class's prototype among them — and each `orderBy`
     // entry's `field` / `dir` once: what is checked against the schema is what the request sends.
-    const { top, skip, orderBy: given, count, select, filter, ...reqOpts } = opts
+    const { top, skip, orderBy: given, count, select, filter, ...rest } = opts
+    // The request options by name too: an object rest takes own properties only, and drops a `signal` (or
+    // `timeout`, `retry`) getter of a class's prototype — the caller's cancellation with it.
+    const reqOpts: RequestOptions = {
+      ...rest,
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
+      ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    }
     type OrderBy = NonNullable<ReadFiOptions['orderBy']>
     const orderBy: OrderBy | undefined = Array.isArray(given)
       ? (given as unknown[]).map((o) =>
@@ -558,6 +566,8 @@ export class RegisterHelper<T> {
     }
     // One failing aborts the other rather than leave it loading a page no one reads.
     const sibling = new AbortController()
+    // Checked here, before `AbortSignal.any` meets it: a non-signal from untyped code is the caller's error (#356).
+    assertSignal(reqOpts.signal, 'signal')
     const signal = reqOpts.signal !== undefined ? AbortSignal.any([reqOpts.signal, sibling.signal]) : sibling.signal
     const call = { ...reqOpts, signal }
     try {

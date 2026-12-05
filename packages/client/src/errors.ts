@@ -442,3 +442,78 @@ export class SchemaGapError extends ParseError {
     this.soft = soft === true
   }
 }
+
+/**
+ * Why a checked read is not consistent ({@link ConsistencyError.reason}):
+ * `'shift'` — a page after the first did not open with the last row read (a
+ * row removed, written or moved across the cursor); `'count'` — the set's
+ * `$count` after the read is not the one before; `'rows'` — the distinct rows
+ * read are not what the window held (more, as soon as they are; fewer, at the
+ * end).
+ *
+ * @public
+ */
+export type ConsistencyReason = 'shift' | 'count' | 'rows'
+
+/**
+ * Options of {@link ConsistencyError}.
+ *
+ * @public
+ */
+export interface ConsistencyErrorOptions extends ODataErrorOptions {
+  entitySet: string
+  reason: ConsistencyReason
+  counted: number
+  countedAfter?: number | undefined
+  distinct: number
+  duplicates: number
+  expected: number
+}
+
+/**
+ * A read by pages with `consistency: 'checked'` (`stream()` / `pages()`) that
+ * did not come out whole — the set changed while it was read, and by offset,
+ * as 1С alone allows, that skips or repeats rows. `reason` says how it showed:
+ * a page after the first that did not open with the last row read (`'shift'`
+ * — a row removed, written or moved across the cursor), the set's `$count`
+ * after the read not the one before (`'count'`), or the distinct rows read not
+ * the number the window held (`'rows'`; `expected`: `min(top, counted − skip)`).
+ * The rows handed out before the error stand as they were read; what to do —
+ * read again, or refuse — is the caller's.
+ *
+ * Thrown as soon as a page shows it (`'shift'`, more rows than `expected`;
+ * `countedAfter` then `undefined`), or after the last page.
+ *
+ * @public
+ */
+export class ConsistencyError extends ODataError {
+  override readonly name: string = 'ConsistencyError'
+  /** The path the rows came from — an entity set, as given to `query()`. */
+  readonly entitySet: string
+  /** Why the read is not consistent — see {@link ConsistencyReason}. */
+  readonly reason: ConsistencyReason
+  /** The set's `$count` (its `$filter`, no `$select` / `$expand`) before the first page. */
+  readonly counted: number
+  /** The same `$count` after the last page; `undefined` where the read stopped early. */
+  readonly countedAfter: number | undefined
+  /**
+   * The distinct rows read — duplicates dropped. On an early stop the rows of
+   * the page that went past the window are among them, though not handed out.
+   */
+  readonly distinct: number
+  /** The rows dropped as already handed out — their key came before on the same page. */
+  readonly duplicates: number
+  /** The rows the window held by `counted`: `min(top, counted − skip)`, `top` the query's `.top()` where set. */
+  readonly expected: number
+
+  constructor(message: string, opts: ConsistencyErrorOptions) {
+    super(message, opts)
+    this.entitySet = opts.entitySet
+    this.reason = opts.reason
+    this.counted = opts.counted
+    this.countedAfter = opts.countedAfter
+    this.distinct = opts.distinct
+    this.duplicates = opts.duplicates
+    this.expected = opts.expected
+  }
+}

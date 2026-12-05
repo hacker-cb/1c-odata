@@ -199,16 +199,15 @@ describe('stream() async iterator', () => {
     ])
   })
 
-  it('terminates early when server returns shorter page than requested', async () => {
+  it('a page shorter than asked is no end: the read asks for the next one and ends on the empty page (#376)', async () => {
     let n = 0
     server.use(
       http.get(`${base}/Catalog_X`, ({ request }) => {
         n++
         const url = new URL(request.url)
-        const top = Number.parseInt(url.searchParams.get('$top') ?? '0', 10)
-        return HttpResponse.json({
-          value: Array.from({ length: 3 }, (_, i) => ({ Code: `C${i}` })).slice(0, Math.min(3, top)),
-        })
+        const skip = Number.parseInt(url.searchParams.get('$skip') ?? '0', 10)
+        const all = Array.from({ length: 3 }, (_, i) => ({ Code: `C${i}` }))
+        return HttpResponse.json({ value: all.slice(skip, skip + 5) })
       }),
     )
 
@@ -217,7 +216,7 @@ describe('stream() async iterator', () => {
       collected.push(item)
     }
     expect(collected).toHaveLength(3)
-    expect(n).toBe(1)
+    expect(n).toBe(2)
   })
 
   it('caps yielded items at user .top() even if server ignores $top', async () => {

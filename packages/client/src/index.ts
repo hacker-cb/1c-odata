@@ -6,7 +6,7 @@ export { DEFAULT_RETRY_POLICY } from './client/options.js'
 // V3 client + handles
 export { ODataV3Client, type ODataV3ClientOptions } from './client/v3-client.js'
 export { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './client/v3-handles.js'
-export { V3QueryBuilder } from './client/v3-query.js'
+export { type PageOptions, V3QueryBuilder } from './client/v3-query.js'
 export type { Connection, DataShape, DecimalMode, Int64Mode } from './connection.js'
 export {
   connectionAuth,
@@ -17,6 +17,8 @@ export {
 } from './connection.js'
 export type {
   ConcurrencyErrorOptions,
+  ConsistencyErrorOptions,
+  ConsistencyReason,
   ErrorFormat,
   HTTPErrorOptions,
   InvalidArgumentErrorOptions,
@@ -32,6 +34,7 @@ export type {
 export {
   BusinessError,
   ConcurrencyError,
+  ConsistencyError,
   HTTPError,
   InvalidArgumentError,
   MetadataError,
