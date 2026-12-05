@@ -4,11 +4,11 @@ import { encodeComponent, encodeName, formatScalarLiteral, GUID_RE } from './url
 
 /**
  * Empty placeholder type — used as the default `TFunctions` for `ODataV3Client`
- * when the user doesn't supply the codegen-emitted `Functions` interface.
+ * when the user supplies no `Functions` interface of their own.
  *
- * See spec §4.5: `client.functions.<EntitySet>.<Func>(args)`. With this default
- * the runtime accepts any property access (untyped); with a real `Functions`
- * type from `@1c-odata/cli/codegen`, the call sites become fully typed.
+ * `client.functions.<EntitySet>.<Func>(args)`: with this default the runtime
+ * accepts any property access (untyped); with a `Functions` interface of your
+ * own, the call sites become fully typed.
  */
 export interface ODataV3FunctionsBase {
   // Allow any string -> any object -> any function — runtime Proxy handles dispatch.
@@ -16,7 +16,7 @@ export interface ODataV3FunctionsBase {
 }
 
 /**
- * Wrap the codegen-emitted `Functions` interface to add `ref: string` to args
+ * Wrap a `Functions` interface to add `ref: string` to args
  * of any method returning `Promise<void>` — the heuristic for instance-bound
  * write FIs (Post / Unpost / Start / ExecuteTask). Read FIs (Balance /
  * Turnovers / SliceLast / etc.) return `Promise<T[]>` and are left untouched.

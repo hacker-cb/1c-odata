@@ -1,6 +1,6 @@
-# dynamic — no-codegen mode
+# dynamic — the example
 
-Connects to a 1С base **without any generated files**: no config file, no `1c-odata fetch`, no `1c-odata generate`, no `generated/` directory. `createDynamicClient` downloads `$metadata` at startup, builds the runtime `MetadataIndex`, and returns a fully schema-aware client.
+Connects to a 1С base with its live schema: `createDynamicClient` downloads `$metadata` at startup, builds the runtime `MetadataIndex`, and returns a fully schema-aware client. No config file, no generated files.
 
 Demos (read-only):
 

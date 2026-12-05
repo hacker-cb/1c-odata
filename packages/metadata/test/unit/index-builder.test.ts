@@ -79,11 +79,6 @@ describe('buildMetadataIndex — a set whose type has no schema is left out', ()
     expect(index.entitySetToType).toEqual({ Catalog_X: 'Catalog_X' })
     expect(() => parseMetadataIndex(JSON.parse(JSON.stringify(index)))).not.toThrow()
   })
-
-  it('the filtered build drops them too', () => {
-    const index = buildMetadataIndex(parseEdmx(DANGLING_EDMX), { filter: () => true })
-    expect(index.entitySetToType).toEqual({ Catalog_X: 'Catalog_X' })
-  })
 })
 
 // Navigation properties (#283): the 1С shape (`0..1` target end), a `*` end 1С never declares, an Association
@@ -159,12 +154,6 @@ describe('buildMetadataIndex — navigation properties (#283)', () => {
   it('writes no `navigation` key for a type without navigations, and puts it after `valueStorages`', () => {
     expect(index.schemas.Catalog_Y).not.toHaveProperty('navigation')
     expect(Object.keys(index.schemas.Document_X ?? {})).toEqual(['properties', 'valueStorages', 'navigation'])
-  })
-
-  it('keeps only navigations whose target the filtered closure holds — the closure takes every target', () => {
-    const narrowed = buildMetadataIndex(parseEdmx(NAV_EDMX), { filter: (name) => name === 'Document_X' })
-    expect(Object.keys(narrowed.schemas).sort()).toEqual(['Catalog_Контрагенты', 'Catalog_Строки', 'Document_X'])
-    expect(narrowed.schemas.Document_X?.navigation).toEqual(index.schemas.Document_X?.navigation)
   })
 
   it('takes the target parseEdmx resolved — a model carrying `resolvedTargetType` without its Associations', () => {
@@ -315,9 +304,7 @@ describe('buildMetadataIndex — the row types of virtual tables (#300)', () => 
     expect(Object.hasOwn(buildMetadataIndex(parseEdmx(PROTO_EDMX)), 'functions')).toBe(false)
   })
 
-  it('narrows with the filter, and passes parseMetadataIndex through a JSON round trip', () => {
-    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'InformationRegister_Курсы' })
-    expect(Object.keys(narrowed.functions ?? {})).toEqual(['InformationRegister_Курсы'])
+  it('passes parseMetadataIndex through a JSON round trip', () => {
     expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).functions).toEqual(index.functions)
   })
 })
@@ -548,19 +535,8 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
     expect(index.schemas.Общая_Balance).not.toHaveProperty('navigation')
   })
 
-  it('narrows with the filter — the closure keeps the record type and its targets — and loads back', () => {
-    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'AccumulationRegister_Товары' })
-    expect(narrowed.schemas.AccumulationRegister_Товары_Balance?.navigation).toEqual(
-      index.schemas.AccumulationRegister_Товары_Balance?.navigation,
-    )
-    expect(parseMetadataIndex(JSON.parse(JSON.stringify(narrowed))).schemas).toEqual(narrowed.schemas)
+  it('loads back through a JSON round trip', () => {
     expect(parseMetadataIndex(JSON.parse(JSON.stringify(index))).schemas).toEqual(index.schemas)
-  })
-
-  it('judges a row type two registers return on the whole EDMX — a filter keeping one of them changes nothing', () => {
-    const narrowed = buildMetadataIndex(model, { filter: (n) => n === 'AccumulationRegister_Товары' })
-    expect(narrowed.functions?.AccumulationRegister_Товары).toHaveProperty('Общие')
-    expect(narrowed.schemas.Общая_Balance).not.toHaveProperty('navigation')
   })
 
   it('gives each schema its own navigation object — one changed leaves the others as they were', () => {

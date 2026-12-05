@@ -30,8 +30,9 @@ export function isDateMode(v: unknown): v is DateMode {
 
 /**
  * Data-shape contract — how `Edm.*` types and 1С composites map onto JS values.
- * MUST be identical at codegen-time (TS types emitted) and runtime (parser
- * output). Lives in @1c-odata/client because both layers consume it.
+ * MUST be identical in the index (`buildMetadataIndex` bakes it in) and at
+ * runtime (parser output). Lives in @1c-odata/client because both layers
+ * consume it.
  *
  * @public
  */
@@ -67,9 +68,8 @@ export interface DataShape {
 /**
  * The resolved `DataShape` defaults — the single source of truth for the
  * `int64Mode: 'number'` / `dateMode: 'date'` choices applied independently by
- * `buildMetadataIndex` (the emitted `__metadata.json`), the CLI codegen, and
- * the runtime parser. Changing a default here keeps all three in lock-step
- * (the `metadata-parity` test pins their agreement).
+ * `buildMetadataIndex` and the runtime parser. Changing a default here keeps
+ * both in lock-step.
  *
  * Frozen and `readonly`: it's a public export, so a consumer mutating it would
  * otherwise silently retune the library's default conversions process-wide.
@@ -81,8 +81,8 @@ export const DEFAULT_SHAPE: Readonly<Required<DataShape>> = Object.freeze({ int6
 /**
  * Runtime connection descriptor — the clean value-object passed to
  * `ODataV3Client` (via `clientOptionsFromConnection`), `createDynamicClient`,
- * and `fetchMetadataIndex`. Built from any source (env, DB, vault); a codegen
- * target references one of these. `baseUrl` MUST NOT contain userinfo — use
+ * and `fetchMetadataIndex`. Built from any source (env, DB, vault).
+ * `baseUrl` MUST NOT contain userinfo — use
  * `parseConnectionUrl` to split a URL with credentials into `baseUrl` + `auth`.
  *
  * @public
@@ -115,9 +115,8 @@ export interface Connection {
   serverTimezone: string
   /**
    * Data-mapping contract for this base — how `Edm.*` types and 1С composites
-   * map onto JS values. The single home for `shape` across all paths: codegen
-   * bakes it into `__metadata.json`, `fetchMetadataIndex` bakes it into the
-   * runtime index, and `clientOptionsFromConnection` forwards it as the
+   * map onto JS values. The single home for `shape` across all paths:
+   * `fetchMetadataIndex` bakes it into the runtime index, and `clientOptionsFromConnection` forwards it as the
    * client-level (schema-less) override. `int64Mode` and `dateMode` are
    * checked against their values — a typo (`'BigInt'`) is refused.
    */

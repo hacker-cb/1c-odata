@@ -3,7 +3,7 @@ description: Shared turbo gate sequence — unit tests, offline integration, bui
 
 # Each gate is a SEPARATE turbo invocation on purpose. A combined
 # `pnpm turbo test:unit test:integration:offline ...` lets turbo run those tasks
-# in parallel under one `^build` barrier; the parallel @1c-odata/cli vitest runs
+# in parallel under one `^build` barrier; the parallel vitest runs of one package
 # (test:unit + test:integration:offline) then race on shared global state — msw
 # setupServer interception, process.env, OS tmpdir — producing flake that this
 # one-task-per-step structure avoids.

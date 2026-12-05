@@ -1,11 +1,11 @@
 # @1c-odata/metadata
 
-Run [`@1c-odata/client`](https://www.npmjs.com/package/@1c-odata/client) against **any** 1С:Enterprise OData V3 base at runtime — full date / Int64 / ValueStorage handling and write validation, with no codegen and no generated files. It's also the EDMX schema toolkit that `@1c-odata/cli` uses under the hood, so the `$metadata` schema stays the single source of truth for both workflows.
+Run [`@1c-odata/client`](https://www.npmjs.com/package/@1c-odata/client) against **any** 1С:Enterprise OData V3 base at runtime — full date / Int64 / ValueStorage handling and write validation from the base's own `$metadata`, with no generated files.
 
 - `createDynamicClient` — download `$metadata`, build the index, and return a ready `ODataV3Client` in one call.
 - `fetchMetadataIndex` — just the runtime `MetadataIndex` (cache it as JSON; revive with `parseMetadataIndex` from `@1c-odata/client`).
-- `parseEdmx` / `buildMetadataIndex` — lower-level: EDMX XML → typed model → runtime `MetadataIndex` (the same structure codegen emits as `__metadata.json`).
-- Schema analysis helpers — entity kind classification (`Catalog_` / `Document_` / registers / …), tabular-part linking, ValueStorage detection, transitive closure.
+- `parseEdmx` / `buildMetadataIndex` — lower-level: EDMX XML → typed model → runtime `MetadataIndex`.
+- Schema helpers — entity kind classification (`Catalog_` / `Document_` / registers / …), ValueStorage detection.
 
 Pure ESM. Node ≥ 24.18.0.
 
@@ -33,9 +33,9 @@ const client = await createDynamicClient(
 const { value } = await client.query('Catalog_Валюты').top(5).get()
 ```
 
-The runtime `MetadataIndex` is plain JSON — cache it with `JSON.stringify` and revive with `parseMetadataIndex` from `@1c-odata/client`, or load a codegen-emitted `__metadata.json` from disk with `loadMetadataIndex` (also in `@1c-odata/client`). `fetchMetadataXml` exposes just the download step when you need the raw EDMX.
+The runtime `MetadataIndex` is plain JSON — cache it with `JSON.stringify` and revive with `parseMetadataIndex` from `@1c-odata/client`. `fetchMetadataXml` exposes just the download step when you need the raw EDMX.
 
-See the [repository README](https://github.com/hacker-cb/1c-odata#readme) for the full picture (typed codegen workflow, untyped mode, limitations).
+See the [repository README](https://github.com/hacker-cb/1c-odata#readme) for the full picture (schema sources, untyped mode, limitations).
 
 ## License
 

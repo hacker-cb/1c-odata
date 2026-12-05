@@ -15,7 +15,7 @@ export type Kind =
   | 'calculation-register'
   | 'accounting-register'
 
-/** Stable order — matches the file structure in spec §5.1. */
+/** Stable order of the kinds — the order MCP's `list_entities` lists them in. */
 export const KIND_ORDER: readonly Kind[] = [
   'catalog',
   'constant',
@@ -32,23 +32,6 @@ export const KIND_ORDER: readonly Kind[] = [
   'calculation-register',
   'accounting-register',
 ] as const
-
-export const KIND_TO_FOLDER: Record<Kind, string> = {
-  catalog: 'catalogs',
-  constant: 'constants',
-  document: 'documents',
-  'information-register': 'information-registers',
-  'accumulation-register': 'accumulation-registers',
-  'exchange-plan': 'exchange-plans',
-  'chart-of-characteristic-types': 'chart-of-characteristic-types',
-  'document-journal': 'document-journals',
-  'business-process': 'business-processes',
-  task: 'tasks',
-  'chart-of-accounts': 'chart-of-accounts',
-  'chart-of-calculation-types': 'chart-of-calculation-types',
-  'calculation-register': 'calculation-registers',
-  'accounting-register': 'accounting-registers',
-}
 
 const PREFIX_TO_KIND: [string, Kind][] = [
   ['Catalog_', 'catalog'],
@@ -67,6 +50,7 @@ const PREFIX_TO_KIND: [string, Kind][] = [
   ['AccountingRegister_', 'accounting-register'],
 ]
 
+/** The kind of an entity type, by its name's prefix; `null` for a name no kind prefixes. */
 export function classifyEntity(entityTypeName: string): Kind | null {
   for (const [prefix, kind] of PREFIX_TO_KIND) {
     if (entityTypeName.startsWith(prefix)) return kind

@@ -41,7 +41,7 @@ export interface CreateDynamicClientOptions extends FetchMetadataIndexOptions {
  * Connect to ANY 1С base at runtime: download `$metadata`, build a
  * {@link MetadataIndex | runtime MetadataIndex}, and return a ready
  * `ODataV3Client` — full date / Int64 / ValueStorage handling and optional
- * write validation, no codegen involved.
+ * write validation.
  *
  * The schema fetch happens once, at construction. For multi-tenant servers
  * cache the index instead: `fetchMetadataIndex` + `JSON.stringify` to your
@@ -49,9 +49,8 @@ export interface CreateDynamicClientOptions extends FetchMetadataIndexOptions {
  * ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex })` to
  * revive.
  *
- * `TFunctions` defaults to the open-ended `ODataV3FunctionsBase`; pass a
- * codegen-emitted `Functions` interface to get typed
- * `client.functions.<Set>.<Func>()` calls when one exists.
+ * `TFunctions` defaults to the open-ended `ODataV3FunctionsBase`; pass an
+ * interface of your own to get typed `client.functions.<Set>.<Func>()` calls.
  *
  * @example
  * ```ts

@@ -217,8 +217,8 @@ export function transformDatesToWire(
       continue
     }
 
-    // `Collection(Edm.DateTime)` not handled — 0 empirical occurrences in real 1С EDMX.
-    // See packages/cli/src/codegen/emitter/entity.ts for the full design rationale.
+    // `Collection(Edm.DateTime)` not handled — 1С declares no such property (0 occurrences in
+    // the УТ and БП EDMX), so its elements go as given rather than guessed at.
     if (Array.isArray(v) && propType?.startsWith('Collection(')) {
       setOwn(out, name, transformCollection(v, propType, tz, metadataIndex, dateMode))
       continue

@@ -1,6 +1,6 @@
-// The DSL's operator surface for nullable fields and bigint (#230): what codegen
-// emits — `Сумма?: number | null`, `Int64?: bigint | null`, `Товары?: Row[] | null`
-// — gets its operators, and the forms that compiled before still compile.
+// The DSL's operator surface for nullable fields and bigint (#230): row types
+// written as `Сумма?: number | null`, `Int64?: bigint | null`, `Товары?: Row[] | null`
+// — get their operators, and the forms that compiled before still compile.
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { all, and, any } from '../../../src/filter.js'
 import {
@@ -15,7 +15,7 @@ interface Row {
   Количество?: number | null
 }
 
-// Shapes as `1c-odata generate` emits them: nullable properties optional and `| null`.
+// Row types with nullable properties optional and `| null`.
 interface Doc {
   Сумма?: number | null
   Количество: number

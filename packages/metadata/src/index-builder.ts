@@ -8,7 +8,6 @@ import {
   type PropertySchema,
 } from '@1c-odata/client'
 import { assertShape, setOwn } from '@1c-odata/client/internal'
-import { computeClosure } from './analysis/closure.js'
 import { detectValueStorage } from './analysis/value-storage.js'
 import type { EdmxModel } from './parser/ast.js'
 import { navigationTargetEnd } from './parser/edmx-parser.js'
@@ -19,12 +18,11 @@ import { navigationTargetEnd } from './parser/edmx-parser.js'
  * Keys are the type's local name (no `<schemaNamespace>.` prefix). Consumed
  * by the runtime client for response validation / shaping.
  */
-function buildSchemas(model: EdmxModel, keep?: (typeName: string) => boolean): Record<string, EntitySchema> {
+function buildSchemas(model: EdmxModel): Record<string, EntitySchema> {
   // Names from the EDMX are written as own keys (`setOwn`): a type or property named `__proto__` is an entry,
   // not the dictionary's prototype.
   const out: Record<string, EntitySchema> = {}
   for (const t of [...model.entityTypes, ...model.complexTypes]) {
-    if (keep !== undefined && !keep(t.name)) continue
     const props: Record<string, PropertySchema> = {}
     for (const p of t.properties) {
       const ps: PropertySchema = { type: p.type, nullable: p.nullable }
@@ -45,15 +43,13 @@ function buildSchemas(model: EdmxModel, keep?: (typeName: string) => boolean): R
 /**
  * Record each EntityType's navigation properties in its schema — after every
  * schema exists, a target may come later in the EDMX. The target is the one
- * `parseEdmx` resolved (`resolvedTargetType`, as the closure and codegen read
- * it); only a navigation whose target is a type `schemas` holds is written
- * (the filter's closure keeps every target of a kept entity): one naming no
- * schema would read schema-less either way. `collection: true` where the
+ * `parseEdmx` resolved (`resolvedTargetType`); only a navigation whose target
+ * is a type `schemas` holds is written: one naming no schema would read
+ * schema-less either way. `collection: true` where the
  * target end's multiplicity is `*`; 1С declares every navigation `0..1`, so
  * none carries it. A type named twice gets the navigations of its last
  * declaration, as its schema is (`buildSchemas`). The key goes after
- * `valueStorages`, leaving the rest of `__metadata.json` byte-for-byte as it
- * was.
+ * `valueStorages`.
  */
 function addNavigation(model: EdmxModel, schemas: Record<string, EntitySchema>): void {
   const prefix = `${model.schemaNamespace}.`
@@ -80,8 +76,7 @@ function addNavigation(model: EdmxModel, schemas: Record<string, EntitySchema>):
  * The EDMX `EntitySet.EntityType` attribute is fully qualified (e.g.
  * `StandardODATA.Catalog_X`); strip the schema-namespace prefix.
  *
- * Only sets whose type `schemas` holds — the filter's closure among them: a set
- * whose type lies in another namespace or is missing from the EDMX would name
+ * Only sets whose type `schemas` holds: a set whose type lies in another namespace or is missing from the EDMX would name
  * a type no schema stands for, and `parseMetadataIndex` refuses such an index
  * whole. Without a schema the set reads and writes schema-less either way.
  */
@@ -146,12 +141,11 @@ function buildFunctions(
  * `<Reg>/Balance()?$expand=<X>` with the entity under `<X>`, beside `<X>_Key`,
  * as on the register's records.
  *
- * Read from the declarations, as an unfiltered index holds them (`schemas`,
- * `entitySetToType`, `functions` built without a filter): the row type is the
+ * Read from the declarations (`schemas`, `entitySetToType`, `functions`): the row type is the
  * `ReturnType` of a read function bound to the register's set (`functions`,
  * from its `bindingParameter`); the navigations are those of the register's
  * record type `<type>_RecordType` — the EntityType 1С declares them on, linked
- * to the register by name as the closure links it — as `addNavigation`
+ * to the register by name — as `addNavigation`
  * recorded them. A row gets the navigation `<X>` of the record type where it
  * has a property `<X>_Key` and none named `<X>`. An accounting register's
  * record type declares a dimension split by side — `AccountDr` / `AccountCr`,
@@ -193,22 +187,16 @@ function rowNavigations(
 
 /**
  * Write each row type's navigations (`rowNavigations`) into its schema — those
- * whose target `schemas` holds, each its own object. `full` is the unfiltered
- * build: a filtered index gives a row what the unfiltered one gives it, never
- * more, so a filter keeping one of two registers that share a row type cannot
- * hide their conflict.
+ * whose target `schemas` holds, each its own object.
  */
 function addRowNavigation(
   model: EdmxModel,
   schemas: Record<string, EntitySchema>,
-  full: {
-    schemas: Record<string, EntitySchema>
-    entitySetToType: Record<string, string>
-    functions: Record<string, Record<string, FunctionSchema>>
-  },
+  entitySetToType: Record<string, string>,
+  functions: Record<string, Record<string, FunctionSchema>>,
 ): void {
   const complexNames = new Set(model.complexTypes.map((c) => c.name))
-  for (const [type, navigation] of rowNavigations(full.schemas, full.entitySetToType, full.functions, complexNames)) {
+  for (const [type, navigation] of rowNavigations(schemas, entitySetToType, functions, complexNames)) {
     if (navigation === null || !Object.hasOwn(schemas, type)) continue
     const kept: Record<string, NavigationSchema> = {}
     for (const [name, nav] of Object.entries(navigation)) {
@@ -257,9 +245,7 @@ function sidedNavigation(declared: Record<string, NavigationSchema>, base: strin
  * members (with numeric values).
  *
  * Duplicate EnumType names (1С `trade.xml` ships `AllowedLength` twice) are
- * deduped first-occurrence-wins to stay consistent with `emitEnumsFile` —
- * otherwise the index would describe a different enum than `enums.ts` does
- * for the same name.
+ * deduped first-occurrence-wins.
  */
 function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
   // Null-prototype dict — avoids prototype-pollution if any EnumType ever
@@ -280,13 +266,6 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
   return out
 }
 
-/** `schemas`, `entitySetToType` and `functions` of the unfiltered index — what a filtered build's row navigations are read from. */
-function unfiltered(model: EdmxModel) {
-  const schemas = buildSchemas(model)
-  const entitySetToType = buildEntitySetToType(model, schemas)
-  return { schemas, entitySetToType, functions: buildFunctions(model, schemas, entitySetToType) }
-}
-
 /**
  * Options for {@link buildMetadataIndex}.
  *
@@ -304,27 +283,14 @@ export interface BuildMetadataIndexOptions {
    * baked into an index `parseMetadataIndex` refuses (#345).
    */
   shape?: DataShape
-  /**
-   * Optional entity-type whitelist predicate. When provided, the index is
-   * narrowed to the transitive dependency closure of matching types (same
-   * expansion codegen applies to `include` globs): `schemas` keeps closure
-   * entities + complex types, `entitySetToType` keeps sets whose type is in
-   * the closure. Enums are always kept in full (they are global and 1С does
-   * not type properties with enum references). Default: the full model.
-   */
-  filter?: (entityTypeName: string) => boolean
 }
 
 /**
- * Build a runtime {@link MetadataIndex} from a parsed EDMX model — the same
- * structure codegen emits as `__metadata.json`, minus the CLI-only debug
- * sections (counts, closure stats, input hashes).
- *
- * This is the single source of truth for the index content: `@1c-odata/cli`
- * composes this function when emitting `__metadata.json`, and runtime
- * consumers call it directly (e.g. after fetching `$metadata` from a live
- * base) to get full date / Int64 / ValueStorage handling and write
- * validation without any generated files.
+ * Build a runtime {@link MetadataIndex} from a parsed EDMX model — the one
+ * code path that produces the index: `fetchMetadataIndex` and
+ * `createDynamicClient` compose it after fetching `$metadata` from a live
+ * base, and a caller with EDMX of its own calls it directly, to get full
+ * date / Int64 / ValueStorage handling and write validation.
  *
  * The result is plain JSON-serializable data — safe to cache with
  * `JSON.stringify` / `JSON.parse`.
@@ -338,12 +304,7 @@ export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOpt
     int64Mode: given?.int64Mode ?? DEFAULT_SHAPE.int64Mode,
     dateMode: given?.dateMode ?? DEFAULT_SHAPE.dateMode,
   }
-  let keep: ((typeName: string) => boolean) | undefined
-  if (opts.filter !== undefined) {
-    const closure = computeClosure(model, opts.filter)
-    keep = (typeName) => closure.entities.has(typeName) || closure.complexTypes.has(typeName)
-  }
-  const schemas = buildSchemas(model, keep)
+  const schemas = buildSchemas(model)
   const entitySetToType = buildEntitySetToType(model, schemas)
   const index: MetadataIndex = {
     schemaNamespace: model.schemaNamespace,
@@ -352,9 +313,9 @@ export function buildMetadataIndex(model: EdmxModel, opts: BuildMetadataIndexOpt
     shape,
     enums: buildEnums(model),
   }
-  // Last, and only where there is one: the rest of `__metadata.json` stays byte-for-byte as it was.
+  // Last, and only where there is one.
   const functions = buildFunctions(model, schemas, entitySetToType)
-  addRowNavigation(model, schemas, keep === undefined ? { schemas, entitySetToType, functions } : unfiltered(model))
+  addRowNavigation(model, schemas, entitySetToType, functions)
   if (Object.keys(functions).length > 0) index.functions = functions
   return index
 }

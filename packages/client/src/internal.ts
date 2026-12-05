@@ -1,7 +1,7 @@
 // packages/client/src/internal.ts
 /**
- * Internal subpath: cross-package escape hatch for `@1c-odata/cli` and
- * integration tests.
+ * Internal subpath: cross-package escape hatch for the other `@1c-odata/*`
+ * packages and integration tests.
  *
  * Symbols re-exported here are NOT semver-stable. Minor releases MAY break
  * them. End-user code should never import from `@1c-odata/client/internal`.

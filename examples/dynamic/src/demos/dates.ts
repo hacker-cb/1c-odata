@@ -1,7 +1,7 @@
 import type { ODataV3Client, UntypedEntity } from '@1c-odata/client'
 
 /**
- * Schema-driven value handling without codegen: thanks to the runtime
+ * Schema-driven value handling: thanks to the runtime
  * MetadataIndex, `Edm.DateTime` fields arrive as real JS `Date` objects
  * (converted from the server's wall-clock time via `serverTimezone`) — and a
  * `Date` in a write payload would go back as naive ISO the same way.

@@ -19,7 +19,7 @@ export interface ParseOptions {
   serverTimezone: string
   /** EntityType local name (e.g. `Catalog_X`) — drives schema lookup. */
   typeHint?: string
-  /** Schema index loaded from codegen `__metadata.json`. */
+  /** Schema index — built from `$metadata` or revived from a cache. */
   metadataIndex?: MetadataIndex
   /**
    * Resolved shape. Populated by `parseOptsFor` with `opts.shape ??
@@ -409,10 +409,9 @@ function convertStringValue(
   opts: ParseOptions,
 ): unknown {
   // Edm.DateTime — by schema or regex heuristic.
-  // `Collection(Edm.DateTime)` not handled here — 0 empirical occurrences in real
-  // 1С EDMX; emitter falls back to generic `Date[]` typing, runtime leaves wire
-  // elements as strings. See packages/cli/src/codegen/emitter/entity.ts for the
-  // full design rationale.
+  // `Collection(Edm.DateTime)` not handled here — 1С declares no such property
+  // (0 occurrences in the УТ and БП EDMX), so the wire elements are left
+  // strings rather than guessed at.
   if (propType === 'Edm.DateTime' || (propType === undefined && DATETIME_FIELD.test(v))) {
     if (shape?.dateMode === 'string') return v
     if (v === ONEC_EMPTY_DATE) return null

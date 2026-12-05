@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MetadataError } from '../../src/errors.js'
 import { any, toFilterString } from '../../src/filter.js'
 import { ODataV3Client } from '../../src/index.js'
-import { parseMetadataIndex } from '../../src/load-metadata-index.js'
+import { parseMetadataIndex } from '../../src/parse-metadata-index.js'
 import { parseOptsFor, parseV3Collection, parseV3Single } from '../../src/parser.js'
 import type { FilterExpression } from '../../src/query/filter-internal.js'
 import {

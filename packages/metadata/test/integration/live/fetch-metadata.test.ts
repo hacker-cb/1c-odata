@@ -31,7 +31,7 @@ for (const { id, conn } of activeConnections()) {
       expect(idx.schemaNamespace).toBe('StandardODATA')
       expect(Object.keys(idx.schemas).length).toBeGreaterThan(1000)
       expect(idx.entitySetToType['Catalog_Валюты']).toBe('Catalog_Валюты')
-      // ValueStorage detection over the wire — same contract the codegen path pins.
+      // ValueStorage detection over the wire.
       expect(idx.schemas['Catalog_Файлы']?.valueStorages).toContain('ФайлХранилище')
       // Shape defaults are always resolved and persisted.
       expect(idx.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })

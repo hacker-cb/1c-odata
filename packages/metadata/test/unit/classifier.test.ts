@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyEntity, KIND_ORDER, KIND_TO_FOLDER, type Kind } from '../../src/parser/classifier.js'
+import { classifyEntity, KIND_ORDER, type Kind } from '../../src/parser/classifier.js'
 
 describe('classifier', () => {
   it('maps each prefix to its expected kind', () => {
@@ -28,9 +28,8 @@ describe('classifier', () => {
     expect(classifyEntity('NoUnderscore')).toBe(null)
   })
 
-  it('exposes KIND_ORDER and KIND_TO_FOLDER for all 14 kinds', () => {
+  it('exposes KIND_ORDER for all 14 kinds', () => {
     expect(KIND_ORDER).toHaveLength(14)
-    expect(KIND_TO_FOLDER.catalog).toBe('catalogs')
-    expect(KIND_TO_FOLDER['accounting-register']).toBe('accounting-registers')
+    expect(new Set(KIND_ORDER).size).toBe(14)
   })
 })

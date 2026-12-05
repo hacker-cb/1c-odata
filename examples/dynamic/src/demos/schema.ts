@@ -1,7 +1,7 @@
 import type { ODataV3Client } from '@1c-odata/client'
 
 /**
- * Runtime schema introspection — the index that codegen would write to disk
+ * Runtime schema introspection — the index built from the live `$metadata`
  * is right here on the client. Counts entity sets per 1С kind prefix; this
  * is exactly the kind of discovery a multi-base tool (e.g. an MCP server)
  * does before issuing queries.

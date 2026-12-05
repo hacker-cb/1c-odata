@@ -3,8 +3,8 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-// End-to-end contract of "what the client guarantees WITHOUT codegen and
-// WITHOUT a metadataIndex" (STABILITY.md "Schema-less (untyped) contract").
+// End-to-end contract of "what the client guarantees WITHOUT a row type of
+// the caller's own and WITHOUT a metadataIndex" (STABILITY.md "Schema-less (untyped) contract").
 // Each case goes through the public client API against an MSW-stubbed server.
 
 const server = setupServer()

@@ -42,11 +42,6 @@
       "cache": false,
       "env": ["ONEC_TESTS_ALLOW_WRITES", "ONEC_TRADE_V11_5_URL", "ONEC_BP_V3_0_URL", "HTTP_PROXY", "HTTPS_PROXY"]
     },
-    "test:e2e": {
-      "dependsOn": ["build"],
-      "inputs": ["src/**", "test/**", "vitest.config.ts"],
-      "outputs": []
-    },
     "package:lint": {
       "dependsOn": ["build"],
       "inputs": ["dist/**", "package.json"],
