@@ -24,7 +24,7 @@ NOT covered:
 
 ## Versioning
 
-- **v0.x (current)** — API is unstable. Minor versions MAY contain breaking changes. Every break is documented in [GitHub Releases](https://github.com/hacker-cb/1c-odata/releases) with a migration example. Patch versions are NEVER breaking.
+- **v0.x (current)** — API is unstable. Minor versions MAY contain breaking changes. Every break is documented in the packages' changelogs ([`@1c-odata/client`](https://github.com/hacker-cb/1c-odata/blob/master/packages/client/CHANGELOG.md), [`@1c-odata/mcp`](https://github.com/hacker-cb/1c-odata/blob/master/packages/mcp/CHANGELOG.md)) with a migration example; [`MIGRATION.md`](./MIGRATION.md) gathers those of 0.14. Patch versions are NEVER breaking.
 - **v1.0+ (future)** — strict semver.
 
 Workspace deps use `workspace:*`. All `@1c-odata/*` packages are one changesets `fixed` group, so they always release together at the same version. In v0.x a breaking change therefore ships as a **minor** bump across all of them at once (a major bump is reserved for v1.0) — never as a major in 0.x.

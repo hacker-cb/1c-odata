@@ -1,6 +1,6 @@
 # Migrating from 0.13 to 0.14
 
-0.14 rebuilds the data model once ([epic #357](https://github.com/hacker-cb/1c-odata/issues/357)): **the schema is required**, 1С's own types get their own representation, and code generation is gone. This guide gathers every breaking change of the release in one place, with "0.13" / "0.14" examples. The release notes (one per change, on [GitHub Releases](https://github.com/hacker-cb/1c-odata/releases)) carry the details; [STABILITY.md](./STABILITY.md) carries the contract.
+0.14 rebuilds the data model once ([epic #357](https://github.com/hacker-cb/1c-odata/issues/357)): **the schema is required**, 1С's own types get their own representation, and code generation is gone. This guide gathers every breaking change of the release in one place, with "0.13" / "0.14" examples. The release notes — one entry per change, in the packages' changelogs ([`@1c-odata/client`](https://github.com/hacker-cb/1c-odata/blob/master/packages/client/CHANGELOG.md), [`@1c-odata/mcp`](https://github.com/hacker-cb/1c-odata/blob/master/packages/mcp/CHANGELOG.md)) — carry the details; [STABILITY.md](./STABILITY.md) carries the contract.
 
 Follow the sections in order, or start from the [checklist](#10-checklist) at the end.
 
