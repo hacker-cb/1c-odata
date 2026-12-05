@@ -674,3 +674,48 @@ describe('SchemaSource — review fixes', () => {
     await expect(source().get(conn, { fetch: 1 as never })).rejects.toMatchObject({ argument: 'fetch' })
   })
 })
+
+describe('SchemaSource — Copilot review fixes', () => {
+  it('refuses a truncated EDMX with a root and a schema — nothing is cached', async () => {
+    const full = edmx()
+    stub([full.slice(0, full.indexOf('<EntityType Name="Catalog_Y">'))])
+    const schemas = source()
+    await expect(schemas.get(conn)).rejects.toMatchObject({ name: 'MetadataError' })
+    expect(schemas.peek(conn)).toBeUndefined()
+  })
+
+  it("scrubs the request's credentials out of a parse failure, and keeps no unscrubbed cause", async () => {
+    const header = `Basic ${Buffer.from('u:p4ssw0rd').toString('base64')}`
+    stub([edmx().replace('<Property Name="Code" Type="Edm.String"', `<Property Name="${header}"`)])
+    const err = (await source()
+      .get({ ...conn, auth: { username: 'u', password: 'p4ssw0rd' } })
+      .catch((e: unknown) => e)) as Error
+    expect(err).toMatchObject({ name: 'MetadataError' })
+    expect(err.message).not.toContain('p4ssw0rd')
+    expect(err.message).not.toContain(header)
+    expect(err.cause).toBeUndefined()
+  })
+
+  it('writes a key in order: a slow older write does not land over a newer one', async () => {
+    stub([edmx(), edmx('Code2')])
+    const data = new Map<string, string>()
+    const release = deferred()
+    let n = 0
+    const store: SchemaStore = {
+      get: async (k) => data.get(k),
+      set: async (k, v) => {
+        if (n++ === 0) await release.promise // the first write hangs until released
+        data.set(k, v)
+      },
+    }
+    const schemas = source({ store })
+    const first = schemas.get(conn)
+    await settle()
+    release.resolve()
+    await first
+    await schemas.refresh(conn)
+    await settle()
+    const stored = JSON.parse(data.get(schemaKey(conn)) as string)
+    expect(stored.index.schemas.Catalog_X.properties).toHaveProperty('Code2')
+  })
+})

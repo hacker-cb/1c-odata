@@ -37,6 +37,11 @@ const STORE_FORMAT_VERSION = 1
  * carry the service root and the user name (no password): hash them where
  * the store's own keys should not show them.
  *
+ * One source writes a key in order — a write waits for the one before it,
+ * however long that takes. Sources in different processes share no order:
+ * the store holds the last write to land, and a source never takes a stored
+ * schema older than the one it holds.
+ *
  * @public
  */
 export interface SchemaStore {
@@ -198,6 +203,8 @@ interface Load {
  */
 export class SchemaSource {
   readonly #entries = new Map<string, Entry>()
+  /** Each key's last store write, settled or not: a write starts after the one before it ends. */
+  readonly #writes = new Map<string, Promise<void>>()
   readonly #ttl: number
   readonly #refreshWindow: number
   readonly #store: SchemaStore | undefined
@@ -414,7 +421,6 @@ export class SchemaSource {
       } catch (error) {
         entry.attemptEndedAt = Date.now()
         entry.attemptError = { error, password: load.password }
-        this.#prune()
         this.#emit({ type: 'load-failed', key, reason, error })
         throw error
       }
@@ -430,6 +436,7 @@ export class SchemaSource {
     load.promise
       .finally(() => {
         if (entry.loading === load) entry.loading = undefined
+        this.#prune()
       })
       .catch(() => {})
     return load.promise
@@ -487,7 +494,16 @@ export class SchemaSource {
         loadedAt: schema.loadedAt,
         index: schema.index,
       })
-      await withinStoreTimeout(() => store.set(key, value), 'set')
+      // In order per key: a write that outlives its bound is still waited for by the next one, so an older
+      // schema never lands over a newer one this source wrote. The load waits for its own write within the bound.
+      const previous = this.#writes.get(key) ?? Promise.resolve()
+      const write = previous.then(() => store.set(key, value))
+      const tail = write.catch(() => {})
+      this.#writes.set(key, tail)
+      void tail.then(() => {
+        if (this.#writes.get(key) === tail) this.#writes.delete(key)
+      })
+      await withinStoreTimeout(() => write, 'set')
     } catch (error) {
       this.#emit({ type: 'store-error', key, operation: 'set', error })
     }

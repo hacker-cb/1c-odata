@@ -226,31 +226,34 @@ export async function fetchMetadataIndex(
   // `fetchMetadataXml` checks the timeout and supplies its default — a `null`
   // reaches that check rather than meaning the default (#352).
   const timeout = opts.timeout
+  const auth = connectionAuth(pinned)
   const xml = await fetchMetadataXml({
     baseUrl,
-    auth: connectionAuth(pinned),
+    auth,
     ...(timeout !== undefined ? { timeout } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
     ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
   })
-  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
+  const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`, credentialScrub([auth.header]))
   return buildMetadataIndexFromModel(model)
 }
 
 /**
- * Parse fetched EDMX, attaching the source URL to any `MetadataError` that
- * doesn't already carry request context. Without this, a parse failure on a
- * live `$metadata` gives no hint which base produced the bad XML — the first
- * thing you need in a multi-target / multi-tenant setup.
+ * Parse fetched EDMX, attaching the source URL to its failure. Without this, a
+ * parse failure on a live `$metadata` gives no hint which base produced the
+ * bad XML — the first thing you need in a multi-target / multi-tenant setup.
+ *
+ * The failure quotes the document — a name, a tag — and a body that echoes the
+ * request's credentials would carry them into it: its message is scrubbed of
+ * them, and the parser's own error is not kept as `cause`, which would carry
+ * the text unscrubbed.
  */
-function parseEdmxWithContext(xml: string, url: string): ReturnType<typeof parseEdmx> {
+function parseEdmxWithContext(xml: string, url: string, scrub: Scrub): ReturnType<typeof parseEdmx> {
   try {
     return parseEdmx(xml)
   } catch (e) {
-    if (e instanceof MetadataError && e.request === undefined) {
-      throw new MetadataError(e.message, { request: { method: 'GET', url }, cause: e })
-    }
-    throw e
+    const message = e instanceof Error ? e.message : String(e)
+    throw new MetadataError(scrub(message), { request: { method: 'GET', url } })
   }
 }
