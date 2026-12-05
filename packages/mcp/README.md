@@ -1,7 +1,7 @@
 # @1c-odata/mcp
 
 MCP ([Model Context Protocol](https://modelcontextprotocol.io)) server for [1С:Enterprise](https://1c.ru/)
-REST/OData V3 bases, built on [`@1c-odata/client`](../client).
+REST/OData V3 bases, built on [`@1c-odata/client`](https://github.com/hacker-cb/1c-odata/tree/master/packages/client).
 
 **Read-only data access.** It exposes schema introspection and data queries — no create / update / delete of
 1С data. Connections can be managed from the CLI (recommended — the password is typed with no echo) or via the
@@ -9,6 +9,8 @@ REST/OData V3 bases, built on [`@1c-odata/client`](../client).
 password.
 
 Works against any 1С base at runtime via the live `$metadata` (dynamic mode) — no code generation required.
+
+> **Upgrading from 0.13?** See the [migration guide](https://github.com/hacker-cb/1c-odata/blob/master/MIGRATION.md#9-1c-odatamcp): schemas kept between runs, `refresh_metadata`, dates as their wire text, names the base lacks refused before 1С.
 
 ## Tools
 
@@ -140,7 +142,7 @@ downloaded once is kept in the data directory (`schemas/`, below) for 24 h: a re
 there instead of downloading the base's 10+ MB `$metadata` again.
 
 TLS and proxy settings are Node's process-wide env vars (see the root README's
-[Network configuration](../../README.md#network-configuration)), so for the server they belong in the same `env`
+[Network configuration](https://github.com/hacker-cb/1c-odata#network-configuration)), so for the server they belong in the same `env`
 block — the MCP client starts `serve` without your shell profile, and an `export` there never reaches it. For a 1С
 base behind a corporate / Active Directory CA, trust the OS certificate store, where a domain-joined machine
 usually has that CA already — or name the CA file instead with `"NODE_EXTRA_CA_CERTS": "/abs/path/to/corp-ca.pem"`:

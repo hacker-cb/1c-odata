@@ -2,7 +2,7 @@ import { NetworkError, TimeoutError } from '@1c-odata/client'
 import { connect, STALLED_EXIT_CODE } from './client.js'
 import { listTopCurrencies } from './demos/currencies.js'
 import { showRecentDocumentDates } from './demos/dates.js'
-import { streamItems } from './demos/items-stream.js'
+import { pageItems } from './demos/items-pages.js'
 import { describeSchema } from './demos/schema.js'
 
 async function main(): Promise<void> {
@@ -10,7 +10,7 @@ async function main(): Promise<void> {
   describeSchema(client)
   await listTopCurrencies(client)
   await showRecentDocumentDates(client)
-  await streamItems(client)
+  await pageItems(client)
 }
 
 main().catch((err) => {

@@ -206,17 +206,13 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
     let received = 0
     let offset = userSkip
-    // A page that brought its anchor alone, while the window holds more rows: the next page is asked without one,
-    // and only an empty one ends the read — a server that answers short pages is read on (#376).
-    let unanchored = false
     while (true) {
       const remaining = userTop !== undefined ? userTop - received : undefined
       if (remaining !== undefined && remaining <= 0) break
       const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
       // A checked page after the first overlaps the one before by a row — its anchor (#376): the last row read must
       // stand where it stood, or the page boundary moved.
-      const anchored = checked !== undefined && tally?.anchored === true && !unanchored
-      unanchored = false
+      const anchored = checked !== undefined && tally?.anchored === true
       const skip = anchored ? offset - 1 : offset
       const q = new V3QueryBuilder<T>(query.entitySet, this.client)
         ._cloneState(query)
@@ -227,13 +223,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       if (checked !== undefined && read.at !== at) sameKey(checked, read.at, query, skip)
       at = read.at
       let rows = read.value.value
-      if (anchored && checked !== undefined && tally !== undefined) {
-        rows = tally.anchor(rows, checked.key, skip)
-        if (rows.length === 0 && tally.short) {
-          unanchored = true
-          continue
-        }
-      }
+      // A page of its anchor alone is the end — a page asked without one would read past a boundary no row checks:
+      // a server that answers short pages fails a checked read with `reason: 'rows'`, never skips a row unseen.
+      if (anchored && checked !== undefined && tally !== undefined) rows = tally.anchor(rows, checked.key, skip)
       if (rows.length === 0) break
       // Defensive cap: a server that ignores $top must not take the read past `.top()`.
       let page = remaining !== undefined && rows.length > remaining ? rows.slice(0, remaining) : rows
@@ -282,7 +274,9 @@ export interface PageOptions extends RequestOptions {
    * - opens every page after the first with the last row read — `$skip` one
    *   less, `$top` one more — and fails with `reason: 'shift'` where that row
    *   is not there: a row removed, written or moved across the cursor since
-   *   the page before moved the boundary. The anchor row is dropped.
+   *   the page before moved the boundary. The anchor row is dropped; a page
+   *   of the anchor alone ends the read (a server answering pages shorter
+   *   than asked fails it with `reason: 'rows'`).
    *
    * **The guarantee:** every row that existed through the whole read is
    * handed out exactly once — else a `ConsistencyError` (`reason`: `'shift'`,
@@ -405,11 +399,6 @@ class Tally {
     this.#entitySet = entitySet
     this.#counted = counted
     this.#expected = Math.min(top ?? Number.POSITIVE_INFINITY, Math.max(0, counted - skip))
-  }
-
-  /** Whether fewer distinct rows were read than the window holds. */
-  get short(): boolean {
-    return this.#distinct < this.#expected
   }
 
   /** Whether a page was read: the next one opens with its last row, the anchor. */

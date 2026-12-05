@@ -287,12 +287,16 @@ describe("consistency: 'checked' (#376)", () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('a server that answers one row per request is read whole: a page of its anchor alone is no end while the window holds more', async () => {
-    const { client, urls } = base1C(3, (all, skip) => all.slice(skip, skip + 1))
-    const got = (await all(client.query<Row>('Catalog_X').pages({ pageSize: 5, consistency: 'checked' }))).flat()
-    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1', 'C2'])
-    // Anchored pages bring the anchor alone; each is followed by one asked without it.
-    expect(reads(urls).map((u) => u.searchParams.get('$skip'))).toEqual(['0', '0', '1', '1', '2', '2'])
+  it('a server that answers one row per request fails a checked read with reason rows — never a row skipped unseen', async () => {
+    const { client } = base1C(3, (all, skip) => all.slice(skip, skip + 1))
+    const got: Row[] = []
+    const e = await (async () => {
+      for await (const p of client.query<Row>('Catalog_X').pages({ pageSize: 5, consistency: 'checked' }))
+        got.push(...p)
+    })().catch((err: unknown) => err)
+    // The second page brings its anchor alone: the read ends there, short of the window.
+    expect(got.map((r) => r.Code)).toEqual(['C0'])
+    expect(e).toMatchObject({ reason: 'rows', distinct: 1, expected: 3 })
   })
 
   it('.top() / .skip() — the window: min(top, counted − skip)', async () => {
