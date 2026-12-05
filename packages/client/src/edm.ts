@@ -294,7 +294,7 @@ function readFractional(
   const n = typeof v === 'number' ? v : Number(text)
   if (!Number.isFinite(n) || !sameDecimal(text, String(n))) {
     throw new ParseError(
-      `${type} field ${at}: ${text.slice(0, 60)} does not survive a number without loss — read it with shape.decimalMode 'string' (the client's, or the connection's shape — an MCP connection's included), or leave the field out of $select`,
+      `${type} field ${at}: ${replyScrub(text).slice(0, 60)} does not survive a number without loss — read it with shape.decimalMode 'string' (the client's, or the connection's shape — an MCP connection's included), or leave the field out of $select`,
     )
   }
   return n === 0 ? 0 : n

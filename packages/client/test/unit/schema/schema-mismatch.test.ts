@@ -575,6 +575,28 @@ describe('credentials in what a reply’s parse reports (#364)', () => {
     expect(e.message).not.toMatch(/pa5/)
   })
 
+  it('scrubs a decimal text a precision error quotes before it is cut', async () => {
+    // A password of digits is a decimal text too.
+    const numeric = new ODataV3Client({
+      baseUrl: conn.baseUrl,
+      auth: BasicAuth({ username: 'user', password: '98765432109876' }),
+      serverTimezone: conn.serverTimezone,
+      metadataIndex: testIndex({ sets: { Catalog_X: { Ref_Key: 'Edm.Guid', Сумма: 'Edm.Decimal' } } }),
+      fetch: vi.fn(
+        async () =>
+          new Response(JSON.stringify({ value: [{ Ref_Key: G, Сумма: `1.${'0'.repeat(50)}98765432109876` }] }), {
+            headers: { 'content-type': 'application/json' },
+          }),
+      ),
+    })
+    const e = (await numeric
+      .query('Catalog_X')
+      .get()
+      .catch((err: unknown) => err)) as ParseError
+    expect(e.message).toMatch(/does not survive a number/)
+    expect(e.message).not.toMatch(/987654/)
+  })
+
   it('scrubs the DataVersion an expectVersion check quotes', async () => {
     const header = `Basic ${Buffer.from('user:pa55word').toString('base64')}`
     const client = new ODataV3Client({
