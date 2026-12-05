@@ -29,7 +29,7 @@ describe('toolResult', () => {
     expect(text(r)).toBe('connect http://***@host failed')
   })
 
-  it('tells a reply departing from the schema to refresh_metadata (#370)', async () => {
+  it('tells a reply departing from the schema, already reloaded once, to refresh_metadata or leave the fields out (#370, #377)', async () => {
     const r = await toolResult(async () => {
       throw new SchemaMismatchError('The reply carries fields the schema does not declare: value[0].Новое', {
         entitySet: 'Catalog_X',
@@ -38,6 +38,8 @@ describe('toolResult', () => {
       })
     })
     expect(r.isError).toBe(true)
-    expect(text(r)).toMatch(/value\[0\]\.Новое.*run refresh_metadata for this connection, then call again$/)
+    expect(text(r)).toMatch(
+      /value\[0\]\.Новое.*after the server reloaded it .*run refresh_metadata for this connection, then call again; otherwise leave these fields out \(\$select\)$/,
+    )
   })
 })

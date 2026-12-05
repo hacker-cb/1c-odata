@@ -9,8 +9,11 @@ import { toJsonSafe } from '../rows.js'
  *   so any client surfaces it, and in `structuredContent` for structured clients);
  * - thrown → `isError: true` with a redacted message (no leaked credentials);
  *   a reply that departs from the connection's schema (`SchemaMismatchError`,
- *   #370 — the server's clients read by the pool's index, with no source to
- *   refresh) says how to go on: `refresh_metadata`, then the call again.
+ *   #370) says how to go on. The server's clients are bound to its schema
+ *   source (#377): such a reply has already made the client reload the schema
+ *   once — or fail to, or find it reloaded within the last minute — so the way
+ *   on is an explicit `refresh_metadata` where the base was just changed, or
+ *   leaving the fields out where the base's schema never declares them.
  *
  * The data is embedded in the text block because, without an `outputSchema`,
  * MCP clients are not required to read `structuredContent`.
@@ -31,7 +34,7 @@ export async function toolResult(
   } catch (err) {
     const hint =
       err instanceof SchemaMismatchError
-        ? '. The base changed since its schema was loaded: run refresh_metadata for this connection, then call again'
+        ? '. The reply departs from the schema even after the server reloaded it (at most once a minute): if the base was just changed, run refresh_metadata for this connection, then call again; otherwise leave these fields out ($select)'
         : ''
     return { content: [{ type: 'text', text: `${errorText(err)}${hint}` }], isError: true }
   }

@@ -416,6 +416,27 @@ describe('ConnectionPool.get — a connection another process changed (#274)', (
   })
 })
 
+describe('ConnectionPool clients on the schema source (#377)', () => {
+  it('a reply with a field the schema lacks reloads the schema once and reads it (decision Б)', async () => {
+    // No window: the first load just ended, and a reload within the window is refused.
+    const p = pool({ refreshWindow: 0 })
+    const { client } = await p.get('trade')
+    const grown = EDMX.replace(
+      '<Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>',
+      '<Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/><Property Name="Новое" Type="Edm.String" Nullable="true"/>',
+    )
+    const row = { Ref_Key: '00000000-0000-0000-0000-000000000001', Новое: 'x' }
+    downloads.mockImplementation(async (url) =>
+      url.includes('$metadata')
+        ? new Response(grown, { status: 200, headers: { 'Content-Type': 'application/xml' } })
+        : Response.json({ value: [row] }),
+    )
+    await expect(client.query('Catalog_X').get()).resolves.toMatchObject({ value: [row] })
+    expect(downloads.mock.calls.filter(([url]) => url.includes('$metadata'))).toHaveLength(2)
+    expect(client.metadataIndex.schemas.Catalog_X?.properties).toHaveProperty('Новое')
+  })
+})
+
 describe('ConnectionPool.abortDownloads (#233)', () => {
   const hang = () => downloads.mockImplementation(hanging)
 
