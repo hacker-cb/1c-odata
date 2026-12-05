@@ -13,7 +13,7 @@ import {
   type SchemaRefreshedEvent,
   SchemaSource,
 } from '@1c-odata/client'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { testEdmx, testIndex } from '../../fixtures/schema.js'
 
 const conn = {
@@ -51,6 +51,23 @@ function base(fields: Record<string, string>, rows: unknown[]) {
     })
   })
   return { state, fetch }
+}
+
+/**
+ * Hold every later `$metadata` download of `fetch` until the test ends — released then whatever it asserted, so a
+ * failing test leaves no download waiting.
+ */
+function holdMetadata(fetch: ReturnType<typeof vi.fn>): void {
+  let release = () => {}
+  const held = new Promise<void>((r) => {
+    release = r
+  })
+  onTestFinished(() => release())
+  const real = fetch.getMockImplementation() as (u: string, i?: RequestInit) => Promise<Response>
+  fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/$metadata')) await held
+    return real(url, init)
+  })
 }
 
 describe('a reply carrying a field the schema does not declare (#370)', () => {
@@ -366,6 +383,73 @@ describe('the reply of a write 1С accepted, not read (#370)', () => {
     expect(e.message).toContain('{"Номер":"5","Имя":"a"}')
   })
 
+  it('create() aborted while the refresh runs: written: true, the abort its cause', async () => {
+    const { state, fetch } = entityBase(
+      { Ref_Key: 'Edm.Guid', Code: 'Edm.String' },
+      { Ref_Key: G, Code: '1', Новое: 'a' },
+    )
+    const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
+    holdMetadata(fetch)
+    const ac = new AbortController()
+    const call = client
+      .entity('Catalog_X')
+      .create({ Code: '1' }, { signal: ac.signal })
+      .catch((err: unknown) => err)
+    // The entity was made, its reply read, and the refresh is under way — its download held.
+    await vi.waitFor(() => expect(fetch.mock.calls.filter(([u]) => u.endsWith('/$metadata'))).toHaveLength(2))
+    expect(state.requests).toHaveLength(1)
+    const reason = new Error('stop')
+    ac.abort(reason)
+    const e = (await call) as SchemaMismatchError
+    expect(e).toBeInstanceOf(SchemaMismatchError)
+    expect(e.written).toBe(true)
+    expect(e.entityKey).toBe(G)
+    expect(e.cause).toBe(reason)
+    expect(e.message).toMatch(/aborted while the schema refreshed.*the write was made/)
+  })
+
+  it('patch() aborted while a value of another form is refreshed for: written: true, the abort its cause', async () => {
+    const { fetch } = entityBase({ Ref_Key: 'Edm.Guid', Код: 'Edm.Guid' }, { Ref_Key: G, Код: 'А-1' })
+    const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
+    holdMetadata(fetch)
+    const ac = new AbortController()
+    const call = client
+      .entity('Catalog_X', G)
+      .patch({}, { signal: ac.signal })
+      .catch((err: unknown) => err)
+    await vi.waitFor(() => expect(fetch.mock.calls.filter(([u]) => u.endsWith('/$metadata'))).toHaveLength(2))
+    const reason = new Error('stop')
+    ac.abort(reason)
+    const e = (await call) as ParseError
+    expect(e).toBeInstanceOf(ParseError)
+    expect(e.written).toBe(true)
+    expect(e.entityKey).toBe(G)
+    expect(e.cause).toBe(reason)
+    expect(e.message).toMatch(/Код.*aborted while the schema refreshed/)
+  })
+
+  it('an abort reason whose properties throw still leaves written: true', async () => {
+    const { fetch } = entityBase({ Ref_Key: 'Edm.Guid', Code: 'Edm.String' }, { Ref_Key: G, Code: '1', Новое: 'a' })
+    const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
+    holdMetadata(fetch)
+    const ac = new AbortController()
+    const call = client
+      .entity('Catalog_X')
+      .create({ Code: '1' }, { signal: ac.signal })
+      .catch((err: unknown) => err)
+    await vi.waitFor(() => expect(fetch.mock.calls.filter(([u]) => u.endsWith('/$metadata'))).toHaveLength(2))
+    const reason = new Error('stop')
+    Object.defineProperty(reason, 'message', {
+      get() {
+        throw new Error('getter')
+      },
+    })
+    ac.abort(reason)
+    const e = (await call) as SchemaMismatchError
+    expect(e).toBeInstanceOf(SchemaMismatchError)
+    expect(e.written).toBe(true)
+  })
+
   it('create() of a set with no Ref_Key names no key', async () => {
     const { fetch } = entityBase({}, { Code: 1 })
     const client = indexAlone(fetch, { Code: 'Edm.String' })
@@ -416,15 +500,7 @@ describe('what departs from the schema, and what is only corrupt (#370)', () => 
   it('a call aborted while the refresh runs fails with its abort, not a SchemaMismatchError', async () => {
     const { state, fetch } = base({ Ref_Key: 'Edm.Guid' }, [{ Ref_Key: G, Новое: 'a' }])
     const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
-    let release = () => {}
-    const held = new Promise<void>((r) => {
-      release = r
-    })
-    const real = fetch.getMockImplementation() as (u: string) => Promise<Response>
-    fetch.mockImplementation(async (url: string) => {
-      if (url.endsWith('/$metadata')) await held
-      return real(url)
-    })
+    holdMetadata(fetch)
     const ac = new AbortController()
     const call = client
       .query('Catalog_X')
@@ -436,7 +512,6 @@ describe('what departs from the schema, and what is only corrupt (#370)', () => 
     const reason = new Error('stop')
     ac.abort(reason)
     expect(await call).toBe(reason)
-    release()
   })
 
   it('a date-time field sent as another JSON type is the schema departing: refreshed', async () => {
@@ -466,14 +541,13 @@ describe('what departs from the schema, and what is only corrupt (#370)', () => 
     const { state, fetch } = base({ Ref_Key: 'Edm.Guid' }, [{ Ref_Key: G, Нет: 1 }])
     const client = await createClient(conn, { schemaSource: new SchemaSource({ fetch, refreshWindow: 0 }), fetch })
     const real = fetch.getMockImplementation()
-    fetch.mockImplementation(async (url: string, init?: RequestInit) =>
-      url.endsWith('/$metadata')
-        ? (state.loads++,
-          new Response(testEdmx({ sets: { Catalog_Y: { Ref_Key: 'Edm.Guid' } } }), {
-            headers: { 'content-type': 'application/xml' },
-          }))
-        : (real as (u: string, i?: RequestInit) => Promise<Response>)(url, init),
-    )
+    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/$metadata')) return (real as (u: string, i?: RequestInit) => Promise<Response>)(url, init)
+      state.loads++
+      return new Response(testEdmx({ sets: { Catalog_Y: { Ref_Key: 'Edm.Guid' } } }), {
+        headers: { 'content-type': 'application/xml' },
+      })
+    })
     const e = (await client
       .query('Catalog_X')
       .get()
@@ -595,6 +669,84 @@ describe('credentials in what a reply’s parse reports (#364)', () => {
       .catch((err: unknown) => err)) as ParseError
     expect(e.message).toMatch(/does not survive a number/)
     expect(e.message).not.toMatch(/987654/)
+  })
+
+  it("scrubs a number's text a message quotes before it is cut", async () => {
+    // A long number is read with its text (the slow path); a password of digits stands in it past the cut.
+    const body = `{"value":[{"Ref_Key":1.${'0'.repeat(45)}98765432109876}]}`
+    const numeric = new ODataV3Client({
+      baseUrl: conn.baseUrl,
+      auth: BasicAuth({ username: 'user', password: '98765432109876' }),
+      serverTimezone: conn.serverTimezone,
+      metadataIndex: testIndex({ sets: { Catalog_X: { Ref_Key: 'Edm.Guid' } } }),
+      fetch: vi.fn(async () => new Response(body, { headers: { 'content-type': 'application/json' } })),
+    })
+    const e = (await numeric
+      .query('Catalog_X')
+      .get()
+      .catch((err: unknown) => err)) as ParseError
+    expect(e).toBeInstanceOf(ParseError)
+    expect(e.message).toMatch(/got number 1\.0+/)
+    expect(e.message).not.toMatch(/987/)
+  })
+
+  const digits = (reply: string) =>
+    new ODataV3Client({
+      baseUrl: conn.baseUrl,
+      auth: BasicAuth({ username: 'user', password: '98765432109876543210' }),
+      serverTimezone: conn.serverTimezone,
+      metadataIndex: testIndex({ sets: { Catalog_X: { Ref_Key: 'Edm.Guid', Имя: 'Edm.String' } } }),
+      fetch: vi.fn(async () => new Response(reply, { headers: { 'content-type': 'application/json' } })),
+    })
+  const failed = async (client: ODataV3Client) =>
+    (await client
+      .query('Catalog_X')
+      .get()
+      .catch((err: unknown) => err)) as ParseError
+
+  it('quotes a number of another type by its text, scrubbed — not by a value that lost its digits', async () => {
+    const e = await failed(
+      digits('{"value":[{"Ref_Key":"1b949f04-b71e-11ec-abb9-00155df1a804","Имя":98765432109876543210}]}'),
+    )
+    expect(e).toBeInstanceOf(ParseError)
+    expect(e.message).toMatch(/Имя/)
+    expect(e.message).not.toMatch(/98765/)
+  })
+
+  it('scrubs a short number of another type, read as a plain number', async () => {
+    const short = new ODataV3Client({
+      baseUrl: conn.baseUrl,
+      auth: BasicAuth({ username: 'user', password: '1234' }),
+      serverTimezone: conn.serverTimezone,
+      metadataIndex: testIndex({ sets: { Catalog_X: { Ref_Key: 'Edm.Guid', Имя: 'Edm.String' } } }),
+      fetch: vi.fn(
+        async () =>
+          new Response(`{"value":[{"Ref_Key":"${G}","Имя":1234}]}`, {
+            headers: { 'content-type': 'application/json' },
+          }),
+      ),
+    })
+    const e = await failed(short)
+    expect(e.message).toMatch(/Имя/)
+    expect(e.message).not.toMatch(/1234/)
+  })
+
+  it('scrubs an odata.error code sent as a long number by its text', async () => {
+    const e = await failed(digits('{"odata.error":{"code":98765432109876543210,"message":{"value":"x"}}}'))
+    expect(e.message).toMatch(/odata\.error envelope/)
+    expect(e.message).not.toMatch(/98765/)
+  })
+
+  it('keeps no JSON parser error quoting the body as the cause of a reply read with credentials', async () => {
+    const e = await failed(digits('{"value":[{"Ref_Key":"98765432109876543210" oops}]}'))
+    expect(e.message).toBe('Invalid JSON in response body')
+    expect(e.cause).toBeUndefined()
+  })
+
+  it('quotes a refused odata.count by the text it was sent as', async () => {
+    const e = await failed(digits('{"odata.count":-98765432109876543210.0,"value":[]}'))
+    expect(e.message).toMatch(/odata\.count/)
+    expect(e.message).not.toMatch(/98765/)
   })
 
   it('scrubs the DataVersion an expectVersion check quotes', async () => {

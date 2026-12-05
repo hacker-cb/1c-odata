@@ -1,7 +1,7 @@
 // packages/client/src/parser.ts
 
 import { type DataShape, DEFAULT_SHAPE } from './connection.js'
-import { parseReply, plainJson, RawNumber, readScalar, sameDecimal, scrubbed, underScrub } from './edm.js'
+import { parseReply, plainJson, RawNumber, readScalar, sameDecimal, scrubActive, scrubbed, underScrub } from './edm.js'
 import { InvalidArgumentError, ParseError, SchemaGapError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { noScrub, type Scrub } from './http/secrets.js'
@@ -162,8 +162,12 @@ function refuseErrorEnvelope(root: Record<string, unknown>, expected: string, sc
   if (!Object.hasOwn(root, 'odata.error') || root['odata.error'] === null) return
   // The envelope as JSON gave it — a code sent as a number read as one, whichever parse path took the body. Scrubbed
   // before it is cut (#364): a credential the cut splits would no longer be found.
-  const body = jsonErrorBody(plainJson(root['odata.error']))
-  const [code, message] = [scrub(body.code), scrub(body.message)]
+  const envelope = root['odata.error']
+  const body = jsonErrorBody(plainJson(envelope))
+  // A code sent as a long number is scrubbed as the text it came as — read as a number it may have lost its last
+  // digits, and a password of digits with them.
+  const sentCode = isJsonObject(envelope) && envelope.code instanceof RawNumber ? envelope.code.source : body.code
+  const [code, message] = [scrub(sentCode), scrub(body.message)]
   const coded = code !== '' ? ` (code ${JSON.stringify(clip(code, 20))})` : ''
   // The message is cut: a server's diagnostics can run to megabytes, and an error message is read whole.
   const e = new ParseError(`${expected}, got an odata.error envelope${coded}: ${clip(message, ERROR_MESSAGE_MAX)}`)
@@ -215,13 +219,14 @@ function refuseErrorBodyAs(body: string, expected: string, scrub: Scrub | undefi
 
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */
 function describeJson(v: unknown): string {
-  if (v instanceof RawNumber) return `number ${clip(v.source, 50)}`
+  // A number's text is scrubbed before it is cut, as a string's is: a password of digits is a number's text too.
+  if (v instanceof RawNumber) return `number ${clip(scrubbed(v.source), 50)}`
   if (v === null) return 'null'
   if (Array.isArray(v)) return 'an array'
   if (typeof v === 'object') return 'an object'
   // A string is cut before it is quoted — never serialized whole, never split inside a character or an escape.
   if (typeof v === 'string') return `string ${JSON.stringify(clip(scrubbed(v), 50))}`
-  return `${typeof v} ${String(v)}`
+  return `${typeof v} ${scrubbed(String(v))}`
 }
 
 /** `s` cut to its first `max` characters (code points), `…` marking a cut. */
@@ -254,7 +259,7 @@ function inlineCount(given: unknown): number | undefined {
   // A number kept with its text is a count only where that text is its decimal value (`5.0`, not `1.0000000000000001`).
   if (given instanceof RawNumber && !sameDecimal(given.source, String(given.value))) {
     throw new ParseError(
-      `Expected a non-negative integer row count in odata.count, got: number ${clip(given.source, 50)}`,
+      `Expected a non-negative integer row count in odata.count, got: number ${clip(scrubbed(given.source), 50)}`,
     )
   }
   const raw = given instanceof RawNumber ? given.value : given
@@ -262,7 +267,8 @@ function inlineCount(given: unknown): number | undefined {
   if (typeof raw === 'string') return strictCount(raw, 'odata.count')
   if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return raw
   // Not `String(raw)`: a JSON object with a `"toString"` key fails it with a TypeError.
-  throw new ParseError(`Expected a non-negative integer row count in odata.count, got: ${describeJson(raw)}`)
+  // The value as it was sent — a number by its text, which a read as a number may have changed.
+  throw new ParseError(`Expected a non-negative integer row count in odata.count, got: ${describeJson(given)}`)
 }
 
 /**
@@ -552,7 +558,9 @@ function safeParse(s: string, shape: DataShape | undefined): { value: unknown; s
   try {
     return parseReply(s, shape)
   } catch (e) {
-    throw new ParseError('Invalid JSON in response body', { cause: e })
+    // The JSON parser's error quotes the body around the fault — a credential echoed there may stand in it cut, which
+    // no scrub finds (#364): it is the cause only of a reply read with no credentials to scrub.
+    throw new ParseError('Invalid JSON in response body', scrubActive() ? {} : { cause: e })
   }
 }
 
@@ -602,6 +610,14 @@ export function scrubParseError<E extends ParseError>(e: E, scrub: Scrub): E {
  * @internal
  */
 export function leaks(cause: unknown, scrub: Scrub, depth = 0): boolean {
+  try {
+    return leaksAt(cause, scrub, depth)
+  } catch {
+    return true // A cause that cannot be read (a getter throwing) is not shown to be clean.
+  }
+}
+
+function leaksAt(cause: unknown, scrub: Scrub, depth: number): boolean {
   if (cause === undefined || cause === null || depth > 4) return false
   if (typeof cause === 'string') return scrub(cause) !== cause
   if (!(cause instanceof Error)) return false
@@ -615,5 +631,5 @@ export function leaks(cause: unknown, scrub: Scrub, depth = 0): boolean {
     }
     if (leaks(text, scrub)) return true
   }
-  return leaks(cause.cause, scrub, depth + 1)
+  return leaksAt(cause.cause, scrub, depth + 1)
 }
