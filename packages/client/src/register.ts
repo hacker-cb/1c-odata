@@ -1,6 +1,6 @@
 // packages/client/src/register.ts
 import type { RequestOptions } from './client/options.js'
-import type { ODataV3Client } from './client/v3-client.js'
+import { type ODataV3Client, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
 import { buildFunctionUrl } from './functions.js'
@@ -525,13 +525,15 @@ export class RegisterHelper<T> {
     // The rows are of the table's own type (`MetadataIndex.functions`, #300): read with its schema, a
     // ValueStorage selected by its halves and read in the format that brings its `_Type` (#286, #289).
     const path = `${this.entitySet}/${funcName}`
-    const index = this.client.metadataIndex
-    const root = requirePathSchema(index, path)
+    // One snapshot of the schema for the call: the request is built, and its reply read, by it.
+    const at = schemaView(this.client)
+    const index = at.metadataIndex
+    const root = requirePathSchema(index, path, at.loadedAt)
     const { schema } = root
     const params = readFiQueryParams(read, (fields) => wireSelect(index, schema, fields) ?? fields)
     // Its `$select` / `$orderby` by the rows' schema, once their own form is checked; `filter` is raw text, and the
     // table's parameters (`Condition`, …) are 1С's query language — neither is checked.
-    checkQueryNames(index, path, root, { select, orderBy })
+    checkQueryNames(index, path, root, { select, orderBy }, at.loadedAt)
     const format = readFormat(index, schema, { select: params.select })
     // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
     if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
@@ -539,10 +541,7 @@ export class RegisterHelper<T> {
       parseV3Collection<R>(
         (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,
         // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding.
-        parseOptsFor(
-          { serverTimezone: this.client.serverTimezone, metadataIndex: index, shape: this.client.shape },
-          path,
-        ),
+        parseOptsFor(at, path),
       ).value
     if (count !== true) return rows(reqOpts)
     const total = async (call: RequestOptions): Promise<number> =>

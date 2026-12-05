@@ -126,26 +126,15 @@ export function filterFieldsOf(filter: FilterExpression | undefined): readonly F
 }
 
 /**
- * How a value compared with a field of the declared type `type` is written
- * (`edm.ts` `literalOfType`): `guid'…'`, `datetime'…'`, a number or a boolean
- * bare, a string quoted — or, with no type, by the value's JS type.
- */
-function literalKind(type: string | undefined): 'untyped' | 'guid' | 'datetime' | 'number' | 'boolean' | 'string' {
-  if (type === undefined) return 'untyped'
-  if (type === 'Edm.Guid') return 'guid'
-  if (type === 'Edm.DateTime') return 'datetime'
-  if (type === 'Edm.Boolean') return 'boolean'
-  return /^Edm\.(S?Byte|Int16|Int32|Int64|Double|Single|Decimal)$/.test(type) ? 'number' : 'string'
-}
-
-/**
- * The first field `uses` (a query's filter's) whose literals, written by the
- * schema and rows the DSL had at `filter()`, `index` — the schema the request
- * goes with — and `rows` would write otherwise: the field typed otherwise now
- * (`Edm.String` then, `Edm.Guid` now), or written by its value's JS type then
- * (no type then — a builder with no schema) where a GUID or a date-time now
- * takes its own form. A filter built for this very schema and rows is never
- * one. `undefined`: none.
+ * The first field `uses` (a query's filter's) whose type by `index` — the
+ * schema the request goes with — and `rows` is not the one the DSL wrote its
+ * literals by at `filter()`: typed otherwise now (`Edm.Double` then,
+ * `Edm.Int64` now — a literal that type refuses; `Edm.String` then,
+ * `Edm.Guid` now — one 1С matches nothing by), or written by its value's JS
+ * type then (no type: a builder with no schema, a field the schema lacked).
+ * Its literals were checked and written for another type: built again, they
+ * are written — or refused — by this one. A filter built for this very schema
+ * and rows is never one. `undefined`: none.
  *
  * @internal
  */
@@ -158,11 +147,7 @@ export function staleFilterField(
   for (const use of uses ?? []) {
     const built = use.built
     if (built === undefined || (built.index?.deref() === index && built.rows?.deref() === rows)) continue
-    const then = literalKind(built.type)
-    const now = literalKind(fieldType(ctx, rows, use.path))
-    if (then === now) continue
-    if (then === 'untyped' && now !== 'guid' && now !== 'datetime') continue
-    return use.path
+    if (fieldType(ctx, rows, use.path) !== built.type) return use.path
   }
   return undefined
 }

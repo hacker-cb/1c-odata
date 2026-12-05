@@ -152,12 +152,17 @@ export function adoptClientSchema(
  *
  * @internal
  */
-export function schemaView(client: ODataV3Client<unknown>): {
+export function schemaView(client: ODataV3Client<unknown>): SchemaView {
+  const { index, loadedAt } = client.schema
+  return { serverTimezone: client.serverTimezone, metadataIndex: index, shape: client.shape, loadedAt }
+}
+
+/** What {@link schemaView} answers: one call's zone, shape and snapshot — its index and when it was loaded. @internal */
+export interface SchemaView {
   serverTimezone: string
   metadataIndex: MetadataIndex
   shape: DataShape | undefined
-} {
-  return { serverTimezone: client.serverTimezone, metadataIndex: client.metadataIndex, shape: client.shape }
+  loadedAt: number
 }
 
 /** The user name of a `Basic` header — `''` for a header of another scheme, or one that does not decode. */

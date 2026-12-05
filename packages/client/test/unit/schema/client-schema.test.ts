@@ -242,15 +242,25 @@ describe('client.schema — bound to its SchemaSource', () => {
     expect(state.loads).toBe(1)
   })
 
-  it('a filter whose field the new schema adds as a string stays valid', async () => {
-    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+  it('a filter built before its field was in the schema, or before its type changed, is refused — built again, it goes', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid', Сумма: 'Edm.Double' })
     const source = new SchemaSource({ fetch })
     const client = await createClient(conn, { schemaSource: source, fetch })
-    const q = client.query<{ Новое: string }>('Catalog_X').filter((f) => f.Новое.eq('x'))
-    state.fields = { Ref_Key: 'Edm.Guid', Новое: 'Edm.String' }
+    type Row = { Новое: string; Сумма: number }
+    const added = client.query<Row>('Catalog_X').filter((f) => f.Новое.eq('x'))
+    const sum = client.query<Row>('Catalog_X').filter((f) => f.Сумма.eq(1.5))
+    state.fields = { Ref_Key: 'Edm.Guid', Новое: 'Edm.String', Сумма: 'Edm.Int64' }
     await source.refresh(conn)
-    await q.get()
+    await expect(added.get()).rejects.toMatchObject({ argument: 'filter', received: 'Новое' })
+    await expect(sum.get()).rejects.toMatchObject({ argument: 'filter', received: 'Сумма' })
+    expect(state.sent).toEqual([])
+    await client
+      .query<Row>('Catalog_X')
+      .filter((f) => f.Новое.eq('x'))
+      .get()
     expect(state.sent).toHaveLength(1)
+    // Built again by the Int64 the base now has, 1.5 is refused as that type refuses it.
+    expect(() => client.query<Row>('Catalog_X').filter((f) => f.Сумма.eq(1.5))).toThrow(InvalidArgumentError)
   })
 
   it('schemaRefreshed is called on the hooks object: a logger’s method keeps its this', async () => {

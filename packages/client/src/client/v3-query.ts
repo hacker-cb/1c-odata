@@ -7,7 +7,7 @@ import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
-import { type ODataV3Client, schemaView } from './v3-client.js'
+import { type ODataV3Client, type SchemaView, schemaView } from './v3-client.js'
 
 /**
  * V3-aware QueryBuilder subclass. Adds terminal methods (get/raw/count/stream).
@@ -45,11 +45,8 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *
    * @internal
    */
-  async _getAt(
-    at: ReturnType<typeof schemaView>,
-    opts: RequestOptions,
-  ): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
-    const { select, format } = queryWire(at.metadataIndex, this)
+  async _getAt(at: SchemaView, opts: RequestOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
+    const { select, format } = queryWire(at, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
     return parseV3Collection<T>(raw.body, parseOptsFor(at, this.entitySet))
@@ -58,7 +55,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   /** Escape hatch — return native `Response` without parsing. */
   async raw(opts: RequestOptions = {}): Promise<Response> {
     // Its reply is not read, but its path and names are checked as every query's are.
-    checkedRoot(this.client.metadataIndex, this, true)
+    checkedRoot(schemaView(this.client), this, true)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
     return this.client.transportFetch(url, opts)
   }
@@ -75,8 +72,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * path in it needs its `expand()`.
    */
   async count(opts: RequestOptions = {}): Promise<number> {
-    const index = this.client.metadataIndex
-    const { schema } = checkedRoot(index, this, false)
+    const at = schemaView(this.client)
+    const index = at.metadataIndex
+    const { schema } = checkedRoot(at, this, false)
     const url = buildV3CountUrl(
       this.client.baseUrl,
       this,
@@ -164,10 +162,11 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
  * request it always sent.
  */
 function queryWire(
-  index: MetadataIndex,
+  at: SchemaView,
   q: V3QueryBuilder<unknown>,
 ): { select: readonly string[] | undefined; format: string } {
-  const { schema } = checkedRoot(index, q, true)
+  const index = at.metadataIndex
+  const { schema } = checkedRoot(at, q, true)
   const select = wireSelect(index, schema, q.state.select, q.state.expand)
   return { select, format: readFormat(index, schema, { select: select ?? q.state.select, expand: q.state.expand }) }
 }
@@ -179,19 +178,27 @@ function queryWire(
  * `/$count`) — by the one index the request is built with.
  */
 function checkedRoot(
-  index: MetadataIndex,
+  at: SchemaView,
   q: V3QueryBuilder<unknown>,
   orderBy: boolean,
 ): { typeName: string; schema: EntitySchema } {
-  const root = requirePathSchema(index, q.entitySet)
-  checkQueryNames(index, q.entitySet, root, {
-    select: q.state.select,
-    expand: q.state.expand,
-    orderBy: orderBy ? q.state.orderBy : undefined,
-    filter: filterFieldsOf(q.state.filter),
-  })
-  // A field whose literals `filter()` wrote by another schema — one that did not type it `Edm.Guid` where this
-  // one does, or the reverse — would go with a literal 1С matches nothing by: built again, it is written right.
+  const index = at.metadataIndex
+  const root = requirePathSchema(index, q.entitySet, at.loadedAt)
+  checkQueryNames(
+    index,
+    q.entitySet,
+    root,
+    {
+      select: q.state.select,
+      expand: q.state.expand,
+      orderBy: orderBy ? q.state.orderBy : undefined,
+      filter: filterFieldsOf(q.state.filter),
+    },
+    at.loadedAt,
+  )
+  // A field whose literals `filter()` wrote by another type than this schema gives it (`Edm.Guid` now, a string
+  // then; `Edm.Int64` now, `Edm.Double` then) — would go with a literal written or checked for that type: built
+  // again, it is written, or refused, by this one.
   const stale = staleFilterField(index, root.schema, filterFieldsOf(q.state.filter))
   if (stale !== undefined) {
     throw new InvalidArgumentError(

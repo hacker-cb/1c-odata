@@ -50,10 +50,14 @@ export function noteSchemaLoadedAt(index: MetadataIndex, loadedAt: number): void
  *   entity set and no virtual table has (`argument: 'entitySet'`).
  * @internal
  */
-export function requirePathSchema(index: MetadataIndex, path: string): { typeName: string; schema: EntitySchema } {
+export function requirePathSchema(
+  index: MetadataIndex,
+  path: string,
+  loadedAt?: number,
+): { typeName: string; schema: EntitySchema } {
   const typeName = typeNameOfPath(index, path)
   const schema = schemaOfType(index, typeName)
-  if (typeName === undefined || schema === undefined) throw pathError(index, path)
+  if (typeName === undefined || schema === undefined) throw pathError(index, path, loadedAt)
   return { typeName, schema }
 }
 
@@ -68,8 +72,12 @@ export function requirePathSchema(index: MetadataIndex, path: string): { typeNam
  * @throws InvalidArgumentError — the path is a virtual table.
  * @internal
  */
-export function requireSetSchema(index: MetadataIndex, entitySet: string): { typeName: string; schema: EntitySchema } {
-  const found = requirePathSchema(index, entitySet)
+export function requireSetSchema(
+  index: MetadataIndex,
+  entitySet: string,
+  loadedAt?: number,
+): { typeName: string; schema: EntitySchema } {
+  const found = requirePathSchema(index, entitySet, loadedAt)
   if (!Object.hasOwn(index.entitySetToType, entitySet)) {
     throw new InvalidArgumentError(
       `${JSON.stringify(entitySet)} is a virtual table — read-only, with no entity to address by key: a write or an entity's read goes to an entity set`,
@@ -80,7 +88,7 @@ export function requireSetSchema(index: MetadataIndex, entitySet: string): { typ
 }
 
 /** Why `path` has no schema: its set, or its virtual table, unknown — or a shape neither has. */
-function pathError(index: MetadataIndex, path: unknown): InvalidArgumentError {
+function pathError(index: MetadataIndex, path: unknown, loadedAt: number | undefined): InvalidArgumentError {
   if (typeof path !== 'string') {
     return new InvalidArgumentError(
       `A ${typeof path} is not in the schema: an entity set or virtual table is named by a string`,
@@ -90,7 +98,7 @@ function pathError(index: MetadataIndex, path: unknown): InvalidArgumentError {
   const slash = path.indexOf('/')
   const set = slash < 0 ? path : path.slice(0, slash)
   if (!Object.hasOwn(index.entitySetToType, set)) {
-    return unknownName(index, {
+    return unknownName(index, loadedAt, {
       entitySet: path,
       place: 'entitySet',
       path,
@@ -105,7 +113,7 @@ function pathError(index: MetadataIndex, path: unknown): InvalidArgumentError {
   if (slash >= 0 && fn !== undefined) {
     const fns = index.functions !== undefined && Object.hasOwn(index.functions, set) ? index.functions[set] : undefined
     if (fns === undefined || !Object.hasOwn(fns, fn)) {
-      return unknownName(index, {
+      return unknownName(index, loadedAt, {
         entitySet: path,
         place: 'entitySet',
         path,
@@ -185,12 +193,14 @@ export function checkQueryNames(
   entitySet: string,
   root: { typeName: string; schema: EntitySchema },
   names: QueryNames,
+  loadedAt?: number,
 ): void {
-  for (const name of listNames(names.select)) checkPath(index, entitySet, root, '$select', name, true)
-  for (const { field } of names.orderBy ?? []) checkPath(index, entitySet, root, '$orderby', String(field), true)
-  for (const name of listNames(names.expand)) checkPath(index, entitySet, root, '$expand', name, true)
+  const at = { ...root, loadedAt }
+  for (const name of listNames(names.select)) checkPath(index, entitySet, at, '$select', name, true)
+  for (const { field } of names.orderBy ?? []) checkPath(index, entitySet, at, '$orderby', String(field), true)
+  for (const name of listNames(names.expand)) checkPath(index, entitySet, at, '$expand', name, true)
   for (const use of names.filter ?? []) {
-    checkPath(index, entitySet, root, use.collection === true ? 'collection' : 'filter', use.path, false)
+    checkPath(index, entitySet, at, use.collection === true ? 'collection' : 'filter', use.path, false)
   }
 }
 
@@ -211,21 +221,24 @@ type Walk = SchemaNamePlace | 'collection'
 function checkPath(
   index: MetadataIndex,
   entitySet: string,
-  root: { typeName: string; schema: EntitySchema },
+  root: { typeName: string; schema: EntitySchema; loadedAt: number | undefined },
   walk: Walk,
   path: string,
   trim: boolean,
 ): void {
   if (typeof path !== 'string') return
+  const loadedAt = root.loadedAt
   const place: SchemaNamePlace = walk === 'collection' ? 'filter' : walk
   const segments = path.split('/').map((s) => (trim ? s.trim() : s))
-  const cursor = { at: root.schema, owner: root.typeName }
+  // `rows`: the level is a tabular part's rows — no presentation fields there (docs 17.4).
+  const cursor = { at: root.schema, owner: root.typeName, rows: false }
   const fail = (segment: string, what: string, candidates: Iterable<string>, owner = cursor.owner) =>
-    unknownName(index, { entitySet, place, path, segment, owner, what, candidates })
+    unknownName(index, loadedAt, { entitySet, place, path, segment, owner, what, candidates })
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i] as string
     if (i === segments.length - 1) {
-      if (!endsWell(cursor.at, segment, walk)) throw fail(segment, ending(walk), levelNames(cursor.at, walk))
+      if (!endsWell(cursor.at, segment, walk, cursor.rows))
+        throw fail(segment, ending(walk), levelNames(cursor.at, walk))
       return
     }
     let next: Level
@@ -244,11 +257,12 @@ function checkPath(
     if (next === 'none' || next === 'end') return
     cursor.at = next.schema
     cursor.owner = next.typeName
+    cursor.rows = next.rows === true
   }
 }
 
 /** Where a step of a path leads: a type's schema, nowhere (`'none'`), or past what can be checked (`'end'`). */
-type Level = { schema: EntitySchema; typeName: string } | 'none' | 'end'
+type Level = { schema: EntitySchema; typeName: string; rows?: true } | 'none' | 'end'
 
 /**
  * The step through a reference of composite type to its type segment `typeSegment` — any type the index holds.
@@ -284,7 +298,9 @@ function nextLevel(index: MetadataIndex, at: EntitySchema, segment: string): Lev
     if (item.startsWith('Edm.')) return 'none'
     const typeName = typeNameOfRef(index, type)
     const schema = schemaOfRef(index, type)
-    if (schema !== undefined && typeName !== undefined) return { schema, typeName }
+    if (schema !== undefined && typeName !== undefined) {
+      return type.startsWith('Collection(') ? { schema, typeName, rows: true } : { schema, typeName }
+    }
     // An enumeration is a scalar; any other type the index does not hold is past what can be checked.
     return index.enums !== undefined && Object.hasOwn(index.enums, localName(item)) ? 'none' : 'end'
   }
@@ -318,7 +334,7 @@ function presentation(at: EntitySchema, segment: string): boolean {
 }
 
 /** Whether `segment` may end a path of `walk` at `at`. */
-function endsWell(at: EntitySchema, segment: string, walk: Walk): boolean {
+function endsWell(at: EntitySchema, segment: string, walk: Walk, rows = false): boolean {
   const property = Object.hasOwn(at.properties, segment)
   const navigation = at.navigation !== undefined && Object.hasOwn(at.navigation, segment)
   // A tabular part — a collection of a type, never of primitives (`Collection(Edm.String)`), which has no rows.
@@ -332,7 +348,7 @@ function endsWell(at: EntitySchema, segment: string, walk: Walk): boolean {
         property ||
         navigation ||
         at.valueStorages?.includes(segment) === true ||
-        presentation(at, segment)
+        (!rows && presentation(at, segment))
       )
     case '$expand':
       return segment === '*' || navigation || collection || isCompositeReference(at, segment)
@@ -399,9 +415,10 @@ interface UnknownName {
   tails?: boolean
 }
 
-function unknownName(index: MetadataIndex, u: UnknownName): UnknownSchemaNameError {
+function unknownName(index: MetadataIndex, given: number | undefined, u: UnknownName): UnknownSchemaNameError {
   const suggestions = similarNames(u.segment, u.candidates, u.tails === true)
-  const loadedAt = loadedAtOf.get(index)
+  // The call's own snapshot's where it says; else the first one noted for the index.
+  const loadedAt = given ?? loadedAtOf.get(index)
   const when =
     loadedAt === undefined || !Number.isFinite(new Date(loadedAt).getTime())
       ? ''

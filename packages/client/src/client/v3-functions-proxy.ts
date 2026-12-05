@@ -5,7 +5,7 @@ import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
 import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { NOMETADATA_JSON, qp } from '../url-builder.js'
-import type { ODataV3Client } from './v3-client.js'
+import { type ODataV3Client, schemaView } from './v3-client.js'
 
 /**
  * Build the two-level Proxy that backs `client.functions.<EntitySet>.<Func>(args)`.
@@ -43,6 +43,8 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
               // `<base>/<set>/then()` that never resolves.
               if (funcName === 'then') return undefined
               return async (rawArgs: Record<string, unknown> = {}) => {
+                // One snapshot of the schema for the call: the request is built, and its reply read, by it (#369).
+                const at = schemaView(client)
                 const { ref, ...rest } = rawArgs as { ref?: string; [k: string]: unknown }
                 const url = buildFunctionUrl(
                   client.baseUrl,
@@ -55,7 +57,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // Heuristic: ref present → POST (write FI); absent → GET (read FI).
                 if (ref !== undefined) {
                   // A write function of an entity: its set must be one the schema holds, as for every write.
-                  requireSetSchema(client.metadataIndex, entitySet)
+                  requireSetSchema(at.metadataIndex, entitySet, at.loadedAt)
                   const raw = await client.transportPost(url, undefined, {}, entitySet)
                   refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
                   return undefined
@@ -63,9 +65,9 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // The rows are of the function's own type (`MetadataIndex.functions`, #300), read in the format
                 // that brings a ValueStorage's `_Type` where that type has one (#289) — in the URL as well as in
                 // `Accept`, as a query's is.
-                const index = client.metadataIndex
+                const index = at.metadataIndex
                 const path = `${entitySet}/${funcName}`
-                const format = readFormat(index, requirePathSchema(index, path).schema)
+                const format = readFormat(index, requirePathSchema(index, path, at.loadedAt).schema)
                 const read =
                   format === NOMETADATA_JSON ? url : `${url}${url.includes('?') ? '&' : '?'}${qp('$format', format)}`
                 const raw = await client.transportGet(read, {}, format)
@@ -75,7 +77,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // FIs (Balance, Turnovers, SliceLast, …) return collections
                 // wrapped in `{ value: [...] }`. Scalar-returning read FIs
                 // are out of scope here — a follow-up may add a separate path.
-                const parsed = parseV3Collection<unknown>(raw.body, parseOptsFor(client, path))
+                const parsed = parseV3Collection<unknown>(raw.body, parseOptsFor(at, path))
                 return parsed.value
               }
             },

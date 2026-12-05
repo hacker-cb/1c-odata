@@ -5,7 +5,7 @@
 import { InvalidArgumentError, type ODataV3Client, QueryBuilder, UnknownSchemaNameError } from '@1c-odata/client'
 import { and, any, raw } from '@1c-odata/client/filter'
 import { describe, expect, it, vi } from 'vitest'
-import { noteSchemaLoadedAt, similarNames } from '../../src/query/schema-check.js'
+import { noteSchemaLoadedAt, requirePathSchema, similarNames } from '../../src/query/schema-check.js'
 import { CATALOG_FIELDS, testClient, testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const SPEC = {
@@ -118,13 +118,25 @@ describe('the path a request goes to', () => {
     expect(sent).toEqual([])
   })
 
-  it('a load time no Date can show is left out of the message, not a RangeError', async () => {
+  it('a load time no Date can show is left out of the message, not a RangeError', () => {
     const index = testIndex(withCommonSets(SPEC))
-    noteSchemaLoadedAt(index, -9e15)
+    let e: unknown
+    try {
+      requirePathSchema(index, 'Catalog_Z', -9e15)
+    } catch (err) {
+      e = err
+    }
+    expect(e).toBeInstanceOf(UnknownSchemaNameError)
+    expect((e as UnknownSchemaNameError).schemaLoadedAt).toBe(-9e15)
+    expect((e as Error).message).not.toContain('schema loaded')
+  })
+
+  it('the time is the snapshot of the call’s client, not the first client of a shared index', async () => {
+    const index = testIndex(withCommonSets(SPEC))
+    noteSchemaLoadedAt(index, 1000)
     const c = testClient(SPEC, { metadataIndex: index })
     const e = await rejection(c.query('Catalog_Z').get())
-    expect(e.schemaLoadedAt).toBe(-9e15)
-    expect(e.message).not.toContain('schema loaded')
+    expect(e.schemaLoadedAt).toBe(c.schema.loadedAt)
   })
 
   it('the error tells when the schema was loaded', async () => {
@@ -240,6 +252,15 @@ describe('$select — what 1С reads beyond the EDMX, and what a path cannot go 
         .select('Файл_Base64Data____Presentation' as never)
         .get(),
     )
+    // Nor any presentation field among a tabular part's rows.
+    for (const name of ['Товары/Presentation', 'Товары/*____Presentation', 'Товары/Количество____Presentation']) {
+      await rejection(
+        c
+          .query('Document_Y')
+          .select(name as never)
+          .get(),
+      )
+    }
   })
 
   it('a path through a complex value; a collection of primitives has nothing under it', async () => {
@@ -283,7 +304,6 @@ describe('$select — what 1С reads beyond the EDMX, and what a path cannot go 
 
   it('an entry that is no string is checked as the URL builder writes it', async () => {
     const { c, sent } = client()
-    // biome-ignore lint/style/useConsistentBuiltinInstantiation: a String object, as untyped code may pass one
     const e = await rejection(
       c
         .query('Catalog_X')
