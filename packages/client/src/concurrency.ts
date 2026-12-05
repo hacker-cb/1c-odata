@@ -2,9 +2,11 @@
 
 import type { TransportClient } from './client/contract.js'
 import type { MutationOptions, RequestOptions } from './client/options.js'
-import { ConcurrencyError } from './errors.js'
+import { ConcurrencyError, ParseError, SchemaGapError, SchemaMismatchError } from './errors.js'
+import { noScrub } from './http/secrets.js'
 import { parseOptsFor, parseV3Single } from './parser.js'
 import { requireSetSchema } from './query/schema-check.js'
+import { schemaFingerprint } from './schema/fingerprint.js'
 import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
 import type { MetadataIndex } from './validate.js'
 
@@ -53,20 +55,39 @@ export async function assertExpectedVersion(
     ['DataVersion'],
   )
   const raw = await client.transportGet(url, opts, undefined, extraHeaders)
-  const fresh = parseV3Single<{ DataVersion?: unknown }>(
-    raw.body,
-    parseOptsFor({ serverTimezone: client.serverTimezone, metadataIndex: index, shape: client.shape }, entitySet),
-  )
+  let fresh: { DataVersion?: unknown }
+  try {
+    fresh = parseV3Single<{ DataVersion?: unknown }>(
+      raw.body,
+      parseOptsFor(
+        { serverTimezone: client.serverTimezone, metadataIndex: index, shape: client.shape },
+        entitySet,
+        raw.scrub,
+      ),
+    )
+  } catch (e) {
+    // A reply departing from the write's snapshot is read by no other (#370): the write is not sent. A value only of
+    // another form is a corrupt one, as it stands.
+    if (!(e instanceof SchemaGapError)) throw e
+    if (e.soft) throw new ParseError(e.message)
+    throw new SchemaMismatchError(
+      `${e.message} — the expectVersion check is read by the schema the write was built by; the write was not sent`,
+      { entitySet, fields: e.fields, fingerprint: schemaFingerprint(index).index },
+    )
+  }
   const actual = typeof fresh.DataVersion === 'string' ? fresh.DataVersion : undefined
   if (actual !== expected) {
-    const detail = `expectVersion mismatch: got DataVersion=${JSON.stringify(fresh.DataVersion)}, expected ${JSON.stringify(expected)}`
+    // What the reply sent is quoted scrubbed (#364), as an HTTPError's body is.
+    const scrub = raw.scrub ?? noScrub
+    const got = actual !== undefined ? scrub(actual) : undefined
+    const detail = `expectVersion mismatch: got DataVersion=${got !== undefined ? JSON.stringify(got) : JSON.stringify(fresh.DataVersion)}, expected ${JSON.stringify(expected)}`
     throw new ConcurrencyError(`HTTP 412 Precondition Failed: ${detail}`, {
       status: 412,
       statusText: 'Precondition Failed',
       errorFormat: 'none',
       request: { method: 'GET', url },
       expectedVersion: expected,
-      ...(actual !== undefined ? { actualVersion: actual } : {}),
+      ...(got !== undefined ? { actualVersion: got } : {}),
     })
   }
 }

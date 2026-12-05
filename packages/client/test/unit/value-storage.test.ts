@@ -163,7 +163,9 @@ describe('a read whose reply carries a ValueStorage asks for minimalmetadata (#2
     server.use(
       http.get(/Catalog_(%D0%A4%D0%B0%D0%B9%D0%BB%D1%8B|X)$/, ({ request }) => {
         record(request)
-        return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_Файлы`, value: [row] })
+        // Catalog_X has no storage fields: a row of it carries none (one that did would be outside its schema, #370).
+        const rows = new URL(request.url).pathname.endsWith('Catalog_X') ? [] : [row]
+        return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_Файлы`, value: rows })
       }),
       http.get(/Catalog_%D0%A4%D0%B0%D0%B9%D0%BB%D1%8B\(/, ({ request }) => {
         record(request)

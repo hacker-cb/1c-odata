@@ -25,6 +25,9 @@ const GENERIC: MetadataIndex = testIndex({
 })
 const P = { serverTimezone: TZ, metadataIndex: GENERIC, typeHint: 'Catalog_X' }
 
+/** A reply departing from its schema — a `SchemaGapError`: a ParseError naming the fields, for the client to settle (#370). */
+const schemaGap = (message: string) => expect.objectContaining({ name: 'ParseError', message })
+
 /** GUIDs for the keys of the rows below — an Edm.Guid is checked by its form (#368). */
 const GA = '00000000-0000-0000-0000-00000000000a'
 const GB = '00000000-0000-0000-0000-00000000000b'
@@ -352,7 +355,7 @@ describe('schema-aware parsing', () => {
     ])('a JSON %j fits no Edm.* type — a ParseError in every mode, string included (#367)', (v, shown) => {
       for (const mode of ['number', 'bigint', 'string'] as const) {
         expect(() => single(v, mode)).toThrow(
-          new ParseError(`Field LineNumber: expected a value of Edm.Int64, got ${shown}`),
+          schemaGap(`Field LineNumber: expected a value of Edm.Int64, got ${shown}`),
         )
       }
     })
@@ -474,7 +477,7 @@ describe('schema-aware parsing', () => {
 
     it('a half of another JSON type than its Edm.Binary / Edm.String is a ParseError, never grouped (#368)', () => {
       expect(() => single({ Ref_Key: GG, Файл_Base64Data: 1, Файл_Type: 'image/png' })).toThrow(
-        new ParseError('Field Файл_Base64Data: expected a value of Edm.Binary, got number 1'),
+        schemaGap('Field Файл_Base64Data: expected a value of Edm.Binary, got number 1'),
       )
     })
 
@@ -489,7 +492,7 @@ describe('schema-aware parsing', () => {
     })
   })
 
-  it('keeps a field outside the schema as it came — an array inside an array an array, not an object keyed by index', () => {
+  it('fails a field outside the schema — a SchemaGapError naming it, whatever its form (#370)', () => {
     const body = JSON.stringify({
       'odata.metadata': '...',
       Grid: [
@@ -497,11 +500,9 @@ describe('schema-aware parsing', () => {
         [{ k: 'v' }, []],
       ],
     })
-    const r = parseV3Single<{ Grid: unknown }>(body, { ...P, serverTimezone: 'UTC' })
-    expect(r.Grid).toEqual([
-      [1, 'a'],
-      [{ k: 'v' }, []],
-    ])
+    expect(() => parseV3Single<{ Grid: unknown }>(body, { ...P, serverTimezone: 'UTC' })).toThrow(
+      expect.objectContaining({ name: 'ParseError', fields: ['Grid'] }),
+    )
   })
 
   it('fails an array inside a collection — the collection type describes only its own items (#367)', () => {
@@ -520,9 +521,7 @@ describe('schema-aware parsing', () => {
     const body = JSON.stringify({ Товары: [{ Код: '5' }, [{ Код: 'ABC' }]] })
     expect(() =>
       parseV3Single<{ Товары: unknown }>(body, { serverTimezone: 'UTC', typeHint: 'Document_X', metadataIndex }),
-    ).toThrow(
-      new ParseError('Field Товары[1]: expected a value of StandardODATA.Document_X_Товары_RowType, got an array'),
-    )
+    ).toThrow(schemaGap('Field Товары[1]: expected a value of StandardODATA.Document_X_Товары_RowType, got an array'))
   })
 
   it("decimalMode 'string': a fractional number as the exact text sent; a date stays a OneCDateTime (0.14: no dateMode)", () => {
@@ -623,13 +622,15 @@ describe('schema-aware parsing', () => {
       Ref_Key: GG,
       Owner: { Ref_Key: GO, Код: 'ABC-1', Дата: '2025-03-16T00:00:00' },
     })
-    const r = parseV3Single<{ Owner: Record<string, unknown> }>(body, {
-      serverTimezone: 'UTC',
-      typeHint: 'Document_X',
-      metadataIndex: nestedIndex,
-    })
-    // Outside the schema → not coerced to NaN, and no date guessed from the look of a string (#367).
-    expect(r.Owner).toEqual({ Ref_Key: GO, Код: 'ABC-1', Дата: '2025-03-16T00:00:00' })
+    // Outside the schema → never read by the parent's (no NaN, no date guessed, #367): a SchemaGapError naming it,
+    // for the client to settle by a refreshed schema (#370).
+    expect(() =>
+      parseV3Single<{ Owner: Record<string, unknown> }>(body, {
+        serverTimezone: 'UTC',
+        typeHint: 'Document_X',
+        metadataIndex: nestedIndex,
+      }),
+    ).toThrow(expect.objectContaining({ name: 'ParseError', fields: ['Owner'] }))
   })
 
   describe('an expanded entity is parsed with its target schema (#283)', () => {
@@ -718,21 +719,23 @@ describe('schema-aware parsing', () => {
       expect(single({ Контрагент: null }).Контрагент).toBeNull()
     })
 
-    it('fails an expanded entity whose target has no schema; one the index records no navigation for stays as it came', () => {
+    it('fails an expanded entity whose target has no schema, and one the index records no navigation for (#370)', () => {
       expect(() => single({ Висячая: { Код: '12x' } })).toThrow(
-        new ParseError('Field Висячая: no schema for its type Catalog_Нет'),
+        schemaGap('Field Висячая: no schema for its type Catalog_Нет'),
       )
       expect(single({ Висячая: null }).Висячая).toBeNull()
       const { navigation: _, ...withoutNavigation } = navIndex.schemas.Document_X as NonNullable<
         MetadataIndex['schemas'][string]
       >
       const old: MetadataIndex = { ...navIndex, schemas: { ...navIndex.schemas, Document_X: withoutNavigation } }
-      const r = parseV3Single<Record<string, Record<string, unknown>>>(JSON.stringify({ Контрагент: { Код: '5' } }), {
-        serverTimezone: 'UTC',
-        typeHint: 'Document_X',
-        metadataIndex: old,
-      })
-      expect(r.Контрагент?.Код).toBe('5')
+      // A navigation the index does not record is a field outside its schema (#370).
+      expect(() =>
+        parseV3Single<Record<string, Record<string, unknown>>>(JSON.stringify({ Контрагент: { Код: '5' } }), {
+          serverTimezone: 'UTC',
+          typeHint: 'Document_X',
+          metadataIndex: old,
+        }),
+      ).toThrow(expect.objectContaining({ name: 'ParseError', fields: ['Контрагент'] }))
     })
   })
 
@@ -824,17 +827,39 @@ describe('V3 parser — date-times parseInZone used to drop or shift (#193)', ()
     )
   })
 
-  it('leaves a string outside the schema as it came, however much it looks like a date-time (#367)', () => {
-    const r = parseV3Single<{ Note: unknown }>(JSON.stringify({ Note: '2026-13-45T99:00:00' }), P)
-    expect(r.Note).toBe('2026-13-45T99:00:00')
+  it('reads no date-time off a string outside the schema — a SchemaGapError naming the field (#367, #370)', () => {
+    expect(() => parseV3Single<{ Note: unknown }>(JSON.stringify({ Note: '2026-13-45T99:00:00' }), P)).toThrow(
+      expect.objectContaining({ name: 'ParseError', fields: ['Note'] }),
+    )
   })
 })
 
 describe('V3 parser — a `__proto__` key in the body is the row’s own field (#275)', () => {
   const ownProto = (o: object): unknown => Object.getOwnPropertyDescriptor(o, '__proto__')?.value
+  // A schema declaring `__proto__` as fields — built by JSON.parse, which makes each an own key, never a prototype.
+  const protoIndex = JSON.parse(`{
+    "schemaNamespace": "StandardODATA",
+    "schemas": {
+      "Catalog_P": { "properties": {
+        "__proto__": { "type": "StandardODATA.X", "nullable": true },
+        "a": { "type": "Edm.Int32", "nullable": true } } },
+      "Catalog_S": { "properties": {
+        "__proto__": { "type": "Edm.String", "nullable": true },
+        "Nested": { "type": "StandardODATA.Nest", "nullable": true },
+        "Rows": { "type": "Collection(StandardODATA.Row)", "nullable": true } } },
+      "X": { "properties": { "x": { "type": "Edm.Int32", "nullable": true } } },
+      "Nest": { "properties": { "__proto__": { "type": "StandardODATA.Y", "nullable": true } } },
+      "Y": { "properties": { "y": { "type": "Edm.Int32", "nullable": true } } },
+      "Row": { "properties": { "__proto__": { "type": "StandardODATA.Z", "nullable": true } } },
+      "Z": { "properties": { "z": { "type": "Edm.Int32", "nullable": true } } }
+    },
+    "entitySetToType": { "Catalog_P": "Catalog_P", "Catalog_S": "Catalog_S" }
+  }`) as MetadataIndex
+  const PP = { serverTimezone: TZ, metadataIndex: protoIndex, typeHint: 'Catalog_P' }
+  const PS = { serverTimezone: TZ, metadataIndex: protoIndex, typeHint: 'Catalog_S' }
 
   it('a collection row keeps its keys and its Object prototype', () => {
-    const r = parseV3Collection<Record<string, unknown>>('{"value":[{"__proto__":{"x":1},"a":2}]}', P)
+    const r = parseV3Collection<Record<string, unknown>>('{"value":[{"__proto__":{"x":1},"a":2}]}', PP)
     const row = r.value[0] as Record<string, unknown>
     expect(Object.keys(row)).toEqual(['__proto__', 'a'])
     expect(Object.getPrototypeOf(row)).toBe(Object.prototype)
@@ -847,7 +872,7 @@ describe('V3 parser — a `__proto__` key in the body is the row’s own field (
   it('a single entity and a nested object do too', () => {
     const row = parseV3Single<Record<string, unknown>>(
       '{"odata.metadata":"m","__proto__":"s","Nested":{"__proto__":{"y":1}},"Rows":[{"__proto__":{"z":1}}]}',
-      P,
+      PS,
     )
     expect(Object.keys(row)).toEqual(['__proto__', 'Nested', 'Rows'])
     expect(ownProto(row)).toBe('s')
@@ -861,7 +886,7 @@ describe('V3 parser — a `__proto__` key in the body is the row’s own field (
   })
 
   it('serializes back with the field', () => {
-    const r = parseV3Collection('{"value":[{"__proto__":{"x":1}}]}', P)
+    const r = parseV3Collection('{"value":[{"__proto__":{"x":1}}]}', PP)
     expect(JSON.stringify(r.value[0])).toBe('{"__proto__":{"x":1}}')
   })
 })

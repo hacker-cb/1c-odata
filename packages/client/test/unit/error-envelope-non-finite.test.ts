@@ -324,6 +324,8 @@ describe('the write path refuses NaN / ±Infinity (#303)', () => {
         schemas: {
           Document_X: {
             properties: {
+              // The reply returns the entity's Ref_Key: a field of its schema, as it is of every 1С entity.
+              Ref_Key: { type: 'Edm.Guid', nullable: false },
               Файл_Base64Data: { type: 'Edm.Binary', nullable: true },
               Файл_Type: { type: 'Edm.String', nullable: true },
             },

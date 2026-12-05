@@ -154,15 +154,17 @@ describe('requirePathSchema — the one check before a request', () => {
 })
 
 describe('reading by the schema alone', () => {
-  it('leaves a date-like string outside the schema as it came', () => {
+  it('reads a date-like string by its declared type only; a field outside the schema is a SchemaGapError (#370)', () => {
     const r = parseV3Single<Record<string, unknown>>(
-      JSON.stringify({ Комментарий: '2026-01-01T00:00:00', Новое: '2026-01-01T00:00:00', Date: '2026-01-01T00:00:00' }),
+      JSON.stringify({ Комментарий: '2026-01-01T00:00:00', Date: '2026-01-01T00:00:00' }),
       opts,
     )
     expect(r.Комментарий).toBe('2026-01-01T00:00:00')
-    expect(r.Новое).toBe('2026-01-01T00:00:00')
     expect(OneCDateTime.isOneCDateTime(r.Date)).toBe(true)
     expect(String(r.Date)).toBe('2026-01-01T00:00:00')
+    expect(() => parseV3Single(JSON.stringify({ Новое: '2026-01-01T00:00:00' }), opts)).toThrow(
+      expect.objectContaining({ name: 'ParseError', fields: ['Новое'] }),
+    )
   })
 
   it('reads a collection of primitives by its item type', () => {

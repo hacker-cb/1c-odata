@@ -495,7 +495,8 @@ describe('buildMetadataIndex — the navigations of a virtual table row (#318)',
 
   it('gives an accounting register row `<X>` from its record type pair `<X>Dr` / `<X>Cr` with one target (#330)', () => {
     // `Account` ← `AccountDr` / `AccountCr`, both to `ChartOfAccounts_Хоз`. `Валюта`: the sides lead apart — none.
-    // `Подразделение`: only `ПодразделениеDr` is declared — none. `BalancedAccount`: no pair of that name — none.
+    // `Подразделение`: only `ПодразделениеDr` is declared — none. `BalancedAccount`: a correspondence is a
+    // `Turnovers` row's alone (#370) — none on a `Balance` row.
     expect(index.schemas.AccountingRegister_Хоз_Balance?.navigation).toEqual({
       Account: { type: 'ChartOfAccounts_Хоз' },
       Склад: { type: 'Catalog_Склады' },

@@ -62,10 +62,11 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
 
       // Virtual table rows (#318): a ComplexType row carries `<X>_Key` only; it gets the navigation `<X>` its
       // register's `<type>_RecordType` declares, or the pair `<X>Dr` / `<X>Cr` it declares with one target (#330)
-      // — every such `_Key` of the snapshot, and nothing else. Measured: 1012 on УТ 11.5 (every `_Key` of every
-      // row), 421 on БП 3.0 (`Account` / `Валюта` / `Подразделение` of `Хозрасчетный`'s `_Balance`, `_Turnover`,
-      // `_BalanceAndTurnover` among them; `BalancedAccount`, `Type`, `ExtDimensionType…` and a `_Key` whose record
-      // type has no navigation get none).
+      // — every such `_Key` of the snapshot, and nothing else — and an accounting register's `Turnovers` row's
+      // correspondence the target of its dimension (#370). Measured: 1012 on УТ 11.5 (every `_Key` of every row), 424 on БП 3.0 (`Account` /
+      // `Валюта` / `Подразделение` of `Хозрасчетный`'s `_Balance`, `_Turnover`, `_BalanceAndTurnover` among them, and
+      // `BalancedAccount` / `ВалютаBalanced` / `ПодразделениеBalanced` of its `_Turnover`; `Type`,
+      // `ExtDimensionType…` and a `_Key` whose record type has no navigation get none).
       it('gives each virtual table row the navigations of its register record type', () => {
         const built = buildMetadataIndex(model)
         const complex = new Set(model.complexTypes.map((c) => c.name))
@@ -74,7 +75,7 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
         for (const [set, fns] of Object.entries(built.functions ?? {})) {
           const record = built.schemas[`${built.entitySetToType[set]}_RecordType`]
           const declared = record?.navigation ?? {}
-          for (const { type } of Object.values(fns)) {
+          for (const [fn, { type }] of Object.entries(fns)) {
             if (!complex.has(type)) continue
             const row = built.schemas[type]?.properties ?? {}
             const navigation: Record<string, unknown> = {}
@@ -91,6 +92,22 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
               )
                 navigation[base] = dr
             }
+            // The correspondence of an accounting register's `Turnovers` row (#370): `BalancedAccount` ← `Account`,
+            // `<X>Balanced` ← `<X>`.
+            const turnovers = set.startsWith('AccountingRegister_') && fn === 'Turnovers'
+            for (const [name, prop] of turnovers ? Object.entries(row) : []) {
+              if (!name.endsWith('_Key') || (prop as { type: string }).type !== 'Edm.Guid') continue
+              const base = name.slice(0, -'_Key'.length)
+              if (Object.hasOwn(row, base) || Object.hasOwn(navigation, base)) continue
+              const dimension =
+                base === 'BalancedAccount'
+                  ? 'Account'
+                  : base.endsWith('Balanced') && base.length > 'Balanced'.length
+                    ? base.slice(0, -'Balanced'.length)
+                    : undefined
+              if (dimension !== undefined && Object.hasOwn(navigation, dimension))
+                navigation[base] = navigation[dimension]
+            }
             const before = expected.get(type)
             expected.set(
               type,
@@ -106,7 +123,7 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
           recorded += Object.keys(actual ?? {}).length
         }
         // Pinned from the snapshots: the rule's own measure, not a copy of it.
-        expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 421)
+        expect(recorded).toBe(file === 'trade_v11.5.xml' ? 1012 : 424)
         if (file === 'trade_v11.5.xml') {
           expect(built.schemas.AccumulationRegister_ТоварыНаСкладах_Balance?.navigation).toMatchObject({
             Номенклатура: { type: 'Catalog_Номенклатура' },
@@ -115,16 +132,21 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
         } else {
           // An accounting register: `Организация` is declared as is; `Account` / `Валюта` / `Подразделение` come from
           // their Dr/Cr pairs (#330) — checked live (GET only): БП 3.0 `Хозрасчетный/Balance()?$expand=Account,Валюта`
-          // sends both entities. `BalancedAccount` has no pair of its name and gets none, though 1С expands it too.
+          // sends both entities. The `_Turnover` row's correspondence gets the target of its dimension (#370) —
+          // checked live: `Хозрасчетный/Turnovers(…)?$expand=*` sends `BalancedAccount`, `ВалютаBalanced`, …
           expect(built.schemas.AccountingRegister_Хозрасчетный_Balance?.navigation).toEqual({
             Account: { type: 'ChartOfAccounts_Хозрасчетный' },
             Организация: { type: 'Catalog_Организации' },
             Валюта: { type: 'Catalog_Валюты' },
             Подразделение: { type: 'Catalog_ПодразделенияОрганизаций' },
           })
-          expect(built.schemas.AccountingRegister_Хозрасчетный_Turnover?.navigation).not.toHaveProperty(
-            'BalancedAccount',
-          )
+          expect(built.schemas.AccountingRegister_Хозрасчетный_Turnover?.navigation).toMatchObject({
+            BalancedAccount: { type: 'ChartOfAccounts_Хозрасчетный' },
+            ВалютаBalanced: { type: 'Catalog_Валюты' },
+            ПодразделениеBalanced: { type: 'Catalog_ПодразделенияОрганизаций' },
+          })
+          // A subconto type is linked to no row by the EDMX: none (#370).
+          expect(built.schemas.AccountingRegister_Хозрасчетный_ExtDimensions?.navigation).toBeUndefined()
         }
         // No other ComplexType gets one.
         for (const c of model.complexTypes) {

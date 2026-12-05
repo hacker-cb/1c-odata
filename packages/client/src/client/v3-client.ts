@@ -2,11 +2,13 @@
 
 import { assertAuthHeader } from '../auth/basic.js'
 import { assertServerTimezone, assertServiceRoot, assertShape, type Connection, type DataShape } from '../connection.js'
-import { InvalidArgumentError } from '../errors.js'
+import { InvalidArgumentError, ODataError, ParseError, SchemaGapError, SchemaMismatchError } from '../errors.js'
 import type { ODataV3FunctionsBase, WithInstanceRef } from '../functions.js'
 import type { SchemaRefreshedEvent } from '../hooks/types.js'
 import { requestWithRetry } from '../http/retry.js'
-import { request, requestStream } from '../http/transport.js'
+import { noScrub, type Scrub } from '../http/secrets.js'
+import { type RawResponse, request, requestStream } from '../http/transport.js'
+import { isErrorEnvelope, leaks } from '../parser.js'
 import { noteSchemaLoadedAt, requireSetSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
 import { type SchemaFingerprint, schemaFingerprint } from '../schema/fingerprint.js'
@@ -21,6 +23,7 @@ import {
   assertSignal,
   assertTimeout,
   type ClientOptions,
+  type FetchLike,
   type RequestOptions,
 } from './options.js'
 import { createFunctionsProxy } from './v3-functions-proxy.js'
@@ -105,6 +108,9 @@ function assertIndexShape(index: unknown): asserts index is MetadataIndex {
 }
 
 let bindSchema: (client: ODataV3Client<unknown>, source: SchemaSource, conn: Connection, schema: Schema) => void
+let bindingOf: (client: ODataV3Client<unknown>) => { source: SchemaSource; conn: Connection } | undefined
+let fetchOf: (client: ODataV3Client<unknown>) => FetchLike | undefined
+let signalOf: (client: ODataV3Client<unknown>) => AbortSignal | undefined
 let adoptSchema: (
   client: ODataV3Client<unknown>,
   schema: Schema,
@@ -142,6 +148,179 @@ export function adoptClientSchema(
   detail: Pick<SchemaRefreshedEvent, 'cause' | 'entitySet' | 'fields'>,
 ): void {
   adoptSchema(client, schema, detail)
+}
+
+/**
+ * What {@link readReply} takes beside the reply: where it stands in a stream,
+ * the call's signal, and — for the reply of a write 1С accepted — the key of
+ * the entity written.
+ *
+ * @internal
+ */
+export interface ReadReplyOptions {
+  /** A stream's page `$skip`, put on a {@link SchemaMismatchError}. */
+  offset?: number | undefined
+  /** The call's own signal (`RequestOptions.signal`): a refresh is waited for no longer than it, nor the client's. */
+  signal?: AbortSignal | undefined
+  /**
+   * The reply is of a write 1С accepted: an error reading it says so
+   * (`ParseError.written`), with `key()` — the entity's key where known — as
+   * its `entityKey`.
+   */
+  written?: { key: () => EntityKey | undefined } | undefined
+}
+
+/**
+ * Read a reply of 1С by the snapshot `at` — `read` its parse — and, where the
+ * reply departs from that schema (`SchemaGapError`: a data field it does not
+ * declare, a value of another JSON type than its field's — the base changed),
+ * refresh the client's schema source once (`refresh(conn, { ifOlderThan:
+ * refreshWindow })`: joined with any refresh under way, not sooner than the
+ * window after the last attempt) and read the SAME reply again by the snapshot
+ * it holds then — no request is repeated. Read so, the client goes over to that
+ * snapshot (`adoptClientSchema`, `schemaRefreshed` with `cause: 'response'`)
+ * and the value is returned with the view it was read by, for a stream's next
+ * page. A reply that still departs, a refresh that failed (its error the
+ * `cause`) or gave no newer schema, a refreshed schema that no longer holds the
+ * path, and a client with no source (built with its index alone) end in a
+ * {@link SchemaMismatchError}, its message and fields scrubbed by `scrub`
+ * (#364). Every `ParseError` of the reply of a write is `written: true`.
+ *
+ * @internal
+ */
+export async function readReply<R>(
+  client: ODataV3Client<unknown>,
+  at: SchemaView,
+  entitySet: string,
+  scrub: Scrub | undefined,
+  read: (view: SchemaView) => R,
+  more: ReadReplyOptions = {},
+): Promise<{ value: R; at: SchemaView }> {
+  try {
+    return await readOrRefresh(client, at, entitySet, scrub ?? noScrub, read, more)
+  } catch (e) {
+    // An `odata.error` envelope passed on with a 200 is 1С's refusal: no write was made.
+    if (more.written === undefined || !(e instanceof ParseError) || isErrorEnvelope(e)) throw e
+    throw writtenError(e, more.written.key, scrub ?? noScrub)
+  }
+}
+
+async function readOrRefresh<R>(
+  client: ODataV3Client<unknown>,
+  at: SchemaView,
+  entitySet: string,
+  scrub: Scrub,
+  read: (view: SchemaView) => R,
+  more: ReadReplyOptions,
+): Promise<{ value: R; at: SchemaView }> {
+  let gap: SchemaGapError
+  try {
+    return { value: read(at), at }
+  } catch (e) {
+    if (!(e instanceof SchemaGapError)) throw e
+    gap = e
+  }
+  // The fields are paths of the reply — the names it sent, scrubbed as the message is.
+  const fields = gap.fields.map(scrub)
+  // What a refresh does not settle: a field outside the schema, a value of another JSON type — the
+  // SchemaMismatchError; a value only of another form (a soft gap) is corrupt — a ParseError, as it stands. A cause
+  // quoting the credentials is dropped (#364).
+  const mismatch = (g: SchemaGapError, view: SchemaView, why: string, cause?: unknown): ParseError => {
+    const kept = cause !== undefined && !leaks(cause, scrub) ? { cause } : {}
+    if (g.soft)
+      return new ParseError(scrub(g.message), g.cause !== undefined && !leaks(g.cause, scrub) ? { cause: g.cause } : {})
+    return new SchemaMismatchError(scrub(`${g.message} — ${why}`), {
+      entitySet,
+      fields: g.fields.map(scrub),
+      fingerprint: schemaFingerprint(view.metadataIndex).index,
+      ...(more.offset !== undefined ? { offset: more.offset } : {}),
+      ...kept,
+    })
+  }
+  const binding = bindingOf(client)
+  if (binding === undefined) {
+    throw mismatch(
+      gap,
+      at,
+      'the client was built with its index alone and has no schema source to refresh: build it with createClient, or rebuild its index',
+    )
+  }
+  const { source, conn } = binding
+  let schema: Schema
+  const signals = [signalOf(client), more.signal].filter((s): s is AbortSignal => s !== undefined)
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+  try {
+    const fetch = fetchOf(client)
+    schema = await source.refresh(conn, {
+      ifOlderThan: source.refreshWindow,
+      ...(fetch !== undefined ? { fetch } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+  } catch (err) {
+    // The call was aborted while it waited: its abort, as any call's — not a reply that departs.
+    if (signal?.aborted === true) throw err
+    throw mismatch(gap, at, 'refreshing the schema failed', err)
+  }
+  if (schema.index === at.metadataIndex) {
+    throw mismatch(gap, at, `the schema refreshed within the last ${source.refreshWindow} ms is the one it was read by`)
+  }
+  const view: SchemaView = { ...at, metadataIndex: schema.index, loadedAt: schema.loadedAt }
+  let value: R
+  try {
+    value = read(view)
+  } catch (e) {
+    if (e instanceof SchemaGapError) throw mismatch(e, view, 'the refreshed schema does not declare it either')
+    // The refreshed schema no longer holds the path (`UnknownSchemaNameError`) or its type: the reply departs from
+    // it still.
+    if (e instanceof ODataError && !(e instanceof ParseError)) {
+      throw mismatch(gap, view, `the refreshed schema does not read it either: ${e.message}`, e)
+    }
+    throw e
+  }
+  adoptSchema(client, schema, { cause: 'response', entitySet, fields })
+  return { value, at: view }
+}
+
+/** An entity key for a message — a `bigint`, a `Date`, a `OneCDateTime` as their text; never a throw. */
+function keyText(key: EntityKey): string {
+  if (typeof key === 'string') return JSON.stringify(key)
+  try {
+    return JSON.stringify(key, (_, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))
+  } catch {
+    return 'a composite key'
+  }
+}
+
+/**
+ * `e` — an error reading the reply of a write 1С accepted — as the same kind
+ * of error saying so: `written: true`, the entity's key, and what to do.
+ */
+function writtenError(e: ParseError, key: () => EntityKey | undefined, scrub: Scrub): ParseError {
+  if (e.written) return e
+  let entityKey: EntityKey | undefined
+  try {
+    entityKey = key()
+  } catch {
+    entityKey = undefined
+  }
+  const shown = entityKey === undefined ? '' : ` (${scrub(keyText(entityKey))})`
+  const message = `${e.message} — the write was made, only its reply was not read: do not repeat it; read the entity again by its key${shown}${e instanceof SchemaMismatchError ? ' after refreshing the schema' : ''}`
+  const opts = {
+    written: true,
+    ...(entityKey !== undefined ? { entityKey } : {}),
+    ...(e.cause !== undefined ? { cause: e.cause } : {}),
+    ...(e.request !== undefined ? { request: e.request } : {}),
+  }
+  if (e instanceof SchemaMismatchError) {
+    return new SchemaMismatchError(message, {
+      ...opts,
+      entitySet: e.entitySet,
+      fields: e.fields,
+      fingerprint: e.fingerprint,
+      offset: e.offset,
+    })
+  }
+  return new ParseError(message, opts)
 }
 
 /**
@@ -261,6 +440,9 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
       noteSchemaLoadedAt(schema.index, schema.loadedAt)
     }
     adoptSchema = (client, schema, detail) => client.#adopt(schema, detail)
+    bindingOf = (client) => client.#binding
+    fetchOf = (client) => client.opts.fetch
+    signalOf = (client) => client.opts.signal
   }
 
   constructor(opts: ODataV3ClientOptions) {
@@ -575,7 +757,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     entitySet: string,
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
-  ): Promise<{ status: number; statusText: string; body: string; headers: Record<string, string> }> {
+  ): Promise<RawResponse> {
     // A body `prepareWrite` serialized goes as it is; any other one is transformed and serialized here, checked
     // against its set's schema — bigint as its wire string, a non-finite number refused (Date can't be fixed by a
     // replacer — toJSON runs before it; dates are handled in transformWriteBody).

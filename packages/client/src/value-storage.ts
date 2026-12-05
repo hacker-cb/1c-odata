@@ -109,5 +109,5 @@ export async function writeStream(
     [`${prop}_Base64Data`]: input.base64Data,
   }
   const raw = await client.transportPatch(url, body, opts, entitySet, extraHeaders)
-  refuseErrorBody(raw.body, 'Expected a successful writeStream()')
+  refuseErrorBody(raw.body, 'Expected a successful writeStream()', raw.scrub)
 }

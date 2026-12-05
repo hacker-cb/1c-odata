@@ -37,6 +37,15 @@ const TOP = { top: 50 }
 // 45845392446), so the retries span about 2.5 minutes. The test timeout applies
 // to each attempt: room for the two calls of one.
 const STALL = { ...TOP, timeout: 20_000 }
+
+// The turnovers-only register's period, per base. УТ's `ВыручкаИСебестоимостьПродаж` holds the store's every sale:
+// over a month its `Turnovers` outlasted the 20 s timeout on every attempt — on CI and locally, `master` and a PR alike
+// (December 2026) — while over one day it answers in under half a second (measured, GET only: 2026-04-07, 12 rows,
+// 89–352 ms; the month timed out at 25 s). The test checks the call's form, not 1С's speed: a day with movements is
+// enough. БП's `ВозвратыТоваров` keeps the month — its one movement falls in it, answered in about 100 ms.
+const TURNOVERS_ONLY_PERIOD: Record<string, { from: Date; to: Date }> = {
+  'trade_v11.5': { from: new Date('2026-04-07T00:00:00+03:00'), to: new Date('2026-04-07T23:59:59+03:00') },
+}
 const STALL_TEST = {
   timeout: 60_000,
   retry: { count: 3, delay: 20_000, condition: /^Request timed out after \d+ms$/ },
@@ -70,11 +79,12 @@ for (const { fixture, profile } of activeFixtures()) {
 
     if (reg.turnoverSet) {
       const turnoverSet = reg.turnoverSet
+      const period = TURNOVERS_ONLY_PERIOD[fixture.id] ?? { from, to }
       it(
         `turnovers({ Period: { from, to } }) on a turnovers-only register (${turnoverSet}) resolves`,
         STALL_TEST,
         async () => {
-          const rows = await client.register(turnoverSet).turnovers({ Period: { from, to } }, STALL)
+          const rows = await client.register(turnoverSet).turnovers({ Period: period }, STALL)
           expect(Array.isArray(rows)).toBe(true)
         },
       )
