@@ -535,6 +535,10 @@ describe('credentialScrub', () => {
     expect(scrub(`[${auth.header}]`)).toBe(`[${REDACTED}]`)
   })
 
+  it('scrubs a token after the scheme whatever its length', () => {
+    expect(credentialScrub(['Bearer x'])('h=Bearer x t=x')).toBe(`h=${REDACTED} t=${REDACTED}`)
+  })
+
   it('handles a scheme other than Basic: the value and its token', () => {
     const scrub = credentialScrub(['Bearer abc.def.ghi'])
     expect(scrub('h=Bearer abc.def.ghi t=abc.def.ghi')).toBe(`h=${REDACTED} t=${REDACTED}`)

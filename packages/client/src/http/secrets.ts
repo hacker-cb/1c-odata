@@ -51,7 +51,8 @@ function secretsOf(value: string): string[] {
   if (space > 0) {
     const scheme = header.slice(0, space)
     const token = header.slice(space).trim()
-    if (token.length >= MIN_SECRET) out.add(token)
+    // Whatever its length: the threshold is the standalone password's alone.
+    if (token !== '') out.add(token)
     if (scheme.toLowerCase() === 'basic' && BASE64.test(token)) {
       const decoded = Buffer.from(token, 'base64').toString('utf8')
       const colon = decoded.indexOf(':')
