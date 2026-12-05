@@ -770,14 +770,26 @@ describe('SchemaSource.refresh — which load it joins (#384)', () => {
     expect(schemas.peek(conn)).toBe(await refreshed)
   })
 
-  it('explicit refreshes called while one runs join it, as before', async () => {
+  it('an explicit refresh called after another explicit request left starts its own load after it', async () => {
     const s = heldStub()
     const schemas = source()
     const first = schemas.refresh(conn)
     await vi.waitFor(() => expect(s.calls()).toBe(1))
+    // The base may have changed since A's request left: B takes none of it.
     const second = schemas.refresh(conn)
     await s.release(0)
-    expect(await second).toBe(await first)
+    expect(fields(await first)).toContain('Code0')
+    await s.release(1)
+    expect(fields(await second)).toContain('Code1')
+    expect(s.calls()).toBe(2)
+  })
+
+  it('explicit refreshes called before the request left join it', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const [a, b] = [schemas.refresh(conn), schemas.refresh(conn)]
+    await s.release(0)
+    expect(await b).toBe(await a)
     expect(s.calls()).toBe(1)
   })
 

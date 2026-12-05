@@ -182,8 +182,6 @@ interface Load {
   from1c: boolean
   /** When its request left for 1С — the source's tick then (`#tick`); `0` until it does. */
   wentAt: number
-  /** Started by an explicit `refresh()` (`ifOlderThan` 0): another explicit one joins it whenever it began. */
-  explicit: boolean
 }
 
 /**
@@ -192,8 +190,8 @@ interface Load {
  *
  * - **One load at a time.** Every call wanting a base's schema while it loads
  *   — `get`, a background load, `refresh` with `ifOlderThan` — waits for that
- *   one download. An explicit `refresh()` takes it only where it went to 1С no
- *   earlier than the call (or is another explicit refresh's); one that went
+ *   one download. An explicit `refresh()` takes it only where its request
+ *   left for 1С no earlier than the call, whoever started it; one that left
  *   before is waited out, and a new load follows (#384).
  * - **No call waits for a refresh.** A schema is a snapshot: a new one
  *   replaces the old when it is ready, and until then `get` and `peek` answer
@@ -331,9 +329,9 @@ export class SchemaSource {
   /**
    * Load the base's schema from 1С again and answer with the new one once it
    * is in memory. An explicit refresh (`ifOlderThan` 0, the default) joins a
-   * load from 1С under way with the same password only where it went to 1С no
-   * earlier than this call, or is another explicit refresh's: one that went
-   * before — a background load past `ttl`, another call's `get` — may answer
+   * load from 1С under way with the same password only where its request left
+   * no earlier than this call — whoever started it: one that left before — a
+   * background load past `ttl`, another call's `get` or `refresh` — may answer
    * with the schema from before the base changed, so it is waited out and a
    * new load starts. With `ifOlderThan`, it joins any load from 1С under way,
    * and loads only where the last attempt ended at least that long ago (see
@@ -355,20 +353,18 @@ export class SchemaSource {
     const key = schemaKey(pinned)
     const password = pinned.auth.password
     const explicit = ifOlderThan === 0 && !(opts !== null && typeof opts === 'object' && SELF_HEALING.has(opts))
-    // The loads that went to 1С so far: an explicit refresh takes none of them but another explicit one's (#384).
+    // The loads whose request left for 1С so far: an explicit refresh takes none of them, whoever started it (#384).
     const since = this.#tick
     // A load not yet gone (`wentAt` 0, registered this tick) sends its request after this call: it is in time.
     const answers = (load: Load): boolean =>
-      load.from1c &&
-      load.password === password &&
-      (!explicit || load.explicit || load.wentAt === 0 || load.wentAt > since)
+      load.from1c && load.password === password && (!explicit || load.wentAt === 0 || load.wentAt > since)
     for (;;) {
       const entry = this.#entry(key)
       const loading = entry.loading
       if (loading !== undefined) {
         if (answers(loading)) return settleWithin(loading.promise, signal)
-        // A load that may answer from the store, runs with another password, or — for an explicit refresh — went to
-        // 1С before it was called: not the refresh asked for.
+        // A load that may answer from the store, runs with another password, or — for an explicit refresh — whose
+        // request left before it was called: not the refresh asked for.
         await settleWithin(
           loading.promise.catch(() => undefined),
           signal,
@@ -384,7 +380,7 @@ export class SchemaSource {
         if (failed !== undefined && failed.password === password) throw failed.error
         if (failed === undefined && entry.schema !== undefined) return entry.schema
       }
-      return settleWithin(this.#load(key, entry, pinned, 'refresh', fetch, explicit), signal)
+      return settleWithin(this.#load(key, entry, pinned, 'refresh', fetch), signal)
     }
   }
 
@@ -444,7 +440,6 @@ export class SchemaSource {
     conn: Connection,
     reason: SchemaLoadReason,
     fetch: FetchLike | undefined,
-    explicit = false,
   ): Promise<Schema> {
     // A load that will not ask the store goes to 1С from the start — a `refresh()` may join it at once.
     const from1c = reason === 'refresh' || this.#store === undefined
@@ -453,7 +448,6 @@ export class SchemaSource {
       password: conn.auth.password,
       from1c,
       wentAt: 0,
-      explicit,
     }
     load.promise = (async (): Promise<Schema> => {
       // Past the caller's turn first: the load is registered before any store or observer code runs, so one
