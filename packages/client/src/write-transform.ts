@@ -1,7 +1,7 @@
 import type { DateMode } from './connection.js'
 import { InvalidArgumentError } from './errors.js'
 import { setOwn } from './own-key.js'
-import { schemaOfRef } from './schema-lookup.js'
+import { isEnumType, schemaOfRef } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import { isDate } from './url-builder.js'
@@ -114,13 +114,19 @@ function kindOfField(
     type = holder.items
   } else {
     const { schema } = holder
-    if (!Object.hasOwn(schema.properties, key)) throw outsideSchema(schema, key, at)
+    if (!Object.hasOwn(schema.properties, key)) {
+      // A reference written by its entity's URI — `<Navigation>@odata.bind` (docs 17.4.13.1.3) — is no field of
+      // its own: a string beside a navigation the schema declares.
+      if (isBind(schema, key) && typeof v === 'string') return undefined
+      throw outsideSchema(schema, key, at)
+    }
     type = (schema.properties[key] as { type: string }).type
   }
   // `JSON.stringify` writes a `Number`, `String` or `Boolean` object as the scalar it holds — after the replacer.
   if (typeof v !== 'object' || v === null || isBoxedScalar(v)) {
-    // A scalar fits an `Edm.*` type; `null` fits any. A complex value or a collection wants an object or array.
-    if (v === null || type.startsWith('Edm.')) return undefined
+    // A scalar fits an `Edm.*` type or an enumeration; `null` fits any. A complex value or a collection wants an
+    // object or array.
+    if (v === null || type.startsWith('Edm.') || isEnumType(index, type)) return undefined
     throw formMismatch(at, type, v)
   }
   const items = /^Collection\((.*)\)$/.exec(type)?.[1]
@@ -138,10 +144,26 @@ function kindOfField(
   return { schema: inner }
 }
 
-/** Whether `v` is a `Number`, `String` or `Boolean` object of any realm — what `JSON.stringify` unwraps. */
+/** The suffix of a reference written by its entity's URI (docs 17.4.13.1.3). */
+const ODATA_BIND = '@odata.bind'
+
+/** Whether `key` is `<navigation>@odata.bind` for a navigation `schema` declares. */
+function isBind(schema: EntitySchema, key: string): boolean {
+  if (!key.endsWith(ODATA_BIND) || schema.navigation === undefined) return false
+  return Object.hasOwn(schema.navigation, key.slice(0, -ODATA_BIND.length))
+}
+
+/**
+ * Whether `v` is a `Number`, `String` or `Boolean` object of any realm — what `JSON.stringify` unwraps. Told by
+ * its internal slot alone: no `valueOf` of its own is called, so the serialization reads it once.
+ */
 function isBoxedScalar(v: object): boolean {
-  if (numberObjectValue(v) !== undefined) return true
-  for (const unbox of [String.prototype.valueOf, Boolean.prototype.valueOf]) {
+  const unboxers: ((this: unknown) => unknown)[] = [
+    Number.prototype.valueOf,
+    String.prototype.valueOf,
+    Boolean.prototype.valueOf,
+  ]
+  for (const unbox of unboxers) {
     try {
       unbox.call(v) // throws for anything but that kind of object
       return true
@@ -156,7 +178,7 @@ function isBoxedScalar(v: object): boolean {
 function outsideSchema(schema: EntitySchema, key: string, at: string): InvalidArgumentError {
   const what =
     schema.navigation !== undefined && Object.hasOwn(schema.navigation, key)
-      ? 'a navigation an $expand brought, which is not written — drop it from the body'
+      ? `a navigation an $expand brought, which is not written — drop it from the body (a reference is written as its ${JSON.stringify(`${key}${ODATA_BIND}`)}, or its _Key field)`
       : key.endsWith('_Expanded')
         ? 'the entity an $expand of a composite reference brought, which is not written — drop it from the body'
         : key.startsWith('odata.') || key.includes('@')
@@ -220,11 +242,14 @@ function transformCollection(
   metadataIndex: MetadataIndex,
   dateMode: DateMode,
 ): unknown {
+  // A collection of date-times is written item by item, as one date-time is (1С declares none; the read path reads one).
+  if (propType === 'Collection(Edm.DateTime)') return v.map((item) => transformDateTime(item, tz))
   const innerSchema = schemaOfRef(metadataIndex, propType)
   // A row type the index does not hold: written as given, for `serializeWriteBody` to refuse.
   if (innerSchema === undefined) return v
+  // Only a row object is a row: an array in its place goes as given, for `serializeWriteBody` to refuse.
   return v.map((item) =>
-    typeof item === 'object' && item !== null
+    typeof item === 'object' && item !== null && !Array.isArray(item)
       ? transformDatesToWire(item as Record<string, unknown>, innerSchema, tz, metadataIndex, dateMode)
       : item,
   )
@@ -272,7 +297,9 @@ export function transformDatesToWire(
   metadataIndex: MetadataIndex,
   dateMode: DateMode,
 ): Record<string, unknown> {
-  if (dateMode === 'string') return body
+  // A body that serializes itself (`toJSON`) goes as it serializes — its own fields are not what is sent — as
+  // `splitValueStorages` leaves it; `serializeWriteBody` checks what its `toJSON` returns.
+  if (dateMode === 'string' || serializesItself(body)) return body
 
   // Every key of the body is written as the payload's own field — `__proto__` included (a row read back
   // carries it as one; plain assignment would swap the payload's prototype for it and drop the field).

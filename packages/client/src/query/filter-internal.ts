@@ -589,7 +589,7 @@ export function makeFieldProxy<T>(prefix: string, ctx: CompileContext, schema?: 
  * last segment of a path its other segments lead to — else `undefined`.
  */
 function fieldType(ctx: CompileContext, schema: EntitySchema | undefined, key: string): string | undefined {
-  const segments = key.split('/').map((s) => s.trim())
+  const segments = key.split('/')
   const last = segments.pop() as string
   let owner = schema
   if (segments.length > 0) {

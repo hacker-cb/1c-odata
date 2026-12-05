@@ -135,6 +135,20 @@ export function typeNameOfRef(index: MetadataIndex, typeRef: string | undefined)
 }
 
 /**
+ * Whether the declared type `typeRef` (`<ns>.E`, or `Collection(<ns>.E)`)
+ * names an enumeration of the index (`MetadataIndex.enums`) — a scalar value,
+ * read and written as it is. Own keys only.
+ */
+export function isEnumType(index: MetadataIndex, typeRef: string): boolean {
+  let t = typeRef
+  if (t.startsWith('Collection(') && t.endsWith(')')) t = t.slice('Collection('.length, -1)
+  const prefix = `${index.schemaNamespace}.`
+  if (!t.startsWith(prefix)) return false
+  const enums: unknown = index.enums
+  return typeof enums === 'object' && enums !== null && Object.hasOwn(enums, t.slice(prefix.length))
+}
+
+/**
  * The schema a declared property type refers to — {@link typeNameOfRef}, then
  * its schema.
  */
@@ -162,8 +176,9 @@ export function typeNameOfNavigation(
 /**
  * The schema a path segment leads to from `schema` — in a `$select` such as
  * `Владелец/Файл` or `Товары/Файл`: a navigation's target, else a tabular
- * part's row type (a property typed `Collection(<a type the index holds>)`).
- * `undefined` where it is neither. Own keys only, as everywhere here.
+ * part's row type (a property typed `Collection(<a type the index holds>)`),
+ * else a complex value's type (a property typed `<a type the index holds>`).
+ * `undefined` where it is none. Own keys only, as everywhere here.
  */
 export function schemaOfSegment(
   index: MetadataIndex,
@@ -172,8 +187,7 @@ export function schemaOfSegment(
 ): EntitySchema | undefined {
   const target = schemaOfType(index, typeNameOfNavigation(index, schema, segment))
   if (target !== undefined || schema === undefined || !Object.hasOwn(schema.properties, segment)) return target
-  const type = schema.properties[segment]?.type
-  return type?.startsWith('Collection(') === true ? schemaOfRef(index, type) : undefined
+  return schemaOfRef(index, schema.properties[segment]?.type)
 }
 
 /**

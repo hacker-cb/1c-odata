@@ -1,4 +1,5 @@
 import { MetadataError } from './errors.js'
+import { isEnumType } from './schema-lookup.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
 
 /**
@@ -14,7 +15,7 @@ import type { EntitySchema, MetadataIndex } from './validate.js'
  *
  * An index carrying `shape` — one 0.13 built, the data shape baked in — is
  * refused: since 0.14 the index is the schema alone and the shape a setting
- * of the client (`ClientOptions.shape` / `Connection.shape`). Ignoring it
+ * of the client (`ODataV3ClientOptions.shape` / `Connection.shape`). Ignoring it
  * would read the base under another shape without a word (a stored
  * `int64Mode: 'bigint'` turned into numbers); rebuild the index instead. Mismatches throw `MetadataError` with a
  * JSON-path breadcrumb pointing at the offending node (e.g.
@@ -58,7 +59,7 @@ function assertPropertySchema(v: unknown, filePath: string, path: string): void 
   // A negative or fractional length would refuse every write of a string into the field under
   // `validateOnWrite`: a damaged stored entry must fail here, not block writes later.
   const max = v.maxLength
-  if (max !== undefined && (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 0)) {
+  if (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 0)) {
     const got = typeof max === 'number' ? String(max) : max === null ? 'null' : typeof max
     throw new MetadataError(
       `Invalid metadata at ${filePath} ${path}.maxLength: expected a non-negative integer, got ${got}`,
@@ -142,10 +143,10 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
       )
     }
   }
-  if (Object.hasOwn(v, 'shape')) {
+  if (v.shape !== undefined) {
     throw new MetadataError(
       `Invalid metadata at ${filePath} ${path}.shape: the index holds no data shape since 0.14 — ` +
-        'set ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
+        'set ODataV3ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
     )
   }
   if (v.enums !== undefined) assertEnumCatalog(v.enums, filePath, `${path}.enums`)
@@ -153,15 +154,18 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
   const dangling = danglingReference(v as unknown as MetadataIndex)
   if (dangling !== undefined) {
     throw new MetadataError(
-      `Invalid metadata at ${filePath} ${path}.${dangling.at}: type ${JSON.stringify(dangling.type)} is not in ${path}.schemas`,
+      `Invalid metadata at ${filePath} ${path}.${dangling.at}: ${dangling.in === 'schemas' ? 'type' : 'set'} ${JSON.stringify(dangling.type)} is not in ${path}.${dangling.in}`,
     )
   }
 }
 
 /**
- * The first reference of `index` to a type it holds no schema for — a property
- * typed `<ns>.T` or `Collection(<ns>.T)`, a navigation's target, a virtual
- * table's row type — with its path below the index root, else `undefined`.
+ * The first reference of `index` leading nowhere — a property typed `<ns>.T`
+ * or `Collection(<ns>.T)` where `T` is neither a schema nor an enumeration of
+ * the index, a navigation's target or a virtual table's row type it holds no
+ * schema for, a virtual table of a set `entitySetToType` does not list — with
+ * its path below the index root and the table it is missing from, else
+ * `undefined`.
  * Every value the index types is read by the schema it names (0.14: no value is
  * read without one), so a reference leading nowhere is a broken index, refused
  * when it is loaded rather than met in a reply. `Edm.*` types, and collections
@@ -169,15 +173,23 @@ function assertMetadataIndex(v: unknown, filePath: string, path: string): assert
  *
  * @internal
  */
-export function danglingReference(index: MetadataIndex): { at: string; type: string } | undefined {
+export function danglingReference(
+  index: MetadataIndex,
+): { at: string; type: string; in: 'schemas' | 'entitySetToType' } | undefined {
   const holds = (local: string): boolean => Object.prototype.propertyIsEnumerable.call(index.schemas, local)
+  // An enumeration's type is a scalar's, no schema's: a property may name it.
+  const typed = (local: string): boolean => holds(local) || isEnumType(index, `${index.schemaNamespace}.${local}`)
   for (const [typeName, schema] of Object.entries(index.schemas)) {
-    const found = danglingInSchema(schema, `${index.schemaNamespace}.`, holds)
-    if (found !== undefined) return { at: `schemas.${typeName}.${found.at}`, type: found.type }
+    const found = danglingInSchema(schema, `${index.schemaNamespace}.`, typed, holds)
+    if (found !== undefined) return { at: `schemas.${typeName}.${found.at}`, type: found.type, in: 'schemas' }
   }
   for (const [set, fns] of Object.entries(index.functions ?? {})) {
+    // A virtual table is reached through its set: one whose set the index does not list leads nowhere.
+    if (!Object.prototype.propertyIsEnumerable.call(index.entitySetToType, set)) {
+      return { at: `functions.${set}`, type: set, in: 'entitySetToType' }
+    }
     for (const [name, fn] of Object.entries(fns)) {
-      if (!holds(fn.type)) return { at: `functions.${set}.${name}.type`, type: fn.type }
+      if (!holds(fn.type)) return { at: `functions.${set}.${name}.type`, type: fn.type, in: 'schemas' }
     }
   }
   return undefined
@@ -187,12 +199,13 @@ export function danglingReference(index: MetadataIndex): { at: string; type: str
 function danglingInSchema(
   schema: EntitySchema,
   prefix: string,
+  typed: (local: string) => boolean,
   holds: (local: string) => boolean,
 ): { at: string; type: string } | undefined {
   for (const [name, prop] of Object.entries(schema.properties)) {
     const inner = /^Collection\((.*)\)$/.exec(prop.type)?.[1] ?? prop.type
     if (inner.startsWith('Edm.')) continue
-    if (!inner.startsWith(prefix) || !holds(inner.slice(prefix.length))) {
+    if (!inner.startsWith(prefix) || !typed(inner.slice(prefix.length))) {
       return { at: `properties.${name}.type`, type: prop.type }
     }
   }

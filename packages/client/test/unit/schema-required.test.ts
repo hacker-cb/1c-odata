@@ -416,9 +416,225 @@ describe('the index holds the schema alone', () => {
     expect(() => parseMetadataIndex(stored)).toThrow(message)
   })
 
-  it('buildMetadataIndex refuses an EDMX with a property typed by an undeclared type', () => {
-    const broken = testEdmx({ sets: { Catalog_A: { Строки: 'Collection(Catalog_A_RowType)' } } })
-    expect(() => buildMetadataIndex(broken)).toThrow(MetadataError)
-    expect(() => buildMetadataIndex(broken)).toThrow(/schemas\.Catalog_A\.properties\.Строки\.type/)
+  it('buildMetadataIndex leaves out a property typed by an undeclared type, the rest of the base readable', () => {
+    const built = buildMetadataIndex(
+      testEdmx({
+        sets: { Catalog_A: { Код: 'Edm.String', Строки: 'Collection(Catalog_A_RowType)', Чужой: 'Other.T' } },
+      }),
+    )
+    expect(Object.keys(built.schemas.Catalog_A?.properties ?? {})).toEqual(['Код'])
+    expect(parseMetadataIndex(JSON.parse(JSON.stringify(built)))).toBeTruthy()
+  })
+})
+
+describe('review r-a18f021a — the edges of the required schema', () => {
+  const enumSpec = withCommonSets({
+    sets: {
+      Catalog_E: {
+        properties: {
+          Ref_Key: 'Edm.Guid',
+          Состояние: 'Состояния',
+          Параметры: 'Параметры',
+          Даты: 'Collection(Edm.DateTime)',
+          Владелец_Key: 'Edm.Guid',
+        },
+        navigation: { Владелец: 'Catalog_X' },
+      },
+    },
+    complex: { Параметры: { Идентификатор: 'Edm.Guid' } },
+  })
+  // An EnumType the test spec cannot declare: added to the EDMX text by hand.
+  const enumXml = testEdmx(enumSpec).replace(
+    '<EntityType Name="Catalog_E">',
+    '<EnumType Name="Состояния" UnderlyingType="Edm.Int32"><Member Name="Открыт"/><Member Name="Закрыт"/></EnumType><EntityType Name="Catalog_E">',
+  )
+  const enumIndex = buildMetadataIndex(enumXml)
+  const enumClient = () => testClient({}, { metadataIndex: enumIndex })
+
+  it('the constructor refuses an index carrying shape (0.13) and one without its lookup tables', () => {
+    const base = { baseUrl: TEST_BASE_URL, auth: BasicAuth({ username: 'u', password: 'p' }), serverTimezone: TZ }
+    const withShape = { ...index, shape: { int64Mode: 'bigint' } } as never
+    const e = thrown(() => new ODataV3Client({ ...base, metadataIndex: withShape }))
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('opts.metadataIndex.shape')
+    for (const broken of [{ schemas: {} }, { ...index, schemas: null }, { ...index, entitySetToType: undefined }]) {
+      const err = thrown(() => new ODataV3Client({ ...base, metadataIndex: broken as never }))
+      expect((err as InvalidArgumentError).argument).toBe('opts.metadataIndex')
+    }
+  })
+
+  it('an index stored with an undefined shape key loads', () => {
+    expect(() => parseMetadataIndex({ ...JSON.parse(JSON.stringify(index)), shape: undefined })).not.toThrow()
+  })
+
+  it('a maxLength past 2^53 that the builder kept loads back', () => {
+    const stored = JSON.parse(JSON.stringify(index))
+    stored.schemas.Catalog_X.properties.Code.maxLength = 2 ** 53
+    expect(() => parseMetadataIndex(stored)).not.toThrow()
+  })
+
+  it('parseMetadataIndex refuses a virtual table of a set the index does not list', () => {
+    const stored = JSON.parse(JSON.stringify(index))
+    delete stored.entitySetToType.AccumulationRegister_R
+    expect(() => parseMetadataIndex(stored)).toThrow(
+      /\$\.functions\.AccumulationRegister_R: set "AccumulationRegister_R" is not in \$\.entitySetToType/,
+    )
+  })
+
+  it('an enumeration-typed property loads, reads and writes as the scalar it is', async () => {
+    expect(enumIndex.enums?.Состояния).toBeDefined()
+    expect(() => parseMetadataIndex(JSON.parse(JSON.stringify(enumIndex)))).not.toThrow()
+    const r = parseV3Single<Record<string, unknown>>(JSON.stringify({ Состояние: 'Открыт' }), {
+      serverTimezone: TZ,
+      metadataIndex: enumIndex,
+      typeHint: 'Catalog_E',
+    })
+    expect(r.Состояние).toBe('Открыт')
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Catalog_E`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await enumClient()
+      .entity('Catalog_E')
+      .create({ Состояние: 'Закрыт' } as never)
+    expect(sent).toEqual({ Состояние: 'Закрыт' })
+  })
+
+  it('writes a reference as <navigation>@odata.bind (docs 17.4.13.1.3), and refuses one of no navigation', async () => {
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Catalog_E`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    const bind = { 'Владелец@odata.bind': `Catalog_X(guid'${G}')` }
+    await enumClient()
+      .entity('Catalog_E')
+      .create(bind as never)
+    expect(sent).toEqual(bind)
+    const e = await caught(() =>
+      enumClient()
+        .entity('Catalog_E')
+        .create({ 'Нет@odata.bind': 'x' } as never),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('Нет@odata.bind')
+    const notString = await caught(() =>
+      enumClient()
+        .entity('Catalog_E')
+        .create({ 'Владелец@odata.bind': {} } as never),
+    )
+    expect((notString as InvalidArgumentError).argument).toBe('Владелец@odata.bind')
+  })
+
+  it('writes a Collection(Edm.DateTime) item by item, as it reads one', async () => {
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Catalog_E`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await enumClient()
+      .entity('Catalog_E')
+      .create({ Даты: [new Date('2026-01-01T00:00:00+03:00'), null] } as never)
+    expect(sent).toEqual({ Даты: ['2026-01-01T00:00:00', '0001-01-01T00:00:00'] })
+  })
+
+  it('refuses an array in place of a tabular row, whatever the date shape', async () => {
+    const e = await caught(() =>
+      client()
+        .entity('Document_Y')
+        .create({ Товары: [[]] } as never),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('Товары[0]')
+  })
+
+  it('writes a body serializing itself (toJSON on its prototype) as it serializes, checked', async () => {
+    class Body {
+      #code = 'A'
+      toJSON() {
+        return { Code: this.#code }
+      }
+    }
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Catalog_X`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await client()
+      .entity('Catalog_X')
+      .create(new Body() as never)
+    expect(sent).toEqual({ Code: 'A' })
+  })
+
+  it('reads a Number subclass valueOf once', async () => {
+    let calls = 0
+    class Once extends Number {
+      override valueOf() {
+        calls++
+        return calls === 1 ? 5 : Number.NaN
+      }
+    }
+    let sent: unknown
+    server.use(
+      http.post(`${TEST_BASE_URL}/Document_Y`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ Ref_Key: G })
+      }),
+    )
+    await client()
+      .entity('Document_Y')
+      .create({ Товары: [{ Цена: new Once(0) }] } as never)
+    expect(sent).toEqual({ Товары: [{ Цена: 5 }] })
+    expect(calls).toBe(1)
+  })
+
+  it('types a path through a complex property in the filter', () => {
+    const expr = (
+      enumClient()
+        .query('Catalog_E')
+        .filter(
+          (f: Record<string, { eq: (v: unknown) => unknown }>) => f['Параметры/Идентификатор']?.eq(G) as never,
+        ) as unknown as {
+        state: { filter: { _expr: string } }
+      }
+    ).state.filter._expr
+    expect(expr).toBe(`Параметры/Идентификатор eq guid'${G}'`)
+  })
+
+  it('reads a null item of a collection navigation as null', () => {
+    const stored = JSON.parse(JSON.stringify(index))
+    stored.schemas.Document_Y.navigation.Контрагент.collection = true
+    const r = parseV3Single<Record<string, unknown>>(JSON.stringify({ Контрагент: [null, { Code: '1' }] }), {
+      ...opts,
+      metadataIndex: parseMetadataIndex(stored),
+    })
+    expect(r.Контрагент).toEqual([null, { Code: '1' }])
+  })
+
+  it('raw() of a set outside the schema sends no request', async () => {
+    const e = await caught(() => client().query('Catalog_Нет').raw())
+    expect((e as InvalidArgumentError).argument).toBe('entitySet')
+  })
+
+  it('writeStream refuses a name that is no storage before the expectVersion read', async () => {
+    const e = await caught(() =>
+      client()
+        .entity('Catalog_X', G)
+        .writeStream('Нет', { contentType: 'text/plain', base64Data: '' }, { expectVersion: 'v1' }),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('prop')
+  })
+
+  it('refuses a path that is no string with InvalidArgumentError, not a TypeError', () => {
+    const e = thrown(() => requirePathSchema(index, 1n as never))
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as Error).message).toMatch(/^A bigint is not in the schema/)
   })
 })

@@ -1,6 +1,5 @@
-import { InvalidArgumentError, MetadataError } from '../errors.js'
+import { InvalidArgumentError } from '../errors.js'
 import { setOwn } from '../own-key.js'
-import { danglingReference } from '../parse-metadata-index.js'
 import type { EntitySchema, FunctionSchema, MetadataIndex, NavigationSchema, PropertySchema } from '../validate.js'
 import type { EdmxModel } from './ast.js'
 import { navigationTargetEnd, parseEdmx } from './edmx-parser.js'
@@ -30,8 +29,28 @@ function buildSchemas(model: EdmxModel): Record<string, EntitySchema> {
     if (valueStoragesSet.size > 0) schema.valueStorages = [...valueStoragesSet].sort()
     setOwn(out, t.name, schema)
   }
+  dropDanglingProperties(model, out)
   addNavigation(model, out)
   return out
+}
+
+/**
+ * Leave out each property whose type names neither a type `schemas` holds nor an enumeration of the EDMX
+ * (another namespace's, or one the document does not declare) — as a navigation or a virtual table leading nowhere
+ * is left out: the index never carries a reference `parseMetadataIndex` would refuse, and the rest of the base
+ * stays readable. Such a field is one outside the schema. 1С declares none (УТ 11.5, БП 3.0).
+ */
+function dropDanglingProperties(model: EdmxModel, schemas: Record<string, EntitySchema>): void {
+  const prefix = `${model.schemaNamespace}.`
+  const enums = new Set(model.enumTypes.map((e) => e.name))
+  for (const schema of Object.values(schemas)) {
+    for (const [name, prop] of Object.entries(schema.properties)) {
+      const inner = /^Collection\((.*)\)$/.exec(prop.type)?.[1] ?? prop.type
+      if (inner.startsWith('Edm.')) continue
+      const local = inner.startsWith(prefix) ? inner.slice(prefix.length) : undefined
+      if (local === undefined || (!Object.hasOwn(schemas, local) && !enums.has(local))) delete schema.properties[name]
+    }
+  }
 }
 
 /**
@@ -270,7 +289,7 @@ function buildEnums(model: EdmxModel): NonNullable<MetadataIndex['enums']> {
  * Throws `MetadataError` for text that is no EDMX document, and
  * `InvalidArgumentError` for anything but a string (`argument: 'edmxXml'`).
  * The options 0.14 removed — `filter`, and `shape`, now a setting of the
- * client (`ClientOptions.shape` / `Connection.shape`) — are refused
+ * client (`ODataV3ClientOptions.shape` / `Connection.shape`) — are refused
  * (`argument: 'filter'` / `'shape'`) rather than ignored.
  *
  * The result is plain JSON-serializable data — safe to cache with
@@ -309,7 +328,7 @@ function refuseRemovedOptions(opts: unknown): void {
   }
   if (o.shape !== undefined) {
     throw new InvalidArgumentError(
-      'shape was removed from the index in 0.14: it is a setting of the client — pass it as ClientOptions.shape / Connection.shape',
+      'shape was removed from the index in 0.14: it is a setting of the client — pass it as ODataV3ClientOptions.shape / Connection.shape',
       { argument: 'shape' },
     )
   }
@@ -335,12 +354,5 @@ export function buildMetadataIndexFromModel(model: EdmxModel): MetadataIndex {
   const functions = buildFunctions(model, schemas, entitySetToType)
   addRowNavigation(model, schemas, entitySetToType, functions)
   if (Object.keys(functions).length > 0) index.functions = functions
-  // What `parseMetadataIndex` refuses on revival is refused here: an index built is an index that loads.
-  const dangling = danglingReference(index)
-  if (dangling !== undefined) {
-    throw new MetadataError(
-      `The EDMX references a type it does not declare: ${dangling.at} is ${JSON.stringify(dangling.type)}`,
-    )
-  }
   return index
 }

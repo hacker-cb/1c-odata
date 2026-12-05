@@ -1,6 +1,7 @@
 // packages/client/src/client/v3-handles.ts
 
 import { guardWrite } from '../concurrency.js'
+import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requirePathSchema } from '../query/schema-check.js'
@@ -178,7 +179,14 @@ export class V3EntityHandle<T> {
 
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
   async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    // The storage is checked before any request — the `expectVersion` read included.
+    const { schema } = requirePathSchema(this.client.metadataIndex, this.entitySet)
+    if (typeof prop !== 'string' || schema.valueStorages?.includes(prop) !== true) {
+      throw new InvalidArgumentError(
+        `writeStream: ${JSON.stringify(String(prop))} is no ValueStorage of ${this.entitySet} in the schema`,
+        { argument: 'prop', received: prop },
+      )
+    }
     const key = this.keyNow()
     // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
     const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }

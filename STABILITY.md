@@ -66,7 +66,7 @@ There is no client without a schema: `ODataV3Client` takes a `metadataIndex` (`c
 - **Filter:** a string compared with a field is written `guid'…'` where the schema types that field `Edm.Guid` — by name or at the end of a path (`'Контрагент/Ref_Key'`).
 - `shape: { dateMode: 'string' }` disables date handling on **both** paths.
 
-`shape` (`DataShape`) is a setting of the client — `ClientOptions.shape`, `Connection.shape` — and no part of the index: one index serves clients with different shapes.
+`shape` (`DataShape`) is a setting of the client — `ODataV3ClientOptions.shape`, `Connection.shape` — and no part of the index: one index serves clients with different shapes.
 
 `MetadataIndex` is a structural contract — the source is not specified: an index a `SchemaSource` built from a live `$metadata`, one built from EDMX text (`buildMetadataIndex`), or a revived entry (`parseMetadataIndex`). `buildMetadataIndex` is the one code path that builds it, so every source behaves the same.
 

@@ -26,7 +26,7 @@ describe('test schema fixture', () => {
     expect(index.schemas.Document_Y?.properties.Товары?.type).toBe(
       'Collection(StandardODATA.Document_Y_Товары_RowType)',
     )
-    expect(index.functions).toEqual({ AccumulationRegister_R: { Balance: { type: 'AccumulationRegister_R_Balance' } } })
+    expect(index.functions?.AccumulationRegister_R).toEqual({ Balance: { type: 'AccumulationRegister_R_Balance' } })
     expect(index.schemas.Catalog_X?.properties.Ref_Key).toEqual({ type: 'Edm.Guid', nullable: false })
     expect(testClient().metadataIndex.entitySetToType.Catalog_Валюты).toBe('Catalog_Валюты')
   })

@@ -9,7 +9,7 @@ import { request, requestStream } from '../http/transport.js'
 import { requirePathSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
-import { type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
+import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
 import { SerializedBody, serializeWriteBody, splitValueStorages, transformDatesToWire } from '../write-transform.js'
 import {
   assertFetch,
@@ -69,6 +69,35 @@ export interface ODataV3ClientOptions extends ClientOptions {
    * @public
    */
   shape?: DataShape
+}
+
+/**
+ * The checks the constructor makes of `opts.metadataIndex` — its lookup tables present, and no `shape` in it:
+ * one 0.13 built carries its data shape, which the client would read past without a word (a stored
+ * `int64Mode: 'bigint'` read as numbers). The rest of the index is trusted as a `MetadataIndex`;
+ * `parseMetadataIndex` checks a stored one whole.
+ */
+function assertIndexShape(index: unknown): asserts index is MetadataIndex {
+  const o = index as Record<string, unknown> | null
+  const table = (k: string) => typeof o?.[k] === 'object' && o[k] !== null
+  if (
+    typeof index !== 'object' ||
+    o === null ||
+    typeof o.schemaNamespace !== 'string' ||
+    !table('schemas') ||
+    !table('entitySetToType')
+  ) {
+    throw new InvalidArgumentError(
+      'metadataIndex is required: the client reads and writes every value by the schema — use createClient, which loads it, or pass buildMetadataIndex(edmxXml) / parseMetadataIndex(stored)',
+      { argument: 'opts.metadataIndex', received: index },
+    )
+  }
+  if (o.shape !== undefined) {
+    throw new InvalidArgumentError(
+      'metadataIndex carries a shape (built by 0.13): since 0.14 the index holds none — rebuild it (buildMetadataIndex, a SchemaSource) and pass the shape as ODataV3ClientOptions.shape / Connection.shape',
+      { argument: 'opts.metadataIndex.shape', received: o.shape },
+    )
+  }
 }
 
 const V3_BASE_HEADERS = {
@@ -162,13 +191,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // a signal that is no AbortSignal left the timer holding the process (#356).
     assertSignal(signal, 'opts.signal')
     assertFetch(fetch, 'opts.fetch')
-    // Shape only — the index is trusted as a `MetadataIndex` (`parseMetadataIndex` checks a stored one whole).
-    if (typeof metadataIndex !== 'object' || metadataIndex === null || typeof metadataIndex.schemas !== 'object') {
-      throw new InvalidArgumentError(
-        'metadataIndex is required: the client reads and writes every value by the schema — use createClient, which loads it, or pass buildMetadataIndex(edmxXml) / parseMetadataIndex(stored)',
-        { argument: 'opts.metadataIndex', received: metadataIndex },
-      )
-    }
+    assertIndexShape(metadataIndex)
     // `auth` is left out of both copies: the header lives in #authHeader alone.
     const { auth: _auth, ...rest } = opts
     const kept: Omit<ClientOptions, 'auth'> = {
@@ -233,21 +256,25 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * @internal
    */
   prepareWrite(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): SerializedBody {
-    requirePathSchema(this.v3Opts.metadataIndex, entitySet)
-    this.validateAgainstSchema(entitySet, body, method)
-    return new SerializedBody(this.serializeForSet(body, entitySet))
+    // The set's schema found once, for the check, the transform and the serialization alike.
+    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
+    this.validateAgainstSchema(entitySet, schema, body, method)
+    return new SerializedBody(this.serializeForSet(body, schema))
   }
 
-  /** A write body of `entitySet` in wire form, checked against the set's schema. @internal */
-  private serializeForSet(body: unknown, entitySet: string): string | undefined {
-    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
-    return serializeWriteBody(this.transformWriteBody(body, entitySet), schema, this.v3Opts.metadataIndex)
+  /** A write body in wire form, checked against `schema` — its set's. @internal */
+  private serializeForSet(body: unknown, schema: EntitySchema): string | undefined {
+    return serializeWriteBody(this.transformWriteBody(body, schema), schema, this.v3Opts.metadataIndex)
   }
 
   /** `validateOnWrite`'s check of a write payload against its set's schema. @internal */
-  private validateAgainstSchema(entitySet: string, body: unknown, method: 'POST' | 'PATCH' | 'PUT'): void {
+  private validateAgainstSchema(
+    entitySet: string,
+    schema: EntitySchema,
+    body: unknown,
+    method: 'POST' | 'PATCH' | 'PUT',
+  ): void {
     if (!this.v3Opts.validateOnWrite) return
-    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
     // `Nullable="false"` in 1С's EDMX is no write requirement: 1С fills a field a POST leaves out itself, and a
     // PATCH keeps what it holds (17.4, «PATCH … можно указывать только те свойства, которые необходимо обновить»).
     // A PUT carries the whole entity (17.4: «Для PUT-запроса необходимо указывать значения всех свойств
@@ -278,11 +305,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    *
    * @internal
    */
-  private transformWriteBody(body: unknown, entitySet: string): unknown {
+  private transformWriteBody(body: unknown, schema: EntitySchema): unknown {
     if (body === undefined) return undefined
     if (typeof body !== 'object' || body === null) return body
     const idx = this.v3Opts.metadataIndex
-    const { schema } = requirePathSchema(idx, entitySet)
     const dated =
       this.shape?.dateMode === 'string'
         ? (body as Record<string, unknown>)
@@ -362,10 +388,12 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // A body `prepareWrite` serialized goes as it is; any other one is transformed and serialized here, checked
     // against its set's schema — bigint as its wire string, a non-finite number refused (Date can't be fixed by a
     // replacer — toJSON runs before it; dates are handled in transformWriteBody).
+    // Every write goes to a set the schema holds — the backstop of the checks its caller made before any request.
+    const { schema } = requirePathSchema(this.v3Opts.metadataIndex, entitySet)
     const transformed =
       body instanceof SerializedBody || body === undefined
         ? body
-        : new SerializedBody(this.serializeForSet(body, entitySet))
+        : new SerializedBody(this.serializeForSet(body, schema))
     const serialized = transformed instanceof SerializedBody ? transformed.json : ''
     // Library-managed headers go LAST so they win the case-insensitive merge,
     // overriding any user attempt to set them via withHeader(). For a body

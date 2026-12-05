@@ -5,7 +5,7 @@ import { InvalidArgumentError, ParseError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
 import { requirePathSchema } from './query/schema-check.js'
-import { isCompositeReference, schemaOfType, typeNameOfRef } from './schema-lookup.js'
+import { isCompositeReference, isEnumType, schemaOfType, typeNameOfRef } from './schema-lookup.js'
 import { parseInZone } from './timezone.js'
 import { ONEC_EMPTY_DATE } from './types/core.js'
 import type { EntitySchema, MetadataIndex, NavigationSchema, PropertySchema } from './validate.js'
@@ -17,7 +17,7 @@ export interface ParseOptions {
   /** Schema index — built from `$metadata` or revived from a cache. */
   metadataIndex: MetadataIndex
   /**
-   * The client's data shape (`ClientOptions.shape`); absent — `DEFAULT_SHAPE`.
+   * The client's data shape (`ODataV3ClientOptions.shape`); absent — `DEFAULT_SHAPE`.
    *
    * @internal
    */
@@ -369,11 +369,17 @@ function mapTyped(v: unknown, type: string, ctx: ReadContext, at: string): unkno
     return v.map((el, i) => (el === null ? null : mapTyped(el, item, ctx, `${at}[${i}]`)))
   }
   if (type.startsWith('Edm.')) return mapPrimitive(v, type, ctx, at)
+  // An enumeration's value is a scalar, its member's name: as it came.
+  if (isEnumType(ctx.index, type)) return mapPrimitive(v, type, ctx, at)
   if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, type, v)
   return mapEntity(v as Record<string, unknown>, localTypeName(ctx.index, type, at), ctx, at)
 }
 
-/** An `Edm.*` value: a JSON scalar, converted where its type asks for it. */
+/**
+ * An `Edm.*` (or enumeration) value: a JSON scalar, converted where its type asks for it. An object or array is a
+ * `ParseError` in every shape — `dateMode: 'string'` passes a date-time's scalar through untouched, not a
+ * value of another form.
+ */
 function mapPrimitive(v: unknown, type: string, ctx: ReadContext, at: string): unknown {
   if (typeof v === 'object' && v !== null) throw formMismatch(at, type, v)
   if (type === 'Edm.Int64') {
@@ -381,7 +387,7 @@ function mapPrimitive(v: unknown, type: string, ctx: ReadContext, at: string): u
     return mode === 'string' ? v : int64Value(v, at, mode)
   }
   if (type === 'Edm.DateTime') {
-    // `dateMode: 'string'` passes the value through untouched, whatever it is.
+    // `dateMode: 'string'` passes the scalar through untouched.
     if (ctx.shape.dateMode === 'string') return v
     if (typeof v !== 'string') {
       throw new ParseError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describeJson(v)}`)
@@ -397,8 +403,10 @@ function mapNavigation(v: unknown, nav: NavigationSchema, ctx: ReadContext, at: 
   if (v === null) return null
   if (nav.collection === true) {
     if (!Array.isArray(v)) throw formMismatch(at, `Collection(${nav.type})`, v)
+    // A `null` item is `null`, as in a collection property.
     return v.map((el, i) => {
-      if (typeof el !== 'object' || el === null || Array.isArray(el)) throw formMismatch(`${at}[${i}]`, nav.type, el)
+      if (el === null) return null
+      if (typeof el !== 'object' || Array.isArray(el)) throw formMismatch(`${at}[${i}]`, nav.type, el)
       return mapEntity(el as Record<string, unknown>, nav.type, ctx, `${at}[${i}]`)
     })
   }

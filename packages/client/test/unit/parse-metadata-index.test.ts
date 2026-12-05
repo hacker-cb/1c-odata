@@ -52,7 +52,7 @@ describe('parseMetadataIndex', () => {
       const data = revive({ schemaNamespace: 'X', schemas: {}, entitySetToType: {}, shape })
       expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(MetadataError)
       expect(() => parseMetadataIndex(data, 'cache.json')).toThrow(
-        'Invalid metadata at cache.json $.shape: the index holds no data shape since 0.14 — set ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
+        'Invalid metadata at cache.json $.shape: the index holds no data shape since 0.14 — set ODataV3ClientOptions.shape / Connection.shape, and rebuild the index (buildMetadataIndex, a SchemaSource)',
       )
     },
   )

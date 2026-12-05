@@ -42,6 +42,8 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Escape hatch — return native `Response` without parsing. */
   async raw(opts: RequestOptions = {}): Promise<Response> {
+    // Its reply is not read, but its path is checked as every request's is.
+    requirePathSchema(this.client.metadataIndex, this.entitySet)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
     return this.client.transportFetch(url, opts)
   }

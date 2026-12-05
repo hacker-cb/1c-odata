@@ -24,7 +24,7 @@ export function requirePathSchema(index: MetadataIndex, path: string): { typeNam
   const schema = schemaOfType(index, typeName)
   if (typeName === undefined || schema === undefined) {
     throw new InvalidArgumentError(
-      `${JSON.stringify(path)} is not in the schema: no entity set or virtual table of that name — ` +
+      `${typeof path === 'string' ? JSON.stringify(path) : `A ${typeof path}`} is not in the schema: no entity set or virtual table of that name — ` +
         'check the name, or refresh the schema if the base gained it',
       { argument: 'entitySet', received: path },
     )

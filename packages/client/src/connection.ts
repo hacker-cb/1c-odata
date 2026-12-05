@@ -30,7 +30,7 @@ export function isDateMode(v: unknown): v is DateMode {
 
 /**
  * Data-shape contract — how `Edm.*` types and 1С composites map onto JS values.
- * A setting of the client (`ClientOptions.shape`, `Connection.shape`), never
+ * A setting of the client (`ODataV3ClientOptions.shape`, `Connection.shape`), never
  * of the schema: one `MetadataIndex` serves clients with different shapes.
  *
  * @public
