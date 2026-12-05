@@ -511,7 +511,15 @@ export class RegisterHelper<T> {
   ): Promise<R[] | ReadFiPage<R>> {
     // The options read once, by name as ever — a getter of a class's prototype among them — and each `orderBy`
     // entry's `field` / `dir` once: what is checked against the schema is what the request sends.
-    const { top, skip, orderBy: given, count, select, filter, ...reqOpts } = opts
+    const { top, skip, orderBy: given, count, select, filter, ...rest } = opts
+    // The request options by name too: an object rest takes own properties only, and drops a `signal` (or
+    // `timeout`, `retry`) getter of a class's prototype — the caller's cancellation with it.
+    const reqOpts: RequestOptions = {
+      ...rest,
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
+      ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    }
     type OrderBy = NonNullable<ReadFiOptions['orderBy']>
     const orderBy: OrderBy | undefined = Array.isArray(given)
       ? (given as unknown[]).map((o) =>

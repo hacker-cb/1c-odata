@@ -287,6 +287,14 @@ describe("consistency: 'checked' (#376)", () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('a server that answers one row per request is read whole: a page of its anchor alone is no end while the window holds more', async () => {
+    const { client, urls } = base1C(3, (all, skip) => all.slice(skip, skip + 1))
+    const got = (await all(client.query<Row>('Catalog_X').pages({ pageSize: 5, consistency: 'checked' }))).flat()
+    expect(got.map((r) => r.Code)).toEqual(['C0', 'C1', 'C2'])
+    // Anchored pages bring the anchor alone; each is followed by one asked without it.
+    expect(reads(urls).map((u) => u.searchParams.get('$skip'))).toEqual(['0', '0', '1', '1', '2', '2'])
+  })
+
   it('.top() / .skip() — the window: min(top, counted − skip)', async () => {
     const { client } = base1C(10)
     expect((await all(client.query<Row>('Catalog_X').skip(8).top(5).stream({ consistency: 'checked' }))).length).toBe(2)
@@ -349,6 +357,24 @@ describe("consistency: 'checked' (#376)", () => {
     const { client } = base1C(1)
     const e = await all(client.query('Catalog_X').pages({ consistency: 'all' as never })).catch((err: unknown) => err)
     expect((e as InvalidArgumentError).argument).toBe('consistency')
+  })
+})
+
+describe('register(…) request options from a class’s prototype (#382 review)', () => {
+  it('a signal getter on the prototype is honoured, not dropped by the object rest', async () => {
+    const { client, fetch } = base1C(0)
+    class Opts {
+      count = true as const
+      get signal(): AbortSignal {
+        return AbortSignal.abort(new Error('stop'))
+      }
+    }
+    const e = await client
+      .register('AccumulationRegister_X')
+      .balance({}, new Opts())
+      .catch((err: unknown) => err)
+    expect((e as Error).message).toBe('stop')
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 
