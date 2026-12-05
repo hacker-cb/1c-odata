@@ -91,7 +91,7 @@ interface PreparedRequest {
   /** The request signal: the caller's, the timeout's and `callController`'s combined. */
   signal: AbortSignal
   /** The caller's `fetch`, read once and checked; `undefined` for `globalThis.fetch`, read when sending. */
-  fetch: FetchLike
+  fetch: FetchLike | undefined
   /**
    * Scrubs the request's credentials out of an error's text — made before the
    * fetch, which may change the headers it is handed (`http/secrets.ts`).
@@ -254,7 +254,7 @@ const fetchContractErrors = new WeakSet<object>()
  * (`argument: 'fetch'`), which {@link isFetchContractError} tells the wire's
  * error handling to pass on — not a NetworkError a retry would repeat.
  */
-async function send(fetch: FetchLike, wire: WireRequest, init: RequestInit): Promise<Response> {
+async function send(fetch: FetchLike | undefined, wire: WireRequest, init: RequestInit): Promise<Response> {
   if (fetch === undefined) return globalThis.fetch(wire.url, init)
   const response: unknown = await fetch(wire.url, init)
   const r = response as Partial<Response> | null
