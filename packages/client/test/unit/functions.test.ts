@@ -1,4 +1,4 @@
-import { BasicAuth, InvalidArgumentError, ODataV3Client } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError, ODataV3Client, OneCDateTime } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -282,7 +282,7 @@ describe('client.functions Proxy — defensive against thenable probe', () => {
 })
 
 describe('client.functions Proxy — date mapping for read FIs', () => {
-  it('parses Edm.DateTime strings to Date instances', async () => {
+  it('parses Edm.DateTime strings to OneCDateTime values (#368)', async () => {
     server.use(
       http.get(/AccumulationRegister_X\/Balance\(\).*/, () =>
         HttpResponse.json({
@@ -294,7 +294,10 @@ describe('client.functions Proxy — date mapping for read FIs', () => {
     const c = makeTypedClient()
     const result = await c.functions.AccumulationRegister_X.Balance({})
     expect(result).toHaveLength(1)
-    expect((result as { Period: Date }[])[0]?.Period).toBeInstanceOf(Date)
+    const period = (result as { Period: OneCDateTime }[])[0]?.Period
+    expect(OneCDateTime.isOneCDateTime(period)).toBe(true)
+    expect(String(period)).toBe('2025-01-15T10:30:00')
+    expect(period?.timeZone).toBe('Europe/Moscow')
   })
 
   it('maps 1С empty-date sentinel "0001-01-01T00:00:00" to null', async () => {
@@ -308,6 +311,6 @@ describe('client.functions Proxy — date mapping for read FIs', () => {
     )
     const c = makeTypedClient()
     const result = await c.functions.InformationRegister_Y.SliceLast({})
-    expect((result as { Period: Date | null }[])[0]?.Period).toBe(null)
+    expect((result as { Period: OneCDateTime | null }[])[0]?.Period).toBe(null)
   })
 })

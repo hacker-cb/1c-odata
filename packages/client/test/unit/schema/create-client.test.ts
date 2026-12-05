@@ -1,4 +1,4 @@
-import { createClient, DEFAULT_RETRY_POLICY, SchemaSource } from '@1c-odata/client'
+import { createClient, DEFAULT_RETRY_POLICY, OneCDateTime, SchemaSource } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -50,13 +50,19 @@ describe('createClient', () => {
     stubMetadata()
     server.use(
       http.get('http://example.test/odata/Catalog_X', () =>
-        HttpResponse.json({ 'odata.metadata': 'meta', value: [{ Ref_Key: 'a', Date: '2025-03-15T15:00:00' }] }),
+        HttpResponse.json({
+          'odata.metadata': 'meta',
+          value: [{ Ref_Key: '00000000-0000-0000-0000-00000000000a', Date: '2025-03-15T15:00:00' }],
+        }),
       ),
     )
     const client = await createClient(conn, { schemaSource })
     expect(client.metadataIndex?.entitySetToType['Catalog_X']).toBe('Catalog_X')
     const { value } = await client.query('Catalog_X').get()
-    expect(value[0]?.Date).toBeInstanceOf(Date)
+    const date = value[0]?.Date
+    expect(OneCDateTime.isOneCDateTime(date)).toBe(true)
+    // The client's zone rides with the value: the instant is at hand.
+    expect((date as OneCDateTime).toDate().toISOString()).toBe('2025-03-15T12:00:00.000Z')
   })
 
   it('takes the schema from the source: a second client makes no second download', async () => {

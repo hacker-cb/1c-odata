@@ -12,7 +12,12 @@ beforeEach(() => server.resetHandlers())
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
 const metadataIndex = testIndex(
-  withCommonSets({ sets: { InformationRegister_X: { Period: 'Edm.String', DataVersion: 'Edm.String' } } }),
+  withCommonSets({
+    sets: {
+      InformationRegister_X: { Period: 'Edm.String', DataVersion: 'Edm.String' },
+      InformationRegister_D: { Period: 'Edm.DateTime', DataVersion: 'Edm.String' },
+    },
+  }),
 )
 
 describe('V3EntityHandle.patch', () => {
@@ -58,7 +63,7 @@ describe('V3EntityHandle.put', () => {
         receivedBody = await request.json()
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           Code: 'A',
           Description: 'B',
           DataVersion: 'v2',
@@ -71,7 +76,7 @@ describe('V3EntityHandle.put', () => {
         'Catalog_X',
         '00000000-0000-0000-0000-00000000000a',
       )
-      .put({ Ref_Key: 'g', Code: 'A', Description: 'B', DataVersion: 'v1' })
+      .put({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'A', Description: 'B', DataVersion: 'v1' })
     expect(receivedMethod).toBe('PUT')
     expect(r.Description).toBe('B')
     expect(receivedBody).toMatchObject({ Code: 'A', Description: 'B' })
@@ -105,7 +110,7 @@ describe('V3EntityHandle.markForDeletion / unmarkForDeletion', () => {
         received = await request.json()
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DeletionMark: true,
         })
       }),
@@ -128,7 +133,7 @@ describe('V3EntityHandle.markForDeletion / unmarkForDeletion', () => {
         received = await request.json()
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           DeletionMark: false,
         })
       }),
@@ -151,7 +156,7 @@ describe('V3EntityHandle.withHeader', () => {
         dataLoadMode = request.headers.get('1c_odata-dataloadmode')
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           Code: 'A',
         })
       }),
@@ -173,7 +178,7 @@ describe('V3EntityHandle.withHeader', () => {
         h2 = request.headers.get('x-custom-2')
         return HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
-          Ref_Key: 'g',
+          Ref_Key: '00000000-0000-0000-0000-0000000000a1',
         })
       }),
     )
@@ -191,7 +196,10 @@ describe('V3EntityHandle.withHeader', () => {
     const seen: (string | null)[] = []
     const answer = ({ request }: { request: Request }) => {
       seen.push(request.headers.get('authorization'))
-      return HttpResponse.json({ 'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`, Ref_Key: 'g' })
+      return HttpResponse.json({
+        'odata.metadata': `${baseUrl}/$metadata#Catalog_X/@Element`,
+        Ref_Key: '00000000-0000-0000-0000-0000000000a1',
+      })
     }
     server.use(http.patch(/Catalog_X\(/, answer), http.post(/Catalog_X$/, answer))
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -251,18 +259,18 @@ describe('V3EntityHandle — composite key per call', () => {
     const period = new Date('2024-12-31T21:00:00Z') // 2025-01-01 00:00 Moscow
     const urls: string[] = []
     server.use(
-      http.get(/InformationRegister_X\(.*\)/, ({ request }) => {
+      http.get(/InformationRegister_D\(.*\)/, ({ request }) => {
         urls.push(decodeURIComponent(request.url))
         period.setTime(Date.parse('2025-01-31T21:00:00Z')) // reused Date moves while the check is in flight
         return HttpResponse.json({ DataVersion: 'v1' })
       }),
-      http.delete(/InformationRegister_X\(.*\)/, ({ request }) => {
+      http.delete(/InformationRegister_D\(.*\)/, ({ request }) => {
         urls.push(decodeURIComponent(request.url))
         return new HttpResponse(null, { status: 204 })
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
-    await c.entity('InformationRegister_X', { Period: period }).delete({ expectVersion: 'v1' })
+    await c.entity('InformationRegister_D', { Period: period }).delete({ expectVersion: 'v1' })
     expect(urls.map((u) => u.match(/Period=datetime'([^']+)'/)?.[1])).toEqual([
       '2025-01-01T00:00:00',
       '2025-01-01T00:00:00',

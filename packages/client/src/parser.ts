@@ -1,13 +1,12 @@
 // packages/client/src/parser.ts
 
 import { type DataShape, DEFAULT_SHAPE } from './connection.js'
-import { InvalidArgumentError, ParseError } from './errors.js'
+import { parseReply, plainJson, RawNumber, readScalar, sameDecimal } from './edm.js'
+import { ParseError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { setOwn } from './own-key.js'
 import { requirePathSchema } from './query/schema-check.js'
 import { isCompositeReference, isEnumType, schemaOfType, typeNameOfRef } from './schema-lookup.js'
-import { parseInZone } from './timezone.js'
-import { ONEC_EMPTY_DATE } from './types/core.js'
 import type { EntitySchema, MetadataIndex, NavigationSchema, PropertySchema } from './validate.js'
 
 export interface ParseOptions {
@@ -63,44 +62,45 @@ export interface CollectionResult<T> {
 const NAVIGATION_LINK = '@navigationLinkUrl'
 
 /** The wire form of an `Edm.Int64` 1С sends — a decimal integer string, optionally negative. */
-const INT64_WIRE = /^-?\d+$/
 
 /**
  * Parse a V3 collection response. Every value is read by the type the schema
- * declares for it — never by what it looks like. Maps (in `dateMode='date'`,
- * the default):
+ * declares for it — never by what it looks like — by the rules of `edm.ts`
+ * `readScalar` (the type contract of STABILITY.md):
  *   - `odata.count` (string in 1С) → `number`
- *   - `Edm.DateTime` strings → `Date` via `parseInZone(v, opts.serverTimezone)`,
- *     except sentinel `0001-01-01T00:00:00` → `null` (sentinel check runs first)
+ *   - `Edm.DateTime` → `OneCDateTime` carrying `serverTimezone`, the empty date
+ *     `0001-01-01T00:00:00` → `null`
+ *   - `Edm.Int64` → `number` (past ±(2^53 − 1) a `ParseError`), `bigint` or the
+ *     wire text per `shape.int64Mode`; `Edm.Byte/SByte/Int16/Int32` → `number`
+ *     in range; `Edm.Double/Single/Decimal` → `number` equal to the text sent
+ *     (else a `ParseError`) or that text per `shape.decimalMode` — the text read
+ *     through `JSON.parse`'s source access only where a page needs it
+ *     (`parseReplyJson`); `Edm.Guid`, `Edm.Boolean`, `Edm.String` checked as such
  *   - `<Nav>@navigationLinkUrl` annotations (a `minimalmetadata` reply's) are dropped
- *   - Edm.Int64 → bigint/number per `shape.int64Mode` (a value that is neither
- *     null, a decimal integer string within the 64-bit range nor a safe-integer
- *     JSON number is a `ParseError` in both, untouched in `'string'`); a
- *     ValueStorage pair → ValueStorage object (or null on a null half), its
+ *   - a ValueStorage pair → ValueStorage object (or null on a null half), its
  *     halves removed; a half sent without its pair stays as it came
  *   - a tabular part, a complex value, an expanded navigation or a composite
  *     reference's `<P>_Expanded` → read by its own type's schema. Where that
  *     schema is not found, or the value's form does not fit its declared type
- *     (an object in an `Edm.*` field, no array in a collection), the reply is
- *     a `ParseError` naming the field's path and the type sought — never a
- *     value handed over unread.
+ *     (an object in an `Edm.*` field, no array in a collection, a string in an
+ *     `Edm.Boolean`), the reply is a `ParseError` naming the field's path and the
+ *     type sought — never a value handed over unread.
  *   - a field the schema does not declare stays as it came, unconverted.
- *
- * In `dateMode='string'` mode parser passes Edm.DateTime through as wire string —
- * no sentinel handling, no tz conversion. User responsibility via parseInZone helper.
  *
  * A body without a `value` array, or with a row that is not an object, is a
  * `ParseError` — 1С sends an empty result as `"value": []`; so is one carrying
  * an `odata.error` envelope at its root, naming the envelope's code and message.
  */
 export function parseV3Collection<T>(body: string, opts: ParseOptions): CollectionResult<T> {
-  const parsed = safeParse(body)
-  if (typeof parsed !== 'object' || parsed === null) throw new ParseError('Expected object at root')
+  const { value: parsed, slow } = safeParse(body, opts.shape)
+  if (typeof parsed !== 'object' || parsed === null || parsed instanceof RawNumber) {
+    throw new ParseError('Expected object at root')
+  }
   const obj = parsed as Record<string, unknown>
   refuseErrorEnvelope(obj, 'Expected a "value" array in the collection response')
   // Before the rows: a malformed count fails the response without mapping them first.
   const count = inlineCount(obj['odata.count'])
-  const ctx = readOf(opts)
+  const ctx = readOf(opts, slow)
   const value = collectionRows(parsed, obj.value).map((v, i) => mapEntity(v, opts.typeHint, ctx, `value[${i}]`))
   const result: CollectionResult<T> = {
     odataMetadata: typeof obj['odata.metadata'] === 'string' ? (obj['odata.metadata'] as string) : '',
@@ -128,7 +128,7 @@ function collectionRows(root: unknown, value: unknown): Record<string, unknown>[
     throw new ParseError(`Expected a "value" array in the collection response, got ${got}`)
   }
   value.forEach((row, i) => {
-    if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+    if (!isJsonObject(row)) {
       throw new ParseError(`Expected an object at value[${i}] of the collection response, got ${describeJson(row)}`)
     }
   })
@@ -145,7 +145,8 @@ function collectionRows(root: unknown, value: unknown): Record<string, unknown>[
 function refuseErrorEnvelope(root: Record<string, unknown>, expected: string): void {
   // A `null` one is no envelope — as the error mapping of a non-2xx reads it.
   if (!Object.hasOwn(root, 'odata.error') || root['odata.error'] === null) return
-  const { code, message } = jsonErrorBody(root['odata.error'])
+  // The envelope as JSON gave it — a code sent as a number read as one, whichever parse path took the body.
+  const { code, message } = jsonErrorBody(plainJson(root['odata.error']))
   const coded = code !== '' ? ` (code ${JSON.stringify(clip(code, 20))})` : ''
   // The message is cut: a server's diagnostics can run to megabytes, and an error message is read whole.
   throw new ParseError(`${expected}, got an odata.error envelope${coded}: ${clip(message, ERROR_MESSAGE_MAX)}`)
@@ -178,6 +179,7 @@ export function refuseErrorBody(body: string, expected: string): void {
 
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */
 function describeJson(v: unknown): string {
+  if (v instanceof RawNumber) return `number ${clip(v.source, 50)}`
   if (v === null) return 'null'
   if (Array.isArray(v)) return 'an array'
   if (typeof v === 'object') return 'an object'
@@ -212,7 +214,14 @@ function rootKeys(root: Record<string, unknown>): string {
  * read by the `/$count` rule; a JSON number taken where it is a non-negative
  * safe integer. Absent is `undefined`; anything else is a `ParseError`.
  */
-function inlineCount(raw: unknown): number | undefined {
+function inlineCount(given: unknown): number | undefined {
+  // A number kept with its text is a count only where that text is its decimal value (`5.0`, not `1.0000000000000001`).
+  if (given instanceof RawNumber && !sameDecimal(given.source, String(given.value))) {
+    throw new ParseError(
+      `Expected a non-negative integer row count in odata.count, got: number ${clip(given.source, 50)}`,
+    )
+  }
+  const raw = given instanceof RawNumber ? given.value : given
   if (raw === undefined) return undefined
   if (typeof raw === 'string') return strictCount(raw, 'odata.count')
   if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return raw
@@ -227,16 +236,14 @@ function inlineCount(raw: unknown): number | undefined {
  * is a `ParseError` naming its code and message, never an entity (#301).
  */
 export function parseV3Single<T>(body: string, opts: ParseOptions): T {
-  const parsed = safeParse(body)
+  const { value: parsed, slow } = safeParse(body, opts.shape)
   // An array is no entity: spread into one it would read as `{}` (or `{"0": …}`) with every field missing.
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new ParseError('Expected object at root')
-  }
+  if (!isJsonObject(parsed)) throw new ParseError('Expected object at root')
   const obj = parsed as Record<string, unknown>
   refuseErrorEnvelope(obj, 'Expected an entity in the response')
   // Strip odata.metadata from the entity payload
   const { 'odata.metadata': _, ...rest } = obj
-  return mapEntity(rest, opts.typeHint, readOf(opts), '') as T
+  return mapEntity(rest, opts.typeHint, readOf(opts, slow), '') as T
 }
 
 /**
@@ -267,13 +274,15 @@ function strictCount(text: string, source: string): number {
 
 /** What a read of one reply carries down to every value: the index, the zone and the client's shape resolved. */
 interface ReadContext {
+  /** Whether the reply was parsed on the slow path — the only one that leaves a `RawNumber` to put back. */
+  readonly slow: boolean
   readonly index: MetadataIndex
   readonly serverTimezone: string
   readonly shape: DataShape
 }
 
-function readOf(opts: ParseOptions): ReadContext {
-  return { index: opts.metadataIndex, serverTimezone: opts.serverTimezone, shape: opts.shape ?? DEFAULT_SHAPE }
+function readOf(opts: ParseOptions, slow: boolean): ReadContext {
+  return { index: opts.metadataIndex, serverTimezone: opts.serverTimezone, shape: opts.shape ?? DEFAULT_SHAPE, slow }
 }
 
 /** The path of `key` below `at` — `''` for the reply's root entity. */
@@ -354,7 +363,8 @@ function mapField(
   if (key.endsWith(EXPANDED) && isCompositeReference(schema, key.slice(0, -EXPANDED.length))) {
     return mapComposite(v, key.slice(0, -EXPANDED.length), ctx, at, row)
   }
-  return v
+  // Outside the schema: as the reply sent it, its numbers numbers (only the slow path kept one as text).
+  return ctx.slow ? plainJson(v) : v
 }
 
 /**
@@ -371,31 +381,17 @@ function mapTyped(v: unknown, type: string, ctx: ReadContext, at: string): unkno
   if (type.startsWith('Edm.')) return mapPrimitive(v, type, ctx, at)
   // An enumeration's value is a scalar, its member's name: as it came.
   if (isEnumType(ctx.index, type)) return mapPrimitive(v, type, ctx, at)
-  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, type, v)
+  if (!isJsonObject(v)) throw formMismatch(at, type, v)
   return mapEntity(v as Record<string, unknown>, localTypeName(ctx.index, type, at), ctx, at)
 }
 
 /**
- * An `Edm.*` (or enumeration) value: a JSON scalar, converted where its type asks for it. An object or array is a
- * `ParseError` in every shape — `dateMode: 'string'` passes a date-time's scalar through untouched, not a
- * value of another form.
+ * An `Edm.*` (or enumeration) value — `readScalar`'s rules (`edm.ts`), an
+ * enumeration's value a member's name: a string.
  */
 function mapPrimitive(v: unknown, type: string, ctx: ReadContext, at: string): unknown {
-  if (typeof v === 'object' && v !== null) throw formMismatch(at, type, v)
-  if (type === 'Edm.Int64') {
-    const mode = ctx.shape.int64Mode ?? DEFAULT_SHAPE.int64Mode
-    return mode === 'string' ? v : int64Value(v, at, mode)
-  }
-  if (type === 'Edm.DateTime') {
-    // `dateMode: 'string'` passes the scalar through untouched.
-    if (ctx.shape.dateMode === 'string') return v
-    if (typeof v !== 'string') {
-      throw new ParseError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describeJson(v)}`)
-    }
-    if (v === ONEC_EMPTY_DATE) return null
-    return parseDateTime(v, at, ctx.serverTimezone)
-  }
-  return v
+  if (typeof v === 'object' && v !== null && !(v instanceof RawNumber)) throw formMismatch(at, type, v)
+  return type.startsWith('Edm.') ? readScalar(v, type, ctx, at) : readScalar(v, 'Edm.String', ctx, at)
 }
 
 /** An entity an `$expand` of a navigation brought — one, or a collection where the schema says so. */
@@ -406,11 +402,11 @@ function mapNavigation(v: unknown, nav: NavigationSchema, ctx: ReadContext, at: 
     // A `null` item is `null`, as in a collection property.
     return v.map((el, i) => {
       if (el === null) return null
-      if (typeof el !== 'object' || Array.isArray(el)) throw formMismatch(`${at}[${i}]`, nav.type, el)
+      if (!isJsonObject(el)) throw formMismatch(`${at}[${i}]`, nav.type, el)
       return mapEntity(el as Record<string, unknown>, nav.type, ctx, `${at}[${i}]`)
     })
   }
-  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, nav.type, v)
+  if (!isJsonObject(v)) throw formMismatch(at, nav.type, v)
   return mapEntity(v as Record<string, unknown>, nav.type, ctx, at)
 }
 
@@ -429,7 +425,7 @@ const EXPANDED = '_Expanded'
 function mapComposite(v: unknown, base: string, ctx: ReadContext, at: string, row: Record<string, unknown>): unknown {
   if (v === null) return null
   const typeKey = `${base}_Type`
-  if (typeof v !== 'object' || Array.isArray(v)) throw formMismatch(at, `the type in ${typeKey}`, v)
+  if (!isJsonObject(v)) throw formMismatch(at, `the type in ${typeKey}`, v)
   const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
   if (typeof named !== 'string' || named === '' || named.startsWith('Collection(')) {
     throw new ParseError(
@@ -446,70 +442,20 @@ function localTypeName(index: MetadataIndex, typeRef: string, at: string): strin
   return local
 }
 
+/** Whether `v` is a JSON object of the reply — not an array, not a number kept with its text. */
+function isJsonObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof RawNumber)
+}
+
 /** A value whose JSON form does not fit the type the schema declares for it. */
 function formMismatch(at: string, type: string, v: unknown): ParseError {
   return new ParseError(`Field ${at}: expected a value of ${type}, got ${describeJson(v)}`)
 }
 
-/**
- * An `Edm.Int64` wire value converted per `int64Mode` — `null`, a decimal
- * integer string within the signed 64-bit range (what 1С sends), or a JSON
- * number that is a safe integer. Anything else is a `ParseError` naming the
- * field and the value, where `BigInt` threw a bare `SyntaxError` on `12x` and
- * read `''` / ` 0x1f ` as 0n / 31n, `Number` made `12x` NaN and `''` 0, and a
- * JSON number reached a `bigint`-typed field as-is, a fraction included.
- */
-function int64Value(v: unknown, fieldName: string, mode: 'bigint' | 'number'): unknown {
-  // A JSON number is no Edm.Int64 by the OData V3 spec, but a server or proxy sending a whole one costs no
-  // value as long as it is a safe integer — refusing it would fail every read of the set for nothing.
-  const n =
-    typeof v === 'string' ? int64OfWire(v) : typeof v === 'number' && Number.isSafeInteger(v) ? BigInt(v) : undefined
-  if (n === undefined) {
-    throw new ParseError(
-      `Edm.Int64 field ${fieldName}: expected a 64-bit integer string, a safe integer or null, got ${describeJson(v)}`,
-    )
-  }
-  if (mode === 'bigint') return n
-  const num = Number(n)
-  return num === 0 ? 0 : num // `-0` reads as 0, as it reads as 0n
-}
-
-const INT64_MIN = -(2n ** 63n)
-const INT64_MAX = 2n ** 63n - 1n
-
-/**
- * `v` as a `bigint` where it is a decimal integer string within the signed
- * 64-bit range, else `undefined`. Past 19 significant digits it is out of range
- * without `BigInt` ever reading it — a long string costs no arbitrary-precision
- * parse.
- */
-function int64OfWire(v: string): bigint | undefined {
-  if (!INT64_WIRE.test(v)) return undefined
-  const significant = v.length - (v.match(/^-?0*/)?.[0].length ?? 0)
-  if (significant > 19) return undefined
-  const n = BigInt(v)
-  return n >= INT64_MIN && n <= INT64_MAX ? n : undefined
-}
-
-/**
- * A wire date-time → `Date` in the server's zone. A time a daylight-saving
- * switch skips or passes twice still parses (`parseInZone`'s `'compatible'`
- * rule): 1С stores wall-clock time without checking it. What does not name a
- * real date-time (`2026-02-30T00:00:00`) is a `ParseError` naming the field
- * and the value — the reply breaks its own schema.
- */
-function parseDateTime(v: string, fieldName: string, serverTimezone: string): Date {
+/** The reply body parsed — `parseReplyJson`'s two paths (`edm.ts`): the numbers' source text where it matters. */
+function safeParse(s: string, shape: DataShape | undefined): { value: unknown; slow: boolean } {
   try {
-    return parseInZone(v, serverTimezone)
-  } catch (err) {
-    if (!(err instanceof InvalidArgumentError) || err.argument !== 'naive') throw err
-    throw new ParseError(`Edm.DateTime field ${fieldName}: ${err.message}`, { cause: err })
-  }
-}
-
-function safeParse(s: string): unknown {
-  try {
-    return JSON.parse(s)
+    return parseReply(s, shape)
   } catch (e) {
     throw new ParseError('Invalid JSON in response body', { cause: e })
   }

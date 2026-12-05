@@ -7,7 +7,7 @@ describe('DataShape', () => {
     expect(s).toBeDefined()
     const full: DataShape = {
       int64Mode: 'bigint',
-      dateMode: 'date',
+      decimalMode: 'string',
     }
     expect(full.int64Mode).toBe('bigint')
   })

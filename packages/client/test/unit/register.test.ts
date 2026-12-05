@@ -3,6 +3,7 @@ import {
   type DrCrTurnoversArgs,
   InvalidArgumentError,
   ODataV3Client,
+  OneCDateTime,
   type TurnoversArgs,
 } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
@@ -411,9 +412,10 @@ describe('RegisterHelper ReadFiOptions ($skip / $orderby / count) — server-sid
     expect(seen.urls[0]).toContain(`%24orderby=${encodeURIComponent('СуммаTurnoverDr desc,Account_Key asc')}`)
     expect(seen.pageUrl()).toMatch(/Turnovers\(\)\?StartPeriod=.*\$orderby=.*&\$top=50&\$skip=100$/)
     expect(seen.pageUrl()).not.toContain('inlinecount')
-    // Without count the rows come back bare, parsed as before: a naive date-time becomes a Date.
+    // Without count the rows come back bare, parsed by the row type: an Edm.DateTime becomes a OneCDateTime (#368).
     expect(rows).toHaveLength(1)
-    expect(rows[0]?.Period).toBeInstanceOf(Date)
+    expect(OneCDateTime.isOneCDateTime(rows[0]?.Period)).toBe(true)
+    expect(String(rows[0]?.Period)).toBe('2026-01-01T00:00:00')
   })
 
   it("with count: true also asks the table's /$count — same parameters, $filter and $select — and resolves to both", async () => {

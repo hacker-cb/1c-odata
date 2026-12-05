@@ -107,7 +107,9 @@ describe('ClientOptions.fetch (#360)', () => {
     const methods: string[] = []
     const fetch: FetchFn = async (_url, init) => {
       methods.push(String(init.method))
-      return init.method === 'POST' ? Response.json({ Ref_Key: 'x' }, { status: 201 }) : new Response('{}')
+      return init.method === 'POST'
+        ? Response.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' }, { status: 201 })
+        : new Response('{}')
     }
     const c = client(fetch)
     await c.entity('Catalog_X').create({ Code: '1' })

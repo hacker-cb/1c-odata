@@ -1,16 +1,21 @@
 /**
  * Pure row-shaping utilities shared by the data tools and result serialization:
  * JSON-safe coercion, OData/1С noise stripping, and byte-budget truncation.
- * Dependency-free so they stay unit-testable without a live client.
+ * Free of the client's I/O (it reads `OneCDateTime` alone) so they stay unit-testable without a live client.
  */
+
+import { OneCDateTime } from '@1c-odata/client'
 
 /**
  * Recursively convert a value into JSON-safe form: `bigint` → decimal string
  * (1С `Edm.Int64` under `int64Mode: 'bigint'` would otherwise throw in
- * `JSON.stringify`), `Date` → ISO string. Everything else passes through.
+ * `JSON.stringify`), a `OneCDateTime` (a 1С date) → its wire text
+ * `YYYY-MM-DDTHH:mm:ss` — the base's clock, no day shifted —, `Date` → ISO
+ * string. Everything else passes through.
  */
 export function toJsonSafe(value: unknown): unknown {
   if (typeof value === 'bigint') return value.toString()
+  if (OneCDateTime.isOneCDateTime(value)) return value.toJSON()
   if (value instanceof Date) return value.toISOString()
   if (Array.isArray(value)) return value.map(toJsonSafe)
   if (value !== null && typeof value === 'object') {
@@ -30,12 +35,13 @@ export function toJsonSafe(value: unknown): unknown {
  * - `@odata.*` / `__metadata` — protocol annotations (absent from 1С rows in
  *   practice, stripped defensively).
  *
- * `<Field>_Key` (the actual FK GUID) is intentionally KEPT, and `Date` values
- * pass through untouched (treating them as plain objects would erase them).
+ * `<Field>_Key` (the actual FK GUID) is intentionally KEPT, and `OneCDateTime` /
+ * `Date` values pass through untouched (treating them as plain objects would
+ * erase them).
  */
 export function stripNoise(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripNoise)
-  if (value instanceof Date) return value
+  if (value instanceof Date || OneCDateTime.isOneCDateTime(value)) return value
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = Object.create(null)
     for (const [key, val] of Object.entries(value)) {
@@ -74,7 +80,7 @@ export function capLongStrings(value: unknown, capBytes: number): unknown {
     const head = headBudget > 0 ? sliceUtf8(value, headBudget) : ''
     return `${head}${marker}`
   }
-  if (value instanceof Date) return value
+  if (value instanceof Date || OneCDateTime.isOneCDateTime(value)) return value
   if (Array.isArray(value)) return value.map((v) => capLongStrings(v, capBytes))
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = Object.create(null)

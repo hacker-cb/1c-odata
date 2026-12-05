@@ -10,7 +10,7 @@ import { requireSetSchema } from '../query/schema-check.js'
 import { RegisterHelper } from '../register.js'
 import { type EntityKey, NOMETADATA_JSON, normalizeBaseUrl } from '../url-builder.js'
 import { type EntitySchema, type MetadataIndex, ValidationError, validateEntity } from '../validate.js'
-import { SerializedBody, serializeWriteBody, splitValueStorages, transformDatesToWire } from '../write-transform.js'
+import { SerializedBody, serializeWriteBody, splitValueStorages, transformToWire } from '../write-transform.js'
 import {
   assertFetch,
   assertRetryPolicy,
@@ -46,23 +46,23 @@ export interface ODataV3ClientOptions extends ClientOptions {
    * is no issue — 1С fills it, or keeps it (`Nullable="false"` in its EDMX is
    * no write requirement); `.put()` carries the whole entity, as 1С requires of
    * a PUT (17.4), so a missing non-nullable field is an issue there. A `null`
-   * in a non-nullable `Edm.DateTime` goes as the empty date unless
-   * `dateMode: 'string'`; a `null` in another non-nullable field, or a string
+   * in a non-nullable `Edm.DateTime` goes as the empty date; a `null` in
+   * another non-nullable field, or a string
    * past `maxLength`, is an issue. Defaults to `false`.
    */
   validateOnWrite?: boolean
   /**
-   * How values are shaped — `int64Mode`, `dateMode` (`DataShape`); absent:
+   * How numbers are shaped — `int64Mode`, `decimalMode` (`DataShape`); absent:
    * `DEFAULT_SHAPE`. A setting of the client, not of the schema: one index
    * serves clients with different shapes. `clientOptionsFromConnection`
    * forwards a connection's `shape` here.
    *
    * @example
    * ```ts
-   * // a client that leaves DateTime wire strings untouched:
+   * // a client reading Edm.Int64 as bigint and fractional numbers as their exact text:
    * const client = new ODataV3Client({
    *   baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex,
-   *   shape: { dateMode: 'string' },
+   *   shape: { int64Mode: 'bigint', decimalMode: 'string' },
    * })
    * ```
    *
@@ -237,7 +237,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /**
    * The client's DataShape — `opts.shape` as the constructor checked it;
    * `undefined` for none (`DEFAULT_SHAPE` applies). Read by parser/write-
-   * transform to apply `dateMode` / `int64Mode` transformations.
+   * transform to apply `int64Mode` / `decimalMode`.
    *
    * @internal
    */
@@ -282,7 +282,6 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     // date of 1С unless dates pass as strings.
     const r = validateEntity(body as Record<string, unknown>, schema, {
       missing: method === 'PUT' ? 'required' : 'ignore',
-      dateMode: this.shape?.dateMode === 'string' ? 'string' : 'date',
     })
     if (!r.ok) {
       throw new ValidationError(`Validation failed for ${entitySet}: ${r.errors.length} issue(s)`, { issues: r.errors })
@@ -290,18 +289,11 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   }
 
   /**
-   * Internal: transform a write body into wire form by its set's schema:
-   *
-   * 1. `dateMode: 'string'` → dates pass through untouched (the `DataShape`
-   *    contract promises the write path does not touch Edm.DateTime fields);
-   *    a grouped ValueStorage is still split into its wire halves — that is no
-   *    date (#293).
-   * 2. Otherwise `transformDatesToWire`: `Date` → naive ISO in
-   *    `serverTimezone`, `null` → `ONEC_EMPTY_DATE` sentinel, recursion into
-   *    tabular parts; a field the schema does not declare is left as given,
-   *    for `serializeWriteBody` to refuse.
-   *
-   * `body === undefined` (DELETE) and non-object bodies pass through.
+   * Internal: transform a write body into wire form by its set's schema —
+   * `transformToWire` (every declared field by its type: dates, integers,
+   * fractional numbers, GUIDs; a value of another kind refused by its path),
+   * then `splitValueStorages` (a grouped ValueStorage into its wire halves,
+   * #293). `body === undefined` (DELETE) and non-object bodies pass through.
    *
    * @internal
    */
@@ -309,11 +301,10 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     if (body === undefined) return undefined
     if (typeof body !== 'object' || body === null) return body
     const idx = this.v3Opts.metadataIndex
-    const dated =
-      this.shape?.dateMode === 'string'
-        ? (body as Record<string, unknown>)
-        : transformDatesToWire(body as Record<string, unknown>, schema, this.opts.serverTimezone, idx, 'date')
-    return splitValueStorages(dated, schema, idx)
+    const wire: unknown = transformToWire(body as Record<string, unknown>, schema, this.opts.serverTimezone, idx)
+    // A body whose `toJSON` returned no object (`undefined`, `null`, a scalar) goes as it returned.
+    if (typeof wire !== 'object' || wire === null || Array.isArray(wire)) return wire
+    return splitValueStorages(wire as Record<string, unknown>, schema, idx)
   }
 
   query<T = Record<string, unknown>>(entitySet: string): V3QueryBuilder<T> {

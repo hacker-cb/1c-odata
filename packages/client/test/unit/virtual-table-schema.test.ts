@@ -13,6 +13,7 @@ import {
   MetadataError,
   type MetadataIndex,
   ODataV3Client,
+  OneCDateTime,
   parseMetadataIndex,
 } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
@@ -193,14 +194,14 @@ describe('query over a virtual table (#300)', () => {
       }),
     )
     const r = await client()
-      .query<{ Period: Date; Источник: string; Кратность: number; Валюта?: unknown }>(
+      .query<{ Period: OneCDateTime; Источник: string; Кратность: number; Валюта?: unknown }>(
         'InformationRegister_Курсы/SliceLast()',
       )
       .filter((f) => f.Источник.eq(guid))
       .expand('Валюта')
       .get()
     expect(r.value[0]?.Кратность).toBe(1)
-    expect(r.value[0]?.Period).toBeInstanceOf(Date)
+    expect(OneCDateTime.isOneCDateTime(r.value[0]?.Period)).toBe(true)
     expect((r.value[0]?.Валюта as Record<string, unknown> | undefined)?.Code).toBe(840)
     // `Источник` is no `*_Key`: only the row type makes it a GUID for the filter.
     expect(url).toContain(`Источник eq guid'${guid}'`)

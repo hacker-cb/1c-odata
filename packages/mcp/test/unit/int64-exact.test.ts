@@ -24,6 +24,7 @@ const EDMX = `<?xml version="1.0" encoding="utf-8"?>
         <Property Name="Ref_Key" Type="Edm.Guid" Nullable="false"/>
         <Property Name="Счётчик" Type="Edm.Int64" Nullable="true"/>
         <Property Name="Дата" Type="Edm.DateTime" Nullable="true"/>
+        <Property Name="Создан" Type="Edm.DateTime" Nullable="true"/>
       </EntityType>
       <EntityType Name="AccumulationRegister_Товары">
         <Key><PropertyRef Name="Recorder"/></Key>
@@ -43,8 +44,10 @@ const EDMX = `<?xml version="1.0" encoding="utf-8"?>
   </edmx:DataServices>
 </edmx:Edmx>`
 
-/** 1С's empty date: `null` under the client's default `dateMode`, the wire string under `'string'`. */
+/** 1С's empty date: `null` to the agent. */
 const EMPTY_DATE = '0001-01-01T00:00:00'
+/** A date: to the agent its wire text, the base's clock — `OneCDateTime.toJSON` (#368). */
+const CREATED = '2026-01-01T10:00:00'
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 
@@ -55,8 +58,10 @@ function stubOneC(): void {
     if (url.endsWith('/$metadata')) return new Response(EDMX, { headers: { 'content-type': 'application/xml' } })
     if (url.includes('/$count')) return new Response('1', { headers: { 'content-type': 'text/plain' } })
     if (url.includes('/Balance(')) return json({ value: [{ КоличествоBalance: BIG }] })
-    if (url.includes(`Catalog_X(guid'${GUID}')`)) return json({ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE })
-    return json({ value: [{ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE }] })
+    if (url.includes(`Catalog_X(guid'${GUID}')`)) {
+      return json({ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE, Создан: CREATED })
+    }
+    return json({ value: [{ Ref_Key: GUID, Счётчик: BIG, Дата: EMPTY_DATE, Создан: CREATED }] })
   })
 }
 
@@ -96,10 +101,11 @@ function viaGetters(source: FileConnectionSource): FileConnectionSource {
   return source
 }
 
-function tools(
+/** {@link tools}' calls, answered as the agent gets them — an error result included. */
+function rawTools(
   shape?: unknown,
   wrap: (source: FileConnectionSource) => FileConnectionSource = (source) => source,
-): (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> {
+): (name: string, args: Record<string, unknown>) => Promise<CallToolResult> {
   const conn = { baseUrl: 'http://1c.test/odata/standard.odata', login: 'u', serverTimezone: 'Europe/Moscow' }
   writeFileSync(
     join(dir, 'config.json'),
@@ -125,7 +131,17 @@ function tools(
   return async (name, args) => {
     const handler = handlers.get(name)
     if (handler === undefined) throw new Error(`${name} not registered`)
-    const res = await handler({ connection: 'c', ...args })
+    return handler({ connection: 'c', ...args })
+  }
+}
+
+function tools(
+  shape?: unknown,
+  wrap: (source: FileConnectionSource) => FileConnectionSource = (source) => source,
+): (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> {
+  const call = rawTools(shape, wrap)
+  return async (name, args) => {
+    const res = await call(name, args)
     expect(res.isError, JSON.stringify(res.content)).toBeUndefined()
     // What the agent reads: the JSON text block (structuredContent carries the same).
     const text = (res.content[0] as { text: string }).text
@@ -149,7 +165,7 @@ describe('an Edm.Int64 past 2^53 reaches the agent exact (#316)', () => {
   })
 
   it.each(reads)('%s: a stored shape without int64Mode still reads it as a string', async (name, args, pick) => {
-    expect(pick(await tools({ dateMode: 'string' } satisfies DataShape)(name, args))).toBe(BIG)
+    expect(pick(await tools({ decimalMode: 'string' } satisfies DataShape)(name, args))).toBe(BIG)
   })
 
   it.each(reads)('%s: a hand-written null shape is no shape', async (name, args, pick) => {
@@ -160,23 +176,36 @@ describe('an Edm.Int64 past 2^53 reaches the agent exact (#316)', () => {
     expect(pick(await tools({ int64Mode: null })(name, args))).toBe(BIG)
   })
 
-  it("keeps the stored shape's other keys: dateMode 'string' still reads the empty date as written", async () => {
-    const query = tools({ dateMode: 'string' } satisfies DataShape)
+  it("a stored dateMode (0.13's, removed in 0.14) is no key of the shape: ignored, not refused", async () => {
+    const query = tools({ dateMode: 'string' })
     const row = ((await query('query', { entitySet: 'Catalog_X' })).value as Record<string, unknown>[])[0]
-    expect(row).toMatchObject({ Счётчик: BIG, Дата: EMPTY_DATE })
+    expect(row).toMatchObject({ Счётчик: BIG, Дата: null, Создан: CREATED })
   })
 
-  it('without a stored dateMode the empty date reads as null, as the client reads it', async () => {
+  it('a date reaches the agent as its wire text — the base clock, no day shifted — the empty date as null', async () => {
     const row = ((await tools()('query', { entitySet: 'Catalog_X' })).value as Record<string, unknown>[])[0]
-    expect(row).toMatchObject({ Счётчик: BIG, Дата: null })
+    expect(row).toMatchObject({ Счётчик: BIG, Дата: null, Создан: CREATED })
+    const entity = (await tools()('get_entity', { entitySet: 'Catalog_X', key: GUID })).entity
+    expect(entity).toMatchObject({ Дата: null, Создан: CREATED })
   })
 
-  it.each(reads)("%s: a stored int64Mode wins — 'number' rounds, as chosen", async (name, args, pick) => {
-    expect(pick(await tools({ int64Mode: 'number' } satisfies DataShape)(name, args))).toBe(2 ** 53)
-  })
+  // 0.14 (#368): 'number' rounds nothing — a value past 2^53 fails the read, naming the mode that reads it.
+  const refusesPast53 = async (res: CallToolResult) => {
+    expect(res.isError).toBe(true)
+    expect((res.content[0] as { text: string }).text).toMatch(
+      /Edm\.Int64 field .*9007199254740993 is past ±\(2\^53 − 1\).*int64Mode 'bigint' or 'string'/,
+    )
+  }
 
-  it.each(reads)("%s: a source's int64Mode on a prototype getter is read too", async (name, args, pick) => {
-    expect(pick(await tools({ int64Mode: 'number' } satisfies DataShape, viaGetters)(name, args))).toBe(2 ** 53)
+  it.each(reads)(
+    "%s: a stored int64Mode wins — 'number' refuses the value past 2^53 rather than round it",
+    async (name, args) => {
+      await refusesPast53(await rawTools({ int64Mode: 'number' } satisfies DataShape)(name, args))
+    },
+  )
+
+  it.each(reads)("%s: a source's int64Mode on a prototype getter is read too", async (name, args) => {
+    await refusesPast53(await rawTools({ int64Mode: 'number' } satisfies DataShape, viaGetters)(name, args))
   })
 
   it.each(reads)(

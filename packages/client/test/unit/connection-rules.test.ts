@@ -74,7 +74,9 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
 
   it.each([
     [{ int64Mode: 'BigInt' }, 'opts.shape.int64Mode'],
-    [{ dateMode: 'Date' }, 'opts.shape.dateMode'],
+    [{ decimalMode: 'Number' }, 'opts.shape.decimalMode'],
+    // 0.14 removed it: refused, never ignored.
+    [{ dateMode: 'string' }, 'opts.shape.dateMode'],
     ['string', 'opts.shape'],
   ])('refuses shape %j', (shape, argument) => {
     const e = caught(
@@ -98,7 +100,7 @@ describe('ODataV3Client constructor — the checks of validateConnection', () =>
           baseUrl,
           auth,
           serverTimezone: 'Europe/Moscow',
-          shape: { int64Mode: 'bigint', dateMode: 'string' },
+          shape: { int64Mode: 'bigint', decimalMode: 'string' },
         }),
     ).not.toThrow()
   })

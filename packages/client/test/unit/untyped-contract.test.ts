@@ -1,4 +1,4 @@
-import { BasicAuth, ODataV3Client, ONEC_EMPTY_DATE, type UntypedEntity } from '@1c-odata/client'
+import { BasicAuth, ODataV3Client, ONEC_EMPTY_DATE, OneCDateTime, type UntypedEntity } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -15,6 +15,10 @@ beforeEach(() => server.resetHandlers())
 
 const baseUrl = 'http://example.test/odata'
 const auth = BasicAuth({ username: 'u', password: 'p' })
+
+const A = '00000000-0000-0000-0000-00000000000a'
+const NEW = '00000000-0000-0000-0000-0000000000b1'
+const G = '00000000-0000-0000-0000-0000000000c1'
 
 const metadataIndex = testIndex({
   sets: {
@@ -42,7 +46,7 @@ const metadataIndex = testIndex({
   },
 })
 
-function makeClient(shape?: { dateMode?: 'date' | 'string'; int64Mode?: 'number' | 'bigint' | 'string' }) {
+function makeClient(shape?: { decimalMode?: 'number' | 'string'; int64Mode?: 'number' | 'bigint' | 'string' }) {
   return new ODataV3Client({
     baseUrl,
     auth,
@@ -53,21 +57,22 @@ function makeClient(shape?: { dateMode?: 'date' | 'string'; int64Mode?: 'number'
 }
 
 describe('READ contract without a row type of your own', () => {
-  it('Edm.DateTime parses to Date via serverTimezone; sentinel → null; Edm.Int64 per int64Mode', async () => {
+  it('Edm.DateTime reads as a OneCDateTime in serverTimezone; sentinel → null; Edm.Int64 per int64Mode', async () => {
     server.use(
       http.get(`${baseUrl}/Document_X`, () =>
         HttpResponse.json({
           'odata.metadata': 'meta',
           'odata.count': '2',
-          value: [{ Ref_Key: 'a', Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00', BigNum: '42' }],
+          value: [{ Ref_Key: A, Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00', BigNum: '42' }],
         }),
       ),
     )
     const { value, count } = await makeClient().query<UntypedEntity>('Document_X').withCount().get()
     const row = value[0]
-    // naive wall-clock 15:00 Moscow = 12:00 UTC
-    expect(row?.Date).toBeInstanceOf(Date)
-    expect((row!.Date as Date).toISOString()).toBe('2025-03-15T12:00:00.000Z')
+    // The base's clock as sent; its instant — 15:00 Moscow = 12:00 UTC — through the zone the value carries.
+    expect(OneCDateTime.isOneCDateTime(row?.Date)).toBe(true)
+    expect(String(row?.Date)).toBe('2025-03-15T15:00:00')
+    expect((row!.Date as OneCDateTime).toDate().toISOString()).toBe('2025-03-15T12:00:00.000Z')
     expect(row?.Cleared).toBeNull()
     // Edm.Int64 by the schema — a number by DEFAULT_SHAPE.
     expect(row?.BigNum).toBe(42)
@@ -75,18 +80,18 @@ describe('READ contract without a row type of your own', () => {
     expect(count).toBe(2)
   })
 
-  it('dateMode string leaves DateTime wire strings untouched (sentinel included)', async () => {
+  it('a date is a OneCDateTime whatever the shape — its JSON the wire text, the empty date null (0.14: no dateMode)', async () => {
     server.use(
       http.get(`${baseUrl}/Document_X`, () =>
         HttpResponse.json({
           'odata.metadata': 'meta',
-          value: [{ Ref_Key: 'a', Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00' }],
+          value: [{ Ref_Key: A, Date: '2025-03-15T15:00:00', Cleared: '0001-01-01T00:00:00' }],
         }),
       ),
     )
-    const { value } = await makeClient({ dateMode: 'string' }).query('Document_X').get()
-    expect(value[0]?.Date).toBe('2025-03-15T15:00:00')
-    expect(value[0]?.Cleared).toBe(ONEC_EMPTY_DATE)
+    const { value } = await makeClient({ decimalMode: 'string', int64Mode: 'string' }).query('Document_X').get()
+    expect(JSON.stringify(value[0]?.Date)).toBe('"2025-03-15T15:00:00"')
+    expect(value[0]?.Cleared).toBeNull()
   })
 
   it('ValueStorage triples group by the schema', async () => {
@@ -96,7 +101,7 @@ describe('READ contract without a row type of your own', () => {
       http.get(/Catalog_/, () =>
         HttpResponse.json({
           'odata.metadata': 'meta',
-          value: [{ Ref_Key: 'a', ФайлХранилище_Base64Data: 'AAEC', ФайлХранилище_Type: 'image/png' }],
+          value: [{ Ref_Key: A, ФайлХранилище_Base64Data: 'AAEC', ФайлХранилище_Type: 'image/png' }],
         }),
       ),
     )
@@ -114,7 +119,7 @@ describe('WRITE contract without a row type of your own', () => {
       http.post(`${baseUrl}/Document_X`, async ({ request }) => {
         capturedBody = await request.json()
         return HttpResponse.json(
-          { 'odata.metadata': 'meta', Ref_Key: 'new-guid', Date: '2025-03-15T15:00:00' },
+          { 'odata.metadata': 'meta', Ref_Key: NEW, Date: '2025-03-15T15:00:00' },
           { status: 201 },
         )
       }),
@@ -134,8 +139,8 @@ describe('WRITE contract without a row type of your own', () => {
       ДатаОплаты: ONEC_EMPTY_DATE,
     })
     // The 201 response is parsed by the same schema.
-    expect(created.Ref_Key).toBe('new-guid')
-    expect(created.Date).toBeInstanceOf(Date)
+    expect(created.Ref_Key).toBe(NEW)
+    expect(OneCDateTime.isOneCDateTime(created.Date)).toBe(true)
   })
 })
 
@@ -144,11 +149,11 @@ describe('register / functions smoke', () => {
     // Cyrillic set name is percent-encoded in the URL — match the FI suffix.
     server.use(
       http.get(/AccumulationRegister_.*\/Balance\(/, () =>
-        HttpResponse.json({ 'odata.metadata': 'meta', value: [{ Товар_Key: 'g', КоличествоBalance: 5 }] }),
+        HttpResponse.json({ 'odata.metadata': 'meta', value: [{ Товар_Key: G, КоличествоBalance: 5 }] }),
       ),
     )
     const rows = await makeClient().register('AccumulationRegister_Остатки').balance({})
-    expect(rows).toEqual([{ Товар_Key: 'g', КоличествоBalance: 5 }])
+    expect(rows).toEqual([{ Товар_Key: G, КоличествоBalance: 5 }])
   })
 
   it('functions proxy: read FI without ref goes through GET and parses value', async () => {

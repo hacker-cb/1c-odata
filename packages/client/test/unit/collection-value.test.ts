@@ -85,12 +85,13 @@ describe('parseV3Collection — a body without a value array', () => {
     )
   })
 
-  it('a number past the JSON range shows as Infinity, not null', () => {
+  it('a number past the JSON range shows as the text sent, not null', () => {
+    // A long or exponent token is read with its source text (#368): the message quotes what 1С sent.
     expect(() => parseV3Collection('{"value": 1e999}', P)).toThrow(
-      new ParseError('Expected a "value" array in the collection response, got "value" number Infinity'),
+      new ParseError('Expected a "value" array in the collection response, got "value" number 1e999'),
     )
     expect(() => parseV3Collection('{"odata.count": 1e999, "value": []}', P)).toThrow(
-      new ParseError('Expected a non-negative integer row count in odata.count, got: number Infinity'),
+      new ParseError('Expected a non-negative integer row count in odata.count, got: number 1e999'),
     )
   })
 

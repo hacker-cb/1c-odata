@@ -4,6 +4,7 @@ import type { TransportClient } from './client/contract.js'
 import type { MutationOptions, RequestOptions } from './client/options.js'
 import { ConcurrencyError } from './errors.js'
 import { parseOptsFor, parseV3Single } from './parser.js'
+import { requireSetSchema } from './query/schema-check.js'
 import { buildV3KeyUrl, type EntityKey } from './url-builder.js'
 
 /**
@@ -36,7 +37,15 @@ export async function assertExpectedVersion(
   opts: RequestOptions,
   extraHeaders: Record<string, string> = {},
 ): Promise<void> {
-  const url = buildV3KeyUrl(client.baseUrl, entitySet, key, client.serverTimezone, undefined, ['DataVersion'])
+  const url = buildV3KeyUrl(
+    client.baseUrl,
+    entitySet,
+    key,
+    client.serverTimezone,
+    requireSetSchema(client.metadataIndex, entitySet).schema,
+    undefined,
+    ['DataVersion'],
+  )
   const raw = await client.transportGet(url, opts, undefined, extraHeaders)
   const fresh = parseV3Single<{ DataVersion?: unknown }>(raw.body, parseOptsFor(client, entitySet))
   const actual = typeof fresh.DataVersion === 'string' ? fresh.DataVersion : undefined

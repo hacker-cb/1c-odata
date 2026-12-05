@@ -1,4 +1,3 @@
-import type { DateMode } from './connection.js'
 import { ODataError, type ODataErrorOptions } from './errors.js'
 
 /**
@@ -136,14 +135,6 @@ export interface ValidateEntityOptions {
    * mode — a `toJSON` it may have is not called, as it was not before.
    */
   missing?: 'required' | 'ignore'
-  /**
-   * The `dateMode` the payload is written in. Under `'date'` a `null` in a
-   * non-nullable `Edm.DateTime` is no issue — the write path sends it as the
-   * empty date of 1С (`ONEC_EMPTY_DATE`), the usual way to clear a date; under
-   * `'string'` it goes as `null`, and is one. Absent: such a `null` is an
-   * issue, as before.
-   */
-  dateMode?: DateMode
 }
 
 /**
@@ -162,7 +153,7 @@ export interface ValidateEntityOptions {
  * - With `missing: 'ignore'` a field the payload does not carry — not an own
  *   enumerable field of it, or `undefined` — is not checked; one it carries
  *   is: `null` where `nullable: false` is still a `required` issue (save an
- *   `Edm.DateTime` with `dateMode: 'date'`), a string past `maxLength` a
+ *   `Edm.DateTime`, which goes as the empty date), a string past `maxLength` a
  *   `maxLength` one.
  * - ValueStorage triple members (`<base>`, `<base>_Base64Data`, `<base>_Type`)
  *   are NOT validated. The user-facing grouped form is a single `<base>:
@@ -206,8 +197,8 @@ function fieldIssue(
   if (v === undefined && ignoreMissing) return undefined
   // A reference written by its entity's URI (`<X>@odata.bind`, docs 17.4.13.1.3) sets its `<X>_Key`.
   if (v === undefined && name.endsWith('_Key') && boundByUri(entity, name.slice(0, -'_Key'.length))) return undefined
-  // A null date goes as the empty date of 1С under `dateMode: 'date'` — the usual way to clear one.
-  if (v === null && prop.type === 'Edm.DateTime' && opts.dateMode === 'date') return undefined
+  // A null date goes as the empty date of 1С — the usual way to clear one.
+  if (v === null && prop.type === 'Edm.DateTime') return undefined
   if (v === undefined || v === null) return prop.nullable ? undefined : { kind: 'required', field: name }
   const nonFinite = nonFiniteNumber(v)
   if (nonFinite !== undefined) return { kind: 'nonFinite', field: name, value: nonFinite }

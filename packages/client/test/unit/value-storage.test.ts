@@ -82,7 +82,7 @@ describe('writeStream', () => {
           received = await request.json()
           return HttpResponse.json({
             'odata.metadata': `${baseUrl}/$metadata#Catalog_Файлы/@Element`,
-            Ref_Key: 'g',
+            Ref_Key: '00000000-0000-0000-0000-0000000000a1',
           })
         },
       ),
@@ -249,7 +249,13 @@ describe('select() of a ValueStorage field asks 1С for its halves (#286)', () =
       http.get(/Catalog_%D0%A4%D0%B0%D0%B9%D0%BB%D1%8B$/, ({ request }) => {
         seen.push(new URL(request.url).searchParams.get('$select'))
         return HttpResponse.json({
-          value: [{ Ref_Key: 'g', ФайлХранилище_Base64Data: 'aGk=', ФайлХранилище_Type: 'image/png' }],
+          value: [
+            {
+              Ref_Key: '00000000-0000-0000-0000-0000000000a1',
+              ФайлХранилище_Base64Data: 'aGk=',
+              ФайлХранилище_Type: 'image/png',
+            },
+          ],
         })
       }),
     )
@@ -259,7 +265,10 @@ describe('select() of a ValueStorage field asks 1С for its halves (#286)', () =
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.query<Record<string, unknown>>('Catalog_Файлы').select('Ref_Key', 'ФайлХранилище').get()
     expect(seen).toEqual(['Ref_Key,ФайлХранилище_Base64Data,ФайлХранилище_Type'])
-    expect(r.value[0]).toEqual({ Ref_Key: 'g', ФайлХранилище: { contentType: 'image/png', base64Data: 'aGk=' } })
+    expect(r.value[0]).toEqual({
+      Ref_Key: '00000000-0000-0000-0000-0000000000a1',
+      ФайлХранилище: { contentType: 'image/png', base64Data: 'aGk=' },
+    })
   })
 
   it('names a half once where the select already names it; count() sends the same $select, raw() the one given', async () => {
@@ -313,7 +322,7 @@ describe('select() of a ValueStorage field asks 1С for its halves (#286)', () =
   })
 })
 
-describe('a ValueStorage read back is written by its halves, in every dateMode (#293)', () => {
+describe('a ValueStorage read back is written by its halves (#293)', () => {
   const metadataIndex: MetadataIndex = {
     schemaNamespace: 'StandardODATA',
     schemas: {
@@ -341,27 +350,18 @@ describe('a ValueStorage read back is written by its halves, in every dateMode (
     )
   })
 
-  it.each(['date', 'string'] as const)(
-    'dateMode %s: the grouped value goes as `_Type` + `_Base64Data`',
-    async (dateMode) => {
-      const c = new ODataV3Client({
-        baseUrl,
-        auth,
-        serverTimezone: 'Europe/Moscow',
-        metadataIndex,
-        shape: { dateMode },
-      })
-      await c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').patch({
-        Дата: '2025-03-15T00:00:00',
-        ФайлХранилище: { contentType: 'image/png', base64Data: 'aGk=' },
-      })
-      expect(received).toEqual({
-        Дата: '2025-03-15T00:00:00',
-        ФайлХранилище_Type: 'image/png',
-        ФайлХранилище_Base64Data: 'aGk=',
-      })
-    },
-  )
+  it('the grouped value goes as `_Type` + `_Base64Data`, a date beside it by its type (#368)', async () => {
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+    await c.entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a').patch({
+      Дата: '2025-03-15T00:00:00',
+      ФайлХранилище: { contentType: 'image/png', base64Data: 'aGk=' },
+    })
+    expect(received).toEqual({
+      Дата: '2025-03-15T00:00:00',
+      ФайлХранилище_Type: 'image/png',
+      ФайлХранилище_Base64Data: 'aGk=',
+    })
+  })
 
   it('a null storage goes as `_Base64Data: null`; a half set beside a stale value wins, the other half kept', async () => {
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })

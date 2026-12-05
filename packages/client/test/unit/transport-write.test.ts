@@ -1,5 +1,5 @@
 import type { MetadataIndex } from '@1c-odata/client'
-import { BasicAuth, InvalidArgumentError, ODataV3Client } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError, ODataV3Client, OneCDateTime } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -29,7 +29,7 @@ describe('transport write methods', () => {
           cl: request.headers.get('content-length'),
           body: await request.text(),
         }
-        return HttpResponse.json({ Ref_Key: 'g', Code: 'X' }, { status: 201 })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'X' }, { status: 201 })
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -51,7 +51,7 @@ describe('transport write methods', () => {
   it('transportPatch sends PATCH with JSON body', async () => {
     server.use(
       http.patch(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
-        HttpResponse.json({ Ref_Key: 'g', Code: 'Y' }, { status: 200 }),
+        HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'Y' }, { status: 200 }),
       ),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -67,7 +67,7 @@ describe('transport write methods', () => {
   it('transportPut sends PUT with JSON body', async () => {
     server.use(
       http.put(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
-        HttpResponse.json({ Ref_Key: 'g', Code: 'Z' }, { status: 200 }),
+        HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'Z' }, { status: 200 }),
       ),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -104,7 +104,11 @@ describe('transport write methods', () => {
     // derives from the body — surfacing only on the real dispatch path (e.g. a
     // ProxyAgent), which MSW interception doesn't exercise. Guard the headers we
     // actually hand to fetch via the beforeRequest hook.
-    server.use(http.post(`${baseUrl}/Catalog_X`, () => HttpResponse.json({ Ref_Key: 'g' }, { status: 201 })))
+    server.use(
+      http.post(`${baseUrl}/Catalog_X`, () =>
+        HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' }, { status: 201 }),
+      ),
+    )
     let outgoing: Record<string, string> | undefined
     const c = new ODataV3Client({
       baseUrl,
@@ -128,7 +132,7 @@ describe('transport write methods', () => {
     // write — it is the exact forbidden header undici can reject.
     server.use(
       http.patch(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, () =>
-        HttpResponse.json({ Ref_Key: 'g' }, { status: 200 }),
+        HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' }, { status: 200 }),
       ),
     )
     let outgoing: Record<string, string> | undefined
@@ -160,7 +164,7 @@ describe('transport write methods', () => {
           all[k] = v
         })
         received.current = { allHeaders: all }
-        return HttpResponse.json({ Ref_Key: 'g', Code: 'Y' }, { status: 200 })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'Y' }, { status: 200 })
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -178,7 +182,7 @@ describe('transport write methods', () => {
     server.use(
       http.patch(/Catalog_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, ({ request }) => {
         received.current = { ct: request.headers.get('content-type') }
-        return HttpResponse.json({ Ref_Key: 'g', Code: 'Y' }, { status: 200 })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'Y' }, { status: 200 })
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
@@ -190,7 +194,7 @@ describe('transport write methods', () => {
   })
 })
 
-describe('transport write — transformDatesToWire integration', () => {
+describe('transport write — transformToWire integration', () => {
   const metadataIndex: MetadataIndex = {
     schemaNamespace: 'StandardODATA',
     schemas: {
@@ -216,7 +220,7 @@ describe('transport write — transformDatesToWire integration', () => {
     server.use(
       http.patch(/Document_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, async ({ request }) => {
         capturedBody = await request.json()
-        return HttpResponse.json({ Ref_Key: 'a', Date: '2025-03-15T15:00:00' })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Date: '2025-03-15T15:00:00' })
       }),
     )
     const client = new ODataV3Client({
@@ -237,7 +241,7 @@ describe('transport write — transformDatesToWire integration', () => {
     server.use(
       http.patch(/Document_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, async ({ request }) => {
         capturedBody = await request.json()
-        return HttpResponse.json({ Ref_Key: 'a' })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' })
       }),
     )
     const client = new ODataV3Client({
@@ -255,7 +259,7 @@ describe('transport write — transformDatesToWire integration', () => {
     server.use(
       http.post(/Document_X$/, async ({ request }) => {
         capturedBody = await request.json()
-        return HttpResponse.json({ Ref_Key: 'a' }, { status: 201 })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' }, { status: 201 })
       }),
     )
     const client = new ODataV3Client({ baseUrl, serverTimezone: 'Europe/Moscow', auth, metadataIndex })
@@ -265,31 +269,34 @@ describe('transport write — transformDatesToWire integration', () => {
     })
     expect(capturedBody).toMatchObject({
       Date: '2025-03-15T15:00:00',
-      Товары: [{ Срок: '2025-06-01T03:00:00', Кол: 2 }],
+      // Кол is an Edm.Int64: written as the decimal string 1С takes (#368).
+      Товары: [{ Срок: '2025-06-01T03:00:00', Кол: '2' }],
     })
   })
 
-  it('leaves Date untouched when dateMode is string', async () => {
+  it('writes a OneCDateTime and the wire text as given; dateMode is refused (#368)', async () => {
     let capturedBody: unknown
     server.use(
       http.patch(/Document_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, async ({ request }) => {
         capturedBody = await request.json()
-        return HttpResponse.json({ Ref_Key: 'a' })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' })
       }),
     )
-    const client = new ODataV3Client({
-      baseUrl,
-      serverTimezone: 'Europe/Moscow',
-      auth,
-      metadataIndex,
-      shape: { dateMode: 'string' },
-    })
-    // DataShape contract: in string mode the write path does NOT touch
-    // Edm.DateTime values — a Date here is a user error, serialized as-is.
+    const client = new ODataV3Client({ baseUrl, serverTimezone: 'Europe/Moscow', auth, metadataIndex })
     await client
       .entity('Document_X', '00000000-0000-0000-0000-00000000000a')
-      .patch({ Date: new Date('2025-03-15T12:00:00Z') })
-    expect(capturedBody).toMatchObject({ Date: '2025-03-15T12:00:00.000Z' })
+      .patch({ Date: OneCDateTime.of(2025, 3, 15, 12), Товары: [{ Срок: '2025-06-01T00:00:00' }] })
+    expect(capturedBody).toMatchObject({ Date: '2025-03-15T12:00:00', Товары: [{ Срок: '2025-06-01T00:00:00' }] })
+    expect(
+      () =>
+        new ODataV3Client({
+          baseUrl,
+          serverTimezone: 'Europe/Moscow',
+          auth,
+          metadataIndex,
+          shape: { dateMode: 'string' } as never,
+        }),
+    ).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', argument: 'opts.shape.dateMode' }))
   })
 
   // 0.14 (#367): no type is guessed for what the schema does not hold — refused before any request.
@@ -333,7 +340,7 @@ describe('transport write — bigint serialization', () => {
     server.use(
       http.patch(/Document_X\(guid'00000000-0000-0000-0000-00000000000a'\)/, async ({ request }) => {
         rawBody = await request.text()
-        return HttpResponse.json({ Ref_Key: 'a' })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' })
       }),
     )
     const client = new ODataV3Client({
@@ -341,11 +348,15 @@ describe('transport write — bigint serialization', () => {
       serverTimezone: 'Europe/Moscow',
       auth,
       metadataIndex: int64Index,
+      // What a write sends must read back under the client's shape (#368): past 2^53 that is int64Mode 'bigint'.
+      shape: { int64Mode: 'bigint' },
     })
     // Was: TypeError from JSON.stringify — bigint round-trip impossible.
-    await client
-      .entity('Document_X', '00000000-0000-0000-0000-00000000000a')
-      .patch({ BigNum: 123456789012345678901234n })
-    expect(JSON.parse(rawBody ?? '')).toEqual({ BigNum: '123456789012345678901234' })
+    await client.entity('Document_X', '00000000-0000-0000-0000-00000000000a').patch({ BigNum: 9223372036854775807n })
+    expect(JSON.parse(rawBody ?? '')).toEqual({ BigNum: '9223372036854775807' })
+    // Past 64 bits it is no Edm.Int64: refused by its path before any request (#368).
+    await expect(
+      client.entity('Document_X', '00000000-0000-0000-0000-00000000000a').patch({ BigNum: 2n ** 63n }),
+    ).rejects.toThrow(expect.objectContaining({ argument: 'BigNum' }))
   })
 })

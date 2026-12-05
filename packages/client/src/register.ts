@@ -8,7 +8,8 @@ import { parseOptsFor, parseV3Collection, parseV3Count } from './parser.js'
 import { assertNonNegativeInt } from './query/builder.js'
 import { requirePathSchema } from './query/schema-check.js'
 import { readFormat, wireSelect } from './read-format.js'
-import { formatOrderBy, isDate, NOMETADATA_JSON, qp } from './url-builder.js'
+import { isDate } from './scalars.js'
+import { formatOrderBy, NOMETADATA_JSON, qp } from './url-builder.js'
 
 /**
  * Args for `balance()` — single point in time. Both AccumulationRegister and

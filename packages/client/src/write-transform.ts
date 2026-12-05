@@ -1,18 +1,10 @@
-import type { DateMode } from './connection.js'
+import { isRawJson, writeScalar } from './edm.js'
 import { InvalidArgumentError } from './errors.js'
+import { OneCDateTime } from './one-c-datetime.js'
 import { setOwn } from './own-key.js'
+import { isDate } from './scalars.js'
 import { isEnumType, schemaOfRef } from './schema-lookup.js'
-import { formatInZone } from './timezone.js'
-import { ONEC_EMPTY_DATE } from './types/core.js'
-import { isDate } from './url-builder.js'
 import { type EntitySchema, type MetadataIndex, numberObjectValue } from './validate.js'
-
-/** Transform a single Edm.DateTime field value into wire form. */
-function transformDateTime(v: unknown, tz: string): unknown {
-  if (v === null) return ONEC_EMPTY_DATE
-  if (isDate(v)) return formatInZone(v, tz)
-  return v // string passthrough
-}
 
 /**
  * A write body as the JSON 1С receives — `bigint` as its decimal string (the
@@ -122,8 +114,9 @@ function kindOfField(
     }
     type = (schema.properties[key] as { type: string }).type
   }
-  // `JSON.stringify` writes a `Number`, `String` or `Boolean` object as the scalar it holds — after the replacer.
-  if (typeof v !== 'object' || v === null || isBoxedScalar(v)) {
+  // `JSON.stringify` writes a `Number`, `String` or `Boolean` object as the scalar it holds — after the replacer —
+  // and a `JSON.rawJSON` as the number it carries.
+  if (typeof v !== 'object' || v === null || isBoxedScalar(v) || isRawJson(v)) {
     // A scalar fits an `Edm.*` type or an enumeration; `null` fits any. A complex value or a collection wants an
     // object or array.
     if (v === null || type.startsWith('Edm.') || (!type.startsWith('Collection(') && isEnumType(index, type))) {
@@ -236,123 +229,119 @@ function serializesItself(v: object): boolean {
   return typeof (v as { toJSON?: unknown }).toJSON === 'function'
 }
 
-/** Recurse into a Collection(<ns>.Foo) field, transforming each element. */
-function transformCollection(
-  v: unknown[],
-  propType: string,
-  tz: string,
-  metadataIndex: MetadataIndex,
-  dateMode: DateMode,
-): unknown {
-  // A collection of date-times is written item by item, as one date-time is (1С declares none; the read path reads one).
-  if (propType === 'Collection(Edm.DateTime)') return v.map((item) => transformDateTime(item, tz))
-  const innerSchema = schemaOfRef(metadataIndex, propType)
-  // A row type the index does not hold: written as given, for `serializeWriteBody` to refuse.
-  if (innerSchema === undefined) return v
-  // Only a row object is a row: an array in its place goes as given, for `serializeWriteBody` to refuse.
-  return v.map((item) =>
-    typeof item === 'object' && item !== null && !Array.isArray(item)
-      ? transformDatesToWire(item as Record<string, unknown>, innerSchema, tz, metadataIndex, dateMode)
-      : item,
-  )
-}
-
-/** Recurse into a single nested ComplexType field. */
-function transformNestedComplex(
-  v: Record<string, unknown>,
-  propType: string,
-  tz: string,
-  metadataIndex: MetadataIndex,
-  dateMode: DateMode,
-): unknown {
-  const innerSchema = schemaOfRef(metadataIndex, propType)
-  if (innerSchema === undefined) return v
-  return transformDatesToWire(v, innerSchema, tz, metadataIndex, dateMode)
-}
-
 /**
- * Transform write payload: convert JS Date instances and nulls in Edm.DateTime
- * fields into wire form. Mirror of read-side parser's DateTime branch.
+ * A write body's fields in wire form, by the types `schema` declares (`edm.ts`
+ * `writeScalar`): a date-time from a `OneCDateTime`, its wire text or a `Date`
+ * (its clock in `tz`), `null` → the empty date; an `Edm.Int64` from a safe
+ * integer, a `bigint` or a decimal string → its decimal string; the other
+ * integer types → a JSON number; a fractional value from a number or a decimal
+ * string, sent as written; a GUID, a boolean, a string checked as such. A value
+ * of another kind is an `InvalidArgumentError` whose `argument` is its path —
+ * before any request. Recursive into tabular rows (`Collection(<ns>.Row)`),
+ * collections of `Edm.*` and complex values.
  *
- * - Date instance → formatInZone(d, tz) in server timezone (naive ISO without offset)
- * - null → ONEC_EMPTY_DATE sentinel
- * - string → passthrough (user already formatted)
- * - undefined → omit field (do not include in output)
- *
- * Schema-declared fields: only Edm.DateTime is transformed, other declared
- * types pass through unchanged (the schema knows best). A field ABSENT from
- * the schema is left as given: no type is guessed for it, and
- * `serializeWriteBody` refuses it. Recursive for nested entities (tabular
- * parts and single nested ComplexType).
- *
- * ValueStorage fields are not this function's: {@link splitValueStorages}
- * writes them back as their wire halves, in every `dateMode`.
- *
- * In `dateMode: 'string'` mode this function is a no-op — full passthrough.
+ * A field the schema does not declare goes as given — `serializeWriteBody`
+ * refuses it by name. A ValueStorage's base goes as given for
+ * {@link splitValueStorages}. A body (or row) that serializes itself (`toJSON`)
+ * goes as it serializes — its own fields are not what is sent — and
+ * `serializeWriteBody` checks what its `toJSON` returns. `undefined` fields are
+ * left out.
  *
  * @internal
  */
-export function transformDatesToWire(
-  body: Record<string, unknown>,
+export function transformToWire(
+  given: Record<string, unknown>,
   schema: EntitySchema,
   tz: string,
   metadataIndex: MetadataIndex,
-  dateMode: DateMode,
+  at = '',
+  key = '',
 ): Record<string, unknown> {
-  // A body that serializes itself (`toJSON`) goes as it serializes — its own fields are not what is sent — as
-  // `splitValueStorages` leaves it; `serializeWriteBody` checks what its `toJSON` returns.
-  if (dateMode === 'string' || serializesItself(body)) return body
+  // A body (or row) that serializes itself is what its `toJSON(key)` returns — as `JSON.stringify` calls it:
+  // read once, here, with the key it sits under; the result is not asked again.
+  return objectToWire(viaToJSON(given, key), schema, tz, metadataIndex, at) as Record<string, unknown>
+}
 
+/**
+ * `transformToWire` of a value whose `toJSON` is already resolved: an object
+ * — not an array — written field by field; anything else (`undefined`, `null`, a
+ * scalar a `toJSON` returned) as it is, for the serialization to take.
+ */
+function objectToWire(
+  body: unknown,
+  schema: EntitySchema,
+  tz: string,
+  metadataIndex: MetadataIndex,
+  at: string,
+): unknown {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
   // Every key of the body is written as the payload's own field — `__proto__` included (a row read back
   // carries it as one; plain assignment would swap the payload's prototype for it and drop the field).
   const out: Record<string, unknown> = {}
-  for (const [name, v] of Object.entries(body)) {
-    const propType = schema.properties[name]?.type
-
-    if (propType === 'Edm.DateTime') {
-      if (v === undefined) continue
-      setOwn(out, name, transformDateTime(v, tz))
+  const storages = new Set(schema.valueStorages ?? [])
+  for (const [name, given] of Object.entries(body)) {
+    // No JSON carries a function or a symbol — its own `toJSON`, already called, among them.
+    if (typeof given === 'function' || typeof given === 'symbol') continue
+    const path = at === '' ? name : `${at}.${name}`
+    const propType = Object.hasOwn(schema.properties, name) ? schema.properties[name]?.type : undefined
+    // Outside the schema, or a storage's base (its grouped form is `splitValueStorages`'): as given.
+    if (propType === undefined || (storages.has(name) && given !== null && typeof given === 'object')) {
+      if (given !== undefined) setOwn(out, name, given)
       continue
     }
-
-    // A field the schema does not declare goes as given — `serializeWriteBody` refuses it by name.
-    if (propType === undefined) {
-      setOwn(out, name, v)
-      continue
-    }
-
-    // `Collection(Edm.DateTime)` not handled — 1С declares no such property (0 occurrences in
-    // the УТ and БП EDMX), so its elements go as given rather than guessed at.
-    if (Array.isArray(v) && propType?.startsWith('Collection(')) {
-      setOwn(out, name, transformCollection(v, propType, tz, metadataIndex, dateMode))
-      continue
-    }
-
-    if (
-      typeof v === 'object' &&
-      v !== null &&
-      !Array.isArray(v) &&
-      propType !== undefined &&
-      !propType.startsWith('Edm.') &&
-      !propType.startsWith('Collection(')
-    ) {
-      // Nested ComplexType — propType is `<ns>.SomeComplex`
-      setOwn(out, name, transformNestedComplex(v as Record<string, unknown>, propType, tz, metadataIndex, dateMode))
-      continue
-    }
-
-    setOwn(out, name, v)
+    // A field a `toJSON` resolves to `undefined` is left out, as `JSON.stringify` leaves it.
+    const v = resolveField(given, propType, name)
+    if (v === undefined) continue
+    setOwn(out, name, valueToWire(v, propType, tz, metadataIndex, path))
   }
-
   return out
+}
+
+/**
+ * A value of `type` under `key` as the serialization would see it: what its
+ * `toJSON(key)` returns, the property read once — save a date-time field's own
+ * forms (`OneCDateTime`, `Date`), which `writeScalar` takes as such.
+ */
+function resolveField(given: unknown, type: string, key: string): unknown {
+  if (type === 'Edm.DateTime' && (OneCDateTime.isOneCDateTime(given) || isDate(given))) return given
+  return viaToJSON(given, key)
+}
+
+/** What `JSON.stringify` writes for `v` under `key` before a replacer: its `toJSON(key)`, read once, where it has one. */
+function viaToJSON(v: unknown, key: string): unknown {
+  if (typeof v !== 'object' || v === null) return v
+  const toJSON: unknown = (v as { toJSON?: unknown }).toJSON
+  return typeof toJSON === 'function' ? toJSON.call(v, key) : v
+}
+
+/** One value of the declared type `type` in wire form, its `toJSON` resolved — `transformToWire`'s rule for one field. */
+function valueToWire(v: unknown, type: string, tz: string, index: MetadataIndex, at: string): unknown {
+  const item = /^Collection\((.*)\)$/.exec(type)?.[1]
+  if (item !== undefined) {
+    // Not an array: as given, for `serializeWriteBody` to refuse by its form.
+    if (!Array.isArray(v)) return v
+    // An item's `toJSON` takes its index as its key, as `JSON.stringify` gives it; one resolving to `undefined`
+    // is written `null`, as there.
+    return v.map((el, i) => {
+      const r = resolveField(el, item, String(i))
+      return r === undefined ? null : valueToWire(r, item, tz, index, `${at}[${i}]`)
+    })
+  }
+  if (type.startsWith('Edm.')) return writeScalar(v, type, tz, at)
+  // An enumeration's value is its member's name.
+  if (isEnumType(index, type)) return writeScalar(v, 'Edm.String', tz, at)
+  const inner = schemaOfRef(index, type)
+  // A row or complex value: an object of its type. Anything else goes as given, for the serializer to refuse.
+  if (inner === undefined) return v
+  return objectToWire(v, inner, tz, index, at)
 }
 
 /**
  * Write every grouped ValueStorage of a write body back as the wire halves 1С
  * edits a storage through (#293) — of the body and of its tabular rows and
  * nested ComplexTypes, as `schema` and `metadataIndex` declare them — so the
- * read form (`parser.ts` `mapEntity`) is a valid write form, in every
- * `dateMode` (a storage is no date):
+ * read form (`parser.ts` `mapEntity`) is a valid write form
+ * (a storage is no date):
  * - `{ contentType, base64Data }` → `<base>_Type` + `<base>_Base64Data`;
  * - `null` → `<base>_Base64Data: null`, `<base>_Type` left out — 1С edits a
  *   storage through `_Base64Data` alone, and its docs name no form for

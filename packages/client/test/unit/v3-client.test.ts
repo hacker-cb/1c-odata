@@ -25,8 +25,8 @@ describe('ODataV3Client.query', () => {
         HttpResponse.json({
           'odata.metadata': `${base}/$metadata#Catalog_X`,
           value: [
-            { Ref_Key: 'a', Code: '1' },
-            { Ref_Key: 'b', Code: '2' },
+            { Ref_Key: '00000000-0000-0000-0000-00000000000a', Code: '1' },
+            { Ref_Key: '00000000-0000-0000-0000-00000000000b', Code: '2' },
           ],
         }),
       ),

@@ -72,7 +72,7 @@ const MCP_DEFAULT_SHAPE: Readonly<DataShape> = Object.freeze({ int64Mode: 'strin
  * Every key of {@link DataShape}, read by name in {@link connectionOf}: a key
  * the client adds to `DataShape` fails to compile here until it is listed.
  */
-const SHAPE_KEYS = Object.keys({ int64Mode: true, dateMode: true } satisfies Record<keyof DataShape, true>) as Array<
+const SHAPE_KEYS = Object.keys({ int64Mode: true, decimalMode: true } satisfies Record<keyof DataShape, true>) as Array<
   keyof DataShape
 >
 

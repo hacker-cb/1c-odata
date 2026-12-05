@@ -28,7 +28,7 @@ pnpm add @1c-odata/client
 ```
 
 ```ts
-import { createClient, defineConnection, parseConnectionUrl } from '@1c-odata/client'
+import { createClient, defineConnection, type OneCDateTime, parseConnectionUrl } from '@1c-odata/client'
 import { and, any } from '@1c-odata/client/filter'
 
 const url = process.env.ONEC_URL
@@ -44,7 +44,7 @@ const trade = await createClient(conn)
 
 // A row type of your own gives IDE completion and field-name checks in the filter DSL.
 // Nullable where the EDMX declares the property nullable.
-type Sale = { Ref_Key: string; Date: Date | null; Товары: { Сумма: number | null }[] | null }
+type Sale = { Ref_Key: string; Date: OneCDateTime | null; Товары: { Сумма: number | null }[] | null }
 
 const { value: docs } = await trade
   .query<Sale>('Document_РеализацияТоваровУслуг')
@@ -57,7 +57,7 @@ See [`examples/dynamic`](./examples/dynamic) for a runnable end-to-end consumer.
 
 **The service root.** `baseUrl` is the OData root, `http(s)://<host>/<base>/odata/standard.odata`, and every request path (`/$metadata`, `/<EntitySet>`, `/$count`) is appended to it as written. So it is checked before anything is sent: a non-empty `http:` / `https:` URL with no credentials (`parseConnectionUrl` splits them off), no query string or fragment, and no whitespace or control character at its ends — `validateConnection`, the `ODataV3Client` constructor, `createClient` and `SchemaSource` throw an `InvalidArgumentError` naming the field, with no part of the URL in the message. `parseConnectionUrl` checks the same but drops the spaces, tabs and newlines at the ends of its URL, as the URL parser does — it rebuilds `baseUrl` from the parsed parts, so a URL read from a file with its trailing newline still works.
 
-**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createClient`, and `SchemaSource` for all but the timezone, which the schema does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.dateMode` `'date'` or `'string'` — a typo fails at once rather than leaving Int64 a string. `shape` is the client's setting, not the schema's: the index holds none.
+**The rest of the connection** is checked by the same rules wherever it enters — `validateConnection`, the `ODataV3Client` constructor, `createClient`, and `SchemaSource` for all but the timezone, which the schema does not use: `serverTimezone` is an IANA zone name (`Europe/Moscow`, `UTC`); a fixed UTC offset (`+03:00`) is refused, since it ignores daylight saving — a zone that never changes its offset has a name too (`Asia/Kolkata` for +05:30, or for a whole hour its `Etc` name: `Etc/GMT-3` is UTC+3, the sign inverted). `auth.username` holds no `:` (Basic auth splits `user:password` at the first one — RFC 7617), and neither does `BasicAuth` nor `parseConnectionUrl` take one. `shape.int64Mode` is `'number'`, `'bigint'` or `'string'`, `shape.decimalMode` `'number'` or `'string'` — a typo fails at once rather than leaving Int64 a string; the `dateMode` 0.14 removed is refused. `shape` is the client's setting, not the schema's: the index holds none.
 
 ## Schema sources
 
@@ -114,8 +114,7 @@ A request goes only where the schema has it: a read or a write of an entity set 
 | Capability | By the schema |
 |---|---|
 | IDE completion / field-name safety | with row types of your own (`UntypedEntity` — an open index signature — otherwise) |
-| `Edm.Int64` on read | `number` / `bigint` / the wire string per `int64Mode` |
-| `Edm.DateTime` on read / write | `Date` via `serverTimezone`, the empty date ↔ `null` (`dateMode: 'string'` passes the wire string both ways) |
+| Every value on read / write | by its declared type — [the type contract](#the-type-contract) below |
 | ValueStorage triples on read | grouped into `{ contentType, base64Data }` |
 | `$select` on the wire | a ValueStorage `<X>` goes as `<X>_Base64Data,<X>_Type`; an `$expand` through a composite reference (`Договор/Document_X/…`) adds its `Договор_Type` |
 | Tabular parts, complex values, expanded entities, a composite reference's `Договор_Expanded` | read with their own type's schema; where it is not found, or a value's form does not fit its type, the read is a `ParseError` naming the field and the type |
@@ -123,12 +122,42 @@ A request goes only where the schema has it: a read or a write of an entity set 
 | `validateOnWrite` | ✅ |
 | GUID strings in the filter DSL | `guid'…'` for a field the schema types `Edm.Guid`, by name or at the end of a path (`'Контрагент/Ref_Key'`); `guid('…')` for a computed operand |
 
-Daylight saving: 1С stores wall-clock time without checking it against the zone, so a time a switch skips reads moved forward by the gap and a time passed twice reads as the earlier instant (`Temporal`'s `'compatible'` rule); `parseInZone(naive, zone, { disambiguation: 'reject' })` refuses a skipped time instead. A string that names no real date-time (`2026-02-30T00:00:00`) in a field the schema types `Edm.DateTime` is a `ParseError`.
+### The type contract
 
-A composite key (registers, tabular rows) is an object whose values go by JS type, as the 1С docs write them: a GUID string → `guid'…'`, another string → a quoted literal, a `number` / `bigint` bare, a `boolean` → `true` / `false`, a `Date` → `datetime'…'` in `serverTimezone`. So a row read back keys itself:
+One rule per type, the same on read, write and in the filter DSL; a value of another kind is a `ParseError` on read and an `InvalidArgumentError` naming its path on write or in a filter, never guessed at:
+
+| Edm (1С) | Read gives | JSON (`toJSON`) | Write / filter take |
+|---|---|---|---|
+| `Edm.DateTime` («Дата») | `OneCDateTime` — the base's clock, no zone: `.date` `YYYY-MM-DD`, `.time`, `.year`…`.second`, `.toDate()` the instant in `serverTimezone`; the empty date `0001-01-01T00:00:00` → `null` | the wire text `YYYY-MM-DDTHH:mm:ss` — no day shifted | a `OneCDateTime`, its wire text, a `Date` (its clock in `serverTimezone`); `null` → the empty date |
+| `Edm.Int64` | `number`; past ±(2^53 − 1) a `ParseError`; `int64Mode: 'bigint' \| 'string'` on request | number / string | `number` (a safe integer), `bigint`, a decimal string |
+| `Edm.Byte`, `SByte`, `Int16`, `Int32` | `number` in the type's range | number | `number`, `bigint`, a decimal string in range |
+| `Edm.Double`, `Single`, `Decimal` (1С's fractional numbers are `Edm.Double`) | `number` equal, as a decimal value, to the text 1С sent — `1.10` and `1E2` read as `1.1` and `100`, `12345678901234567.89` is a `ParseError`; `decimalMode: 'string'` on request — exactly that text | number / the text | a finite `number`, a decimal string (sent as written, no digit lost) |
+| `Edm.Guid` | `Guid` (a string); the empty reference `EMPTY_GUID` | string | a GUID string; `guid'…'` in a URL |
+| `Edm.Boolean`, `Edm.String`, enumerations | as they are | as they are | as they are |
+| ValueStorage | `ValueStorage` (`{ contentType, base64Data }`) | the same | the same |
+
+Another `Edm.*` type (`Edm.DateTimeOffset`, `Edm.Time`) is a `ParseError` — 1С declares none.
 
 ```ts
-type Rate = { Period: Date | null; Валюта_Key: string; Курс: number }
+import { OneCDateTime } from '@1c-odata/client'
+
+const { value: [doc] } = await trade.query<Sale>('Document_РеализацияТоваровУслуг').top(1).get()
+doc?.Date?.date // '2025-03-31' — the base's day, whatever zone this process runs in
+doc?.Date?.toDate() // the instant, by serverTimezone
+JSON.stringify(doc?.Date) // '"2025-03-31T23:30:00"'
+trade.query<Sale>('Document_РеализацияТоваровУслуг').filter((f) => f.Date.ge(OneCDateTime.of(2025, 1, 1)))
+```
+
+`OneCDateTime` has no `valueOf`: `a < b` compares the wire texts — ordered as the clock is — and `==` compares references; use `a.equals(b)` and `OneCDateTime.compare` (for `sort`). `OneCDateTime.parse(wire, zone?)`, `.of(y, m, d, h?, mi?, s?)` and `.fromDate(date, zone)` build one; `toDate()` of one built without a zone needs it passed.
+
+Checking the fractional numbers costs a look over the reply's text for numeric tokens of 16 characters or more, or with an exponent (≈ +9 % on a 10 000-row page): only a page holding one is parsed with `JSON.parse`'s source access (≈ +77 %); long digits inside a string (a bank account) take that path too, harmlessly. `decimalMode: 'string'` always does.
+
+Daylight saving: 1С stores wall-clock time without checking it against the zone, so `OneCDateTime.toDate()` of a time a switch skips gives the instant moved forward by the gap, and of a time passed twice the earlier instant (`Temporal`'s `'compatible'` rule); `parseInZone(naive, zone, { disambiguation: 'reject' })` refuses a skipped time instead. A string that names no real date-time (`2026-02-30T00:00:00`), or carries a fraction of a second, in a field the schema types `Edm.DateTime` is a `ParseError`.
+
+A composite key (registers, tabular rows) is an object whose values are written by the types the set's schema declares for its fields — a GUID field's string `guid'…'`, a date-time field's `OneCDateTime` / wire text / `Date` `datetime'…'`, a number bare, a string quoted; a field the schema does not declare is refused. So a row read back keys itself:
+
+```ts
+type Rate = { Period: OneCDateTime | null; Валюта_Key: string; Курс: number }
 const { value: [row] } = await client.query<Rate>('InformationRegister_КурсыВалют').top(1).get()
 if (row) {
   // The empty date reads as `null`: key it with ONEC_EMPTY_DATE (from '@1c-odata/client').
@@ -137,7 +166,7 @@ if (row) {
 }
 ```
 
-In the filter DSL a string compared with a GUID field is written `guid'…'` — 1С matches no rows for a reference compared with a plain `'…'`. The field type comes from the `MetadataIndex` (`Edm.Guid`, tabular rows in `any()` / `all()` included); without one — or for a field it does not list: a navigation path (`'Ответственный/…'`), a virtual table under an index built before it recorded their row types (`MetadataIndex.functions`) — a 1С reference named `*_Key` counts. A virtual table queried as `query('Register_X/SliceLast()')` is typed by its row type where the index records it (`client.register(set)` takes its `filter` as a raw OData string). Such a string must be a GUID (`InvalidArgumentError` otherwise). For any other GUID field, wrap the value in `guid()`:
+In the filter DSL a value compared with a field is written as the field's type takes it — a string compared with a GUID field `guid'…'` (1С matches no rows for a reference compared with a plain `'…'`), a date `datetime'…'`, a number bare. The field type comes from the `MetadataIndex` alone — by name, at the end of a path (`'Ответственный/Ref_Key'`), tabular rows in `any()` / `all()` included; a virtual table queried as `query('Register_X/SliceLast()')` is typed by its row type (`client.register(set)` takes its `filter` as a raw OData string). A value of another kind is an `InvalidArgumentError`. For a computed operand the schema does not type, wrap a GUID in `guid()`:
 
 ```ts
 import { guid } from '@1c-odata/client/filter'
@@ -148,7 +177,7 @@ client
   .filter((f) => f.Идентификатор.eq(guid(id))) // Идентификатор eq guid'…'
 ```
 
-Recipes: opt out of all date handling with `shape: { dateMode: 'string' }` and convert manually via `parseInZone` / `formatInZone`. With a runtime index (previous section) you can also introspect the base: `Object.keys(client.metadataIndex?.entitySetToType ?? {})` lists every entity set.
+With a runtime index (previous section) you can also introspect the base: `Object.keys(client.metadataIndex.entitySetToType)` lists every entity set.
 
 ## Error handling
 

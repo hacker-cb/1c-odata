@@ -102,7 +102,7 @@ describe('validateConnection', () => {
   })
 
   it('accepts optional shape field', () => {
-    expect(() => validateConnection({ ...VALID, shape: { int64Mode: 'bigint', dateMode: 'date' } })).not.toThrow()
+    expect(() => validateConnection({ ...VALID, shape: { int64Mode: 'bigint', decimalMode: 'string' } })).not.toThrow()
   })
 
   // #345: an offset ignores daylight saving — a DST zone set by its offset reads summer DateTimes an hour off.
@@ -138,8 +138,11 @@ describe('validateConnection', () => {
   it.each([
     [{ int64Mode: 'BigInt' }, 'shape.int64Mode', 'BigInt'],
     [{ int64Mode: null }, 'shape.int64Mode', null],
-    [{ dateMode: 'Date' }, 'shape.dateMode', 'Date'],
-    [{ dateMode: 1 }, 'shape.dateMode', 1],
+    [{ decimalMode: 'Number' }, 'shape.decimalMode', 'Number'],
+    [{ decimalMode: 1 }, 'shape.decimalMode', 1],
+    // 0.14 removed it: refused whatever its value, never ignored.
+    [{ dateMode: 'date' }, 'shape.dateMode', 'date'],
+    [{ dateMode: 'string' }, 'shape.dateMode', 'string'],
   ])('refuses shape %j', (shape, argument, received) => {
     const e = expectThrow(() => validateConnection({ ...VALID, shape }))
     expect(e.argument).toBe(argument)
@@ -248,7 +251,7 @@ describe('assertConnection', () => {
     }
   })
 
-  // #345: fetchMetadataIndex bakes the shape into the index — checked whatever checkTimezone says.
+  // #345: the shape is checked whatever checkTimezone says.
   it('without checkTimezone still checks shape', () => {
     const e = expectThrow(() =>
       assertConnection(

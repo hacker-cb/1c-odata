@@ -56,11 +56,13 @@ describe('ODataV3Client validateOnWrite', () => {
     server.use(
       http.post(/Catalog_X/, async ({ request }) => {
         body = await request.json()
-        return HttpResponse.json({ Ref_Key: 'g', Code: 'TOOLONG' })
+        return HttpResponse.json({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'TOOLONG' })
       }),
     )
-    await client.entity<{ Ref_Key: string; Code: string }>('Catalog_X').create({ Ref_Key: 'g', Code: 'TOOLONG' })
-    expect(body).toEqual({ Ref_Key: 'g', Code: 'TOOLONG' })
+    await client
+      .entity<{ Ref_Key: string; Code: string }>('Catalog_X')
+      .create({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'TOOLONG' })
+    expect(body).toEqual({ Ref_Key: '00000000-0000-0000-0000-0000000000a1', Code: 'TOOLONG' })
   })
 
   it('refuses a write to an entity set outside the schema before any request (0.14: the schema is required)', async () => {
@@ -74,7 +76,7 @@ describe('ODataV3Client validateOnWrite', () => {
     // `onUnhandledRequest: 'error'` — no request goes.
     const e = await client
       .entity<{ Ref_Key: string }>('Catalog_Unknown')
-      .create({ Ref_Key: 'g' })
+      .create({ Ref_Key: '00000000-0000-0000-0000-0000000000a1' })
       .catch((err: unknown) => err)
     expect(e).toBeInstanceOf(InvalidArgumentError)
     expect((e as InvalidArgumentError).argument).toBe('entitySet')
@@ -102,14 +104,13 @@ describe('validateOnWrite: Nullable="false" is not mandatory on write to 1С (#2
     entitySetToType: { Catalog_X: 'Catalog_X' },
   }
   const key = '00000000-0000-0000-0000-000000000001'
-  const client = (dateMode: 'date' | 'string' = 'date') =>
+  const client = () =>
     new ODataV3Client({
       baseUrl,
       auth,
       serverTimezone: 'Europe/Moscow',
       metadataIndex: index,
       validateOnWrite: true,
-      shape: { dateMode },
     })
   let sent: unknown[]
   beforeEach(() => {
@@ -143,16 +144,11 @@ describe('validateOnWrite: Nullable="false" is not mandatory on write to 1С (#2
     expect(sent).toEqual([{ Ref_Key: key, Code: 'Y', Description: 'd', ДатаОплаты: '0001-01-01T00:00:00' }])
   })
 
-  it('a null date goes as the empty date of 1С — refused only under dateMode string, where it goes as null', async () => {
+  it('a null date goes as the empty date of 1С — there is no date mode to send it as null (#368)', async () => {
     await client()
       .entity('Catalog_X', key)
       .patch({ ДатаОплаты: null } as Record<string, unknown>)
     expect(sent).toEqual([{ ДатаОплаты: '0001-01-01T00:00:00' }])
-    await expect(
-      client('string')
-        .entity('Catalog_X', key)
-        .patch({ ДатаОплаты: null } as Record<string, unknown>),
-    ).rejects.toThrow(ValidationError)
   })
 
   it('refuses a carried null in a non-nullable field, and a string past maxLength', async () => {
