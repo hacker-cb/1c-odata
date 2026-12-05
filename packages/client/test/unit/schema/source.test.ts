@@ -784,6 +784,22 @@ describe('SchemaSource.refresh — which load it joins (#384)', () => {
     expect(s.calls()).toBe(2)
   })
 
+  it('an explicit refresh aborted while it waits out an older load rejects, and starts no load of its own', async () => {
+    const s = heldStub()
+    const schemas = source()
+    const before = schemas.get(conn)
+    await vi.waitFor(() => expect(s.calls()).toBe(1))
+    const ac = new AbortController()
+    const refreshed = schemas.refresh(conn, { signal: ac.signal }).catch((e: unknown) => e)
+    const reason = new Error('stop')
+    ac.abort(reason)
+    expect(await refreshed).toBe(reason)
+    await s.release(0)
+    await before
+    await settle()
+    expect(s.calls()).toBe(1)
+  })
+
   it('explicit refreshes called before the request left join it', async () => {
     const s = heldStub()
     const schemas = source()
