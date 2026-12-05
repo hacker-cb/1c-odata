@@ -38,9 +38,9 @@ import { V3QueryBuilder } from './v3-query.js'
 export interface ODataV3ClientOptions extends ClientOptions {
   /**
    * Runtime schema index. Any source conforming to the `MetadataIndex`
-   * contract works: an index built from a live `$metadata` at runtime
-   * (`fetchMetadataIndex` / `buildMetadataIndex` from `@1c-odata/metadata`),
-   * or a revived cache entry (`parseMetadataIndex`). Required when
+   * contract works: an index a `SchemaSource` built from a live `$metadata`
+   * (`createClient` passes it), one built from EDMX text
+   * (`buildMetadataIndex`), or a revived entry (`parseMetadataIndex`). Required when
    * `validateOnWrite` is `true`.
    */
   metadataIndex?: MetadataIndex
@@ -170,7 +170,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     assertFetch(fetch, 'opts.fetch')
     if (validateOnWrite && metadataIndex === undefined) {
       throw new InvalidArgumentError(
-        'validateOnWrite requires metadataIndex (fetchMetadataIndex from @1c-odata/metadata, or parseMetadataIndex for a cached one)',
+        'validateOnWrite requires metadataIndex (createClient loads it, or a SchemaSource; buildMetadataIndex for EDMX text, parseMetadataIndex for a stored one)',
         {
           argument: 'opts.metadataIndex',
         },

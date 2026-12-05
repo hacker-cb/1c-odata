@@ -239,3 +239,29 @@ describe('createClient — one reading of the connection', () => {
     expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
   })
 })
+
+describe('createClient — fetch and the options it replaced', () => {
+  it("one fetch for the schema's download and the client's requests", async () => {
+    const urls: string[] = []
+    const fetch = async (url: string) => {
+      urls.push(url)
+      return url.endsWith('/$metadata')
+        ? new Response(MINI_EDMX, { headers: { 'Content-Type': 'application/xml' } })
+        : Response.json({ 'odata.metadata': 'meta', value: [] })
+    }
+    const client = await createClient({ ...conn, baseUrl: 'http://nowhere.test/odata' }, { schemaSource, fetch })
+    await client.query('Catalog_X').get()
+    expect(urls.map((u) => new URL(u).pathname)).toEqual(['/odata/$metadata', '/odata/Catalog_X'])
+  })
+
+  it.each([
+    [{ client: { timeout: 1 } }, 'client'],
+    [{ filter: () => true }, 'filter'],
+    [{ fetch: 'x' }, 'fetch'],
+  ])("refuses createDynamicClient's %j before anything starts", async (opts, argument) => {
+    await expect(createClient(conn, { schemaSource, ...(opts as object) } as never)).rejects.toMatchObject({
+      name: 'InvalidArgumentError',
+      argument,
+    })
+  })
+})

@@ -208,6 +208,28 @@ describe('fetchMetadataXml', () => {
 })
 
 describe('fetchMetadataXml — EDMX root check', () => {
+  // A non-EDMX body goes into the error past the transport: an echo of this request's own credentials is
+  // scrubbed there, the part before and after the cut alike.
+  it("scrubs the request's own Authorization and password out of the body it quotes", async () => {
+    const header = `Basic ${Buffer.from('u:s3cret-pass').toString('base64')}`
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.text(`<html>${'x'.repeat(180)}${header} — u:s3cret-pass</html>`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    )
+    const err = (await fetchMetadataXml({
+      baseUrl: 'http://example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 's3cret-pass' }),
+    }).catch((e: unknown) => e)) as Error
+    expect(err).toBeInstanceOf(MetadataError)
+    expect(err.message).toContain('[redacted]')
+    expect(err.message).not.toContain(Buffer.from('u:s3cret-pass').toString('base64').slice(0, 12))
+    expect(err.message).not.toContain('s3cret')
+  })
+
   it('rejects a run of comments with no EDMX root at once, without backtracking (ReDoS)', async () => {
     // A lazy comment body that may cross `-->` splits N comments 2^(N-1) ways:
     // 26 took 0.25–1 s, 32 several seconds; 40 would block the event loop for
@@ -597,6 +619,7 @@ describe('fetchMetadataIndex — one reading of the connection', () => {
     const index = await fetchMetadataIndex(conn as never)
     expect(reads).toEqual({ baseUrl: 1, username: 1, password: 1, shape: 1 })
     expect(authorization).toBe(`Basic ${Buffer.from('u:p').toString('base64')}`)
-    expect(index.shape?.int64Mode).toBe('bigint')
+    // The shape is checked as read once, and is the client's: the index carries the default one.
+    expect(index.shape).toEqual({ int64Mode: 'number', dateMode: 'date' })
   })
 })

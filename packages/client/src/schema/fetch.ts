@@ -1,8 +1,15 @@
 import { type AuthOptions, assertAuthHeader } from '../auth/basic.js'
-import { assertTimeout, DEFAULT_RETRY_POLICY, type RetryPolicy } from '../client/options.js'
+import {
+  assertFetch,
+  assertTimeout,
+  DEFAULT_RETRY_POLICY,
+  type FetchLike,
+  type RetryPolicy,
+} from '../client/options.js'
 import { assertConnection, assertServiceRoot, type Connection, connectionAuth, pinConnection } from '../connection.js'
 import { MetadataError } from '../errors.js'
 import { requestWithRetry } from '../http/retry.js'
+import { credentialScrub, type Scrub } from '../http/secrets.js'
 import { normalizeBaseUrl } from '../url-builder.js'
 import type { MetadataIndex } from '../validate.js'
 import { parseEdmx } from './edmx-parser.js'
@@ -72,6 +79,8 @@ export interface FetchMetadataXmlOptions {
    * attempt. `timeout` bounds each attempt, not the whole download.
    */
   retry?: RetryPolicy | false
+  /** The `fetch` to download with — `globalThis.fetch`, read at the request, where left out. */
+  fetch?: FetchLike
 }
 
 /**
@@ -99,6 +108,8 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
   // `=== undefined`, not `??`: a `null` is refused, not taken for the default (#352).
   const timeout = opts.timeout
   assertTimeout(timeout, 'timeout')
+  const fetch = opts.fetch
+  assertFetch(fetch, 'fetch')
   const trimmedBase = normalizeBaseUrl(baseUrl)
   const url = `${trimmedBase}/$metadata`
   const retry = opts.retry
@@ -117,9 +128,12 @@ export async function fetchMetadataXml(opts: FetchMetadataXmlOptions): Promise<s
     {
       timeout: timeout === undefined ? DEFAULT_FETCH_TIMEOUT : timeout,
       retry: retry === undefined ? DEFAULT_METADATA_RETRY_POLICY : retry,
+      ...(fetch !== undefined ? { fetch } : {}),
     },
   )
-  assertEdmxResponse(raw, url)
+  // The body goes into the error past the transport, which scrubs only what it throws itself: an echo of
+  // this request's own Authorization is scrubbed here.
+  assertEdmxResponse(raw, url, credentialScrub([authorization]))
   return raw.body
 }
 
@@ -144,7 +158,11 @@ const EDMX_ROOT_RE = /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S
  * here — exactly what `parseEdmx` looks for — and fail loudly with the URL,
  * status, content-type, and a body snippet otherwise.
  */
-function assertEdmxResponse(raw: { status: number; headers: Record<string, string>; body: string }, url: string): void {
+function assertEdmxResponse(
+  raw: { status: number; headers: Record<string, string>; body: string },
+  url: string,
+  scrub: Scrub,
+): void {
   const body = raw.body.replace(/^\uFEFF/, '').trimStart()
   // Require `<edmx:Edmx>` as the ROOT element (case-sensitive \u2014 exactly what
   // `parseEdmx`/fast-xml-parser key on), anchored after an optional XML
@@ -154,7 +172,8 @@ function assertEdmxResponse(raw: { status: number; headers: Record<string, strin
   // off the multi-MB tail (the root always sits at the very top).
   if (EDMX_ROOT_RE.test(body.slice(0, 8192))) return
   const contentType = raw.headers['content-type'] ?? '(none)'
-  const snippet = body.slice(0, 200).replace(/\s+/g, ' ').trim()
+  // Scrubbed before it is cut: a secret across the cut would leave a part of itself otherwise.
+  const snippet = scrub(body.slice(0, 8192)).slice(0, 200).replace(/\s+/g, ' ').trim()
   throw new MetadataError(
     `Expected an EDMX ($metadata) document from ${url}, but the response was not EDMX (status ${raw.status}, content-type ${contentType}). The base URL is likely wrong, or an unauthenticated request was redirected to a login/portal page. First bytes: ${snippet}`,
     { request: { method: 'GET', url } },
@@ -176,14 +195,18 @@ export interface FetchMetadataIndexOptions {
    * {@link DEFAULT_METADATA_RETRY_POLICY}; `false` makes a single attempt.
    */
   retry?: RetryPolicy | false
+  /** The `fetch` to download with — `globalThis.fetch` where left out. */
+  fetch?: FetchLike
 }
 
 /**
  * Download `$metadata` from the connection's base and build a runtime
  * {@link MetadataIndex} in one step: `fetchMetadataXml` → `parseEdmx` →
- * `buildMetadataIndexFromModel` (with `conn.shape` applied). What
- * `SchemaSource` loads a base's schema with; the public way is
- * `defaultSchemaSource.get(conn)`, which caches it.
+ * `buildMetadataIndexFromModel`, with the default data shape: a
+ * connection's `shape` is its client's to apply, and the schema of a base is
+ * one whatever shape its clients read with. What `SchemaSource` loads a
+ * base's schema with; the public way is `defaultSchemaSource.get(conn)`,
+ * which caches it.
  *
  * Not semver-stable: reached through `@1c-odata/client/internal`.
  */
@@ -194,14 +217,12 @@ export async function fetchMetadataIndex(
   // What the download uses, before it — the rules of `validateConnection`
   // for the object, the root, `auth` and `shape`, an empty password allowed (a
   // user of 1С may have one): a missing `auth` or a `null` connection from
-  // untyped code failed as a TypeError (#320, #333), a typo in `shape` was
-  // baked into the index (#345). `serverTimezone` is not used
-  // here, so not checked: a call without it, to cache the index, still works.
-  // Checked and used from one reading of `conn`: the values checked are the
-  // values sent and baked in, whatever changes `conn` meanwhile (#345).
+  // untyped code failed as a TypeError (#320, #333). `serverTimezone` is not
+  // used here, so not checked. Checked and used from one reading of `conn`:
+  // the values checked are the values sent, whatever changes `conn` meanwhile (#345).
   const pinned = pinConnection(conn)
   assertConnection(pinned, { allowEmptyPassword: true, checkTimezone: false })
-  const { baseUrl, shape } = pinned
+  const { baseUrl } = pinned
   // `fetchMetadataXml` checks the timeout and supplies its default — a `null`
   // reaches that check rather than meaning the default (#352).
   const timeout = opts.timeout
@@ -211,9 +232,10 @@ export async function fetchMetadataIndex(
     ...(timeout !== undefined ? { timeout } : {}),
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+    ...(opts.fetch !== undefined ? { fetch: opts.fetch } : {}),
   })
   const model = parseEdmxWithContext(xml, `${normalizeBaseUrl(baseUrl)}/$metadata`)
-  return buildMetadataIndexFromModel(model, shape !== undefined ? { shape } : {})
+  return buildMetadataIndexFromModel(model)
 }
 
 /**

@@ -1,6 +1,6 @@
 import { createClient, type ODataV3Client, SchemaSource } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
-import { activeConnections } from '../schema/fixtures.js'
+import { activeFixtures } from '../helpers.js'
 
 // At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
 // ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
@@ -24,7 +24,13 @@ const STALL_TEST = {
   },
 }
 
-for (const { id, conn } of activeConnections()) {
+for (const { fixture } of activeFixtures()) {
+  const id = fixture.id
+  const conn = {
+    baseUrl: fixture.baseUrl,
+    auth: { username: fixture.username, password: fixture.password },
+    serverTimezone: 'Europe/Moscow',
+  }
   describe(`live: runtime metadata against ${id}`, () => {
     // One source for the base's tests: the client test takes the schema the first one loaded — one download of
     // the ~15 MB `$metadata` a base, as the shared stand asks; it loads its own only where the first failed.

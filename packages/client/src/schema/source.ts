@@ -1,6 +1,14 @@
-import { assertRetryPolicy, assertTimeout, type RetryPolicy } from '../client/options.js'
+import {
+  assertFetch,
+  assertRetryPolicy,
+  assertSignal,
+  assertTimeout,
+  type FetchLike,
+  type RetryPolicy,
+} from '../client/options.js'
 import { assertConnection, type Connection, pinConnection } from '../connection.js'
 import { InvalidArgumentError } from '../errors.js'
+import { settleWithin } from '../http/transport.js'
 import { parseMetadataIndex } from '../parse-metadata-index.js'
 import type { MetadataIndex } from '../validate.js'
 import { fetchMetadataIndex } from './fetch.js'
@@ -11,6 +19,8 @@ import { schemaKey } from './key.js'
 const DEFAULT_TTL = 86_400_000
 /** Default {@link SchemaSourceOptions.refreshWindow}: 60 s. */
 const DEFAULT_REFRESH_WINDOW = 60_000
+/** How long a store's `get` / `set` may take before it counts as failed (ms). */
+const STORE_TIMEOUT = 10_000
 /** The version of what a {@link SchemaStore} value holds — beside `INDEX_FORMAT_VERSION`. */
 const STORE_FORMAT_VERSION = 1
 
@@ -21,8 +31,9 @@ const STORE_FORMAT_VERSION = 1
  * schema was loaded from 1С, the index. A value of another format version, of
  * another key or older than the source's `ttl` reads as a miss.
  *
- * A `get` that throws or rejects reads as a miss, a `set` that does leaves
- * the load it follows intact; both reach `onEvent` as `store-error`. Keys
+ * A `get` that throws, rejects or takes over 10 s reads as a miss; a `set`
+ * that does leaves the load it follows intact; both reach `onEvent` as
+ * `store-error`. Keys
  * carry the service root and the user name (no password): hash them where
  * the store's own keys should not show them.
  *
@@ -42,6 +53,7 @@ export interface SchemaStore {
 export interface Schema {
   /** The cache key: service root and user name. */
   readonly key: string
+  /** Frozen, as deep as it goes: every client of the schema reads the same one. */
   readonly index: MetadataIndex
   /** Computed on first read, then kept. */
   readonly fingerprint: SchemaFingerprint
@@ -100,33 +112,53 @@ export interface SchemaSourceOptions {
    * `DEFAULT_METADATA_RETRY_POLICY`; `false` — a single attempt.
    */
   retry?: RetryPolicy | false
-  /** Told what the source does; an exception it throws is dropped. */
-  onEvent?: (event: SchemaEvent) => void
+  /**
+   * The `fetch` to download `$metadata` with — `globalThis.fetch`, read at the
+   * request, where left out. A `get` / `refresh` that starts a load may name
+   * its own.
+   */
+  fetch?: FetchLike
+  /** Told what the source does; an exception it throws, or a promise it returns rejecting, is dropped. */
+  onEvent?: (event: SchemaEvent) => unknown
 }
 
 /** Options of {@link SchemaSource.get}. */
 export interface SchemaGetOptions {
-  /** Stops this call's wait, not a load other calls wait for too. Already aborted — nothing starts. */
+  /**
+   * Stops this call's wait, not the load itself: a load is shared, and goes
+   * on for whoever else waits and for the cache. Already aborted — nothing
+   * starts.
+   */
   signal?: AbortSignal
+  /** The `fetch` of the load this call starts, over the source's — not of a load it joins. */
+  fetch?: FetchLike
 }
 
 /** Options of {@link SchemaSource.refresh}. */
 export interface SchemaRefreshOptions extends SchemaGetOptions {
   /**
-   * Load only where the last attempt ended at least this long ago (ms);
-   * default `0` — always load. Within it, the schema in memory comes back as
-   * it is — or, where that attempt failed, its error is thrown again, with no
-   * request.
+   * Load only where the last attempt from 1С ended at least this long ago
+   * (ms); default `0` — always load. Within it, the schema in memory comes
+   * back as it is — or, where that attempt failed and was made with this
+   * call's password, its error is thrown again, with no request.
    */
   ifOlderThan?: number
 }
 
 interface Entry {
   schema?: Schema
-  loading?: Promise<Schema> | undefined
-  /** When the last load attempt ended (epoch ms), and its error where it failed. */
+  loading?: Load | undefined
+  /** When the last load attempt from 1С ended (epoch ms), and how it failed where it did. */
   attemptEndedAt?: number
-  attemptError?: { error: unknown } | undefined
+  attemptError?: { error: unknown; password: string } | undefined
+}
+
+interface Load {
+  promise: Promise<Schema>
+  /** The password it runs with: a call with another one neither joins it nor takes its error. */
+  password: string
+  /** Set once the load went past the store to 1С — what a `refresh()` may join. */
+  from1c: boolean
 }
 
 /**
@@ -145,6 +177,11 @@ interface Entry {
  * - **A store** (`store`) is read before 1С on a base's first load and when
  *   the schema in memory is stale, and written after each load from 1С.
  *   `refresh()` goes to 1С.
+ * - **The password is no part of the key.** A load runs with the password of
+ *   the call that started it; a call with another password does not join it,
+ *   nor is it answered with that load's error. A schema in memory is handed
+ *   to any caller of its root and user name without asking 1С: the password
+ *   is checked by the client's first request, not here.
  *
  * The index is built with the default data shape; a client applies its own
  * (`clientOptionsFromConnection` carries the connection's `shape`), so
@@ -166,13 +203,14 @@ export class SchemaSource {
   readonly #store: SchemaStore | undefined
   readonly #timeout: number | undefined
   readonly #retry: RetryPolicy | false | undefined
-  readonly #onEvent: ((event: SchemaEvent) => void) | undefined
+  readonly #fetch: FetchLike | undefined
+  readonly #onEvent: SchemaSourceOptions['onEvent']
 
   constructor(opts: SchemaSourceOptions = {}) {
     if (opts === null || typeof opts !== 'object') {
       throw new InvalidArgumentError('SchemaSource options must be an object', { argument: 'opts', received: opts })
     }
-    const { ttl, refreshWindow, store, timeout, retry, onEvent } = opts
+    const { ttl, refreshWindow, store, timeout, retry, fetch, onEvent } = opts
     if (ttl !== undefined && (typeof ttl !== 'number' || Number.isNaN(ttl) || ttl < 0)) {
       throw new InvalidArgumentError('ttl must be a non-negative number of ms, or Infinity', {
         argument: 'ttl',
@@ -196,11 +234,13 @@ export class SchemaSource {
     }
     assertTimeout(timeout, 'timeout')
     assertRetryPolicy(retry, 'retry')
+    assertFetch(fetch, 'fetch')
     this.#ttl = ttl ?? DEFAULT_TTL
     this.#refreshWindow = refreshWindow ?? DEFAULT_REFRESH_WINDOW
     this.#store = store
     this.#timeout = timeout
     this.#retry = retry
+    this.#fetch = fetch
     this.#onEvent = onEvent
   }
 
@@ -217,35 +257,42 @@ export class SchemaSource {
    * password allowed and `serverTimezone` not needed.
    */
   async get(conn: Connection, opts: SchemaGetOptions = {}): Promise<Schema> {
-    const { signal } = opts
-    assertSignal(signal)
-    signal?.throwIfAborted()
+    const { signal, fetch } = callOptions(opts)
     const pinned = checked(conn)
     const key = schemaKey(pinned)
-    const entry = this.#entry(key)
-    const current = entry.schema
-    if (current !== undefined) {
-      if (Date.now() - current.loadedAt >= this.#ttl && entry.loading === undefined && !this.#withinWindow(entry)) {
-        this.#load(key, entry, pinned, 'expired').catch(() => {
-          // Told to onEvent as `load-failed`; the schema in memory stays.
-        })
+    const password = pinned.auth.password
+    for (;;) {
+      const entry = this.#entry(key)
+      const current = entry.schema
+      if (current !== undefined) {
+        if (this.#stale(current) && entry.loading === undefined && !this.#withinWindow(entry)) {
+          this.#load(key, entry, pinned, 'expired', fetch).catch(() => {
+            // Told to onEvent as `load-failed`; the schema in memory stays.
+          })
+        }
+        return current
       }
-      return current
+      const loading = entry.loading
+      if (loading === undefined) return settleWithin(this.#load(key, entry, pinned, 'initial', fetch), signal)
+      if (loading.password === password) return settleWithin(loading.promise, signal)
+      // Another password's load: its outcome is not this call's — wait it out, then look again.
+      await settleWithin(
+        loading.promise.catch(() => undefined),
+        signal,
+      )
     }
-    return wait(entry.loading ?? this.#load(key, entry, pinned, 'initial'), signal)
   }
 
   /**
-   * Load the base's schema from 1С again — joining a load already under way —
-   * and answer with the new one once it is in memory. With `ifOlderThan`, it
-   * loads only where the last attempt ended at least that long ago (see
-   * {@link SchemaRefreshOptions.ifOlderThan}); pass `refreshWindow` for a
-   * refresh not asked for by a person.
+   * Load the base's schema from 1С again and answer with the new one once it
+   * is in memory — joining a load from 1С already under way with the same
+   * password. With `ifOlderThan`, it loads only where the last attempt ended
+   * at least that long ago (see {@link SchemaRefreshOptions.ifOlderThan});
+   * pass `refreshWindow` for a refresh not asked for by a person.
    */
   async refresh(conn: Connection, opts: SchemaRefreshOptions = {}): Promise<Schema> {
-    const { signal, ifOlderThan = 0 } = opts
-    assertSignal(signal)
-    signal?.throwIfAborted()
+    const { signal, fetch } = callOptions(opts)
+    const ifOlderThan = opts.ifOlderThan ?? 0
     if (typeof ifOlderThan !== 'number' || Number.isNaN(ifOlderThan) || ifOlderThan < 0) {
       throw new InvalidArgumentError('ifOlderThan must be a non-negative number of ms', {
         argument: 'ifOlderThan',
@@ -254,13 +301,26 @@ export class SchemaSource {
     }
     const pinned = checked(conn)
     const key = schemaKey(pinned)
-    const entry = this.#entry(key)
-    if (entry.loading !== undefined) return wait(entry.loading, signal)
-    if (ifOlderThan > 0 && entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < ifOlderThan) {
-      if (entry.attemptError !== undefined) throw entry.attemptError.error
-      if (entry.schema !== undefined) return entry.schema
+    const password = pinned.auth.password
+    for (;;) {
+      const entry = this.#entry(key)
+      const loading = entry.loading
+      if (loading !== undefined) {
+        if (loading.from1c && loading.password === password) return settleWithin(loading.promise, signal)
+        // A load that may answer from the store, or runs with another password: not the refresh asked for.
+        await settleWithin(
+          loading.promise.catch(() => undefined),
+          signal,
+        )
+        continue
+      }
+      if (ifOlderThan > 0 && entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < ifOlderThan) {
+        const failed = entry.attemptError
+        if (failed !== undefined && failed.password === password) throw failed.error
+        if (failed === undefined && entry.schema !== undefined) return entry.schema
+      }
+      return settleWithin(this.#load(key, entry, pinned, 'refresh', fetch), signal)
     }
-    return wait(this.#load(key, entry, pinned, 'refresh'), signal)
   }
 
   /** The base's schema in memory, or `undefined` — nothing is loaded. */
@@ -268,7 +328,11 @@ export class SchemaSource {
     return this.#entries.get(schemaKey(conn))?.schema
   }
 
-  /** Forget the base's schema in memory; the store keeps its copy. A load under way still answers its callers. */
+  /**
+   * Forget the base's schema in memory; the store keeps its copy. A load
+   * under way still answers its callers, and leaves nothing here: the next
+   * `get` loads anew.
+   */
   delete(conn: Pick<Connection, 'baseUrl' | 'auth'>): void {
     this.#entries.delete(schemaKey(conn))
   }
@@ -282,32 +346,53 @@ export class SchemaSource {
     return entry
   }
 
+  #stale(schema: Schema): boolean {
+    return Date.now() - schema.loadedAt >= this.#ttl
+  }
+
   #withinWindow(entry: Entry): boolean {
     return entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < this.#refreshWindow
   }
 
-  #load(key: string, entry: Entry, conn: Connection, reason: SchemaLoadReason): Promise<Schema> {
-    const loading = (async (): Promise<Schema> => {
+  #load(
+    key: string,
+    entry: Entry,
+    conn: Connection,
+    reason: SchemaLoadReason,
+    fetch: FetchLike | undefined,
+  ): Promise<Schema> {
+    // A load that will not ask the store goes to 1С from the start — a `refresh()` may join it at once.
+    const from1c = reason === 'refresh' || this.#store === undefined
+    const load: Load = { promise: undefined as unknown as Promise<Schema>, password: conn.auth.password, from1c }
+    load.promise = (async (): Promise<Schema> => {
+      // Past the caller's turn first: the load is registered before any store or observer code runs, so one
+      // that calls back into this source joins it instead of starting another.
+      await Promise.resolve()
       if (reason !== 'refresh') {
         const stored = await this.#readStore(key, entry.schema)
         if (stored !== undefined) {
           entry.schema = stored
+          // A fresher schema is in memory: a failure before it is no answer to a refresh within the window.
+          entry.attemptError = undefined
           this.#emit({ type: 'loaded', key, reason, from: 'store', schema: stored })
           return stored
         }
       }
+      load.from1c = true
       let schema: Schema
       try {
-        // The default shape: a connection's `shape` is the client's to apply, and no part of the key.
-        const withoutShape: Connection = { baseUrl: conn.baseUrl, auth: conn.auth, serverTimezone: conn.serverTimezone }
-        const index = await fetchMetadataIndex(withoutShape, {
+        const effectiveFetch = fetch ?? this.#fetch
+        const index = await fetchMetadataIndex(conn, {
           ...(this.#timeout !== undefined ? { timeout: this.#timeout } : {}),
           ...(this.#retry !== undefined ? { retry: this.#retry } : {}),
+          ...(effectiveFetch !== undefined ? { fetch: effectiveFetch } : {}),
         })
         schema = snapshot(key, index, Date.now())
       } catch (error) {
         entry.attemptEndedAt = Date.now()
-        entry.attemptError = { error }
+        entry.attemptError = { error, password: load.password }
+        // No schema behind it: nothing to keep — an entry per mistyped root or user would only grow.
+        if (entry.schema === undefined && this.#entries.get(key) === entry) this.#entries.delete(key)
         this.#emit({ type: 'load-failed', key, reason, error })
         throw error
       }
@@ -318,14 +403,14 @@ export class SchemaSource {
       await this.#writeStore(key, schema)
       return schema
     })()
-    entry.loading = loading
+    entry.loading = load
     // `finally` on a branch of its own: a rejection is the callers' to handle, not this one's.
-    loading
+    load.promise
       .finally(() => {
-        if (entry.loading === loading) entry.loading = undefined
+        if (entry.loading === load) entry.loading = undefined
       })
       .catch(() => {})
-    return loading
+    return load.promise
   }
 
   /** A stored schema fresher than `current` and within `ttl`, or `undefined`. */
@@ -334,13 +419,12 @@ export class SchemaSource {
     if (store === undefined) return undefined
     let text: string | undefined
     try {
-      text = await store.get(key)
+      text = await withinStoreTimeout(() => store.get(key), 'get')
     } catch (error) {
       this.#emit({ type: 'store-error', key, operation: 'get', error })
       return undefined
     }
     if (text === undefined || text === null) return undefined
-    let stored: Schema
     try {
       const value: unknown = JSON.parse(text)
       const v = value as Record<string, unknown> | null
@@ -357,14 +441,17 @@ export class SchemaSource {
       if (typeof loadedAt !== 'number' || !Number.isFinite(loadedAt)) {
         throw new TypeError('loadedAt is not a number')
       }
-      stored = snapshot(key, parseMetadataIndex(v.index, `schema store ${key}`), loadedAt)
+      // A time ahead of this clock — another host's fast clock, a broken value — would keep the schema fresh
+      // for as long as it is ahead: a miss.
+      const age = Date.now() - loadedAt
+      if (age < 0 || age >= this.#ttl) return undefined
+      if (current !== undefined && loadedAt <= current.loadedAt) return undefined
+      // Validated last: it walks the whole index, and only a value about to be used is worth it.
+      return snapshot(key, parseMetadataIndex(v.index, `schema store ${key}`), loadedAt)
     } catch (error) {
       this.#emit({ type: 'store-error', key, operation: 'get', error })
       return undefined
     }
-    if (Date.now() - stored.loadedAt >= this.#ttl) return undefined
-    if (current !== undefined && stored.loadedAt <= current.loadedAt) return undefined
-    return stored
   }
 
   async #writeStore(key: string, schema: Schema): Promise<void> {
@@ -378,7 +465,7 @@ export class SchemaSource {
         loadedAt: schema.loadedAt,
         index: schema.index,
       })
-      await store.set(key, value)
+      await withinStoreTimeout(() => store.set(key, value), 'set')
     } catch (error) {
       this.#emit({ type: 'store-error', key, operation: 'set', error })
     }
@@ -386,10 +473,40 @@ export class SchemaSource {
 
   #emit(event: SchemaEvent): void {
     try {
-      this.#onEvent?.(event)
+      const result = this.#onEvent?.(event)
+      // An async observer's rejection is dropped like a sync one's throw — unhandled, it could end the process.
+      if (result !== undefined && result !== null && typeof (result as Promise<void>).then === 'function') {
+        ;(result as Promise<void>).then(undefined, () => {})
+      }
     } catch {
       // An observer's exception never breaks a load.
     }
+  }
+}
+
+/** The call options of `get` / `refresh`, checked before anything starts. */
+function callOptions(opts: SchemaGetOptions): { signal: AbortSignal | undefined; fetch: FetchLike | undefined } {
+  if (opts === null || typeof opts !== 'object') {
+    throw new InvalidArgumentError('options must be an object', { argument: 'opts', received: opts })
+  }
+  const { signal, fetch } = opts
+  assertSignal(signal, 'signal')
+  assertFetch(fetch, 'fetch')
+  signal?.throwIfAborted()
+  return { signal, fetch }
+}
+
+/** A store call, failed past {@link STORE_TIMEOUT} — a hung store reads as a failed one, never as a hung load. */
+async function withinStoreTimeout<T>(call: () => Promise<T>, operation: 'get' | 'set'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`store.${operation} took over ${STORE_TIMEOUT} ms`)), STORE_TIMEOUT)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([Promise.resolve().then(call), timeout])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -403,12 +520,6 @@ export class SchemaSource {
  */
 export const defaultSchemaSource: SchemaSource = new SchemaSource()
 
-/** An `AbortSignal` or none — anything else refused before anything starts. */
-export function assertSignal(signal: unknown, argument = 'signal'): asserts signal is AbortSignal | undefined {
-  if (signal === undefined || signal instanceof AbortSignal) return
-  throw new InvalidArgumentError(`${argument} must be an AbortSignal`, { argument, received: signal })
-}
-
 /** One reading of the connection, checked: the values checked are the values used. */
 function checked(conn: Connection): Connection {
   const pinned = pinConnection(conn)
@@ -417,6 +528,7 @@ function checked(conn: Connection): Connection {
 }
 
 function snapshot(key: string, index: MetadataIndex, loadedAt: number): Schema {
+  deepFreeze(index)
   return Object.freeze({
     key,
     index,
@@ -427,22 +539,9 @@ function snapshot(key: string, index: MetadataIndex, loadedAt: number): Schema {
   })
 }
 
-/** `promise`, or the signal's reason as soon as it aborts — the promise itself goes on. */
-function wait<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return promise
-  signal.throwIfAborted()
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (v) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(v)
-      },
-      (e: unknown) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(e)
-      },
-    )
-  })
+/** Freeze an object and everything it holds — an index shared by every client of a schema. */
+function deepFreeze(value: unknown): void {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return
+  Object.freeze(value)
+  for (const v of Object.values(value)) deepFreeze(v)
 }

@@ -147,10 +147,13 @@ describe('SchemaSource — the cache key', () => {
     expect(s.calls()).toBe(2)
   })
 
-  it('normalizes the root: case of scheme and host, default port, trailing slashes, the path encoding', () => {
+  it('normalizes the root: case of scheme and host, default port, trailing slashes — the path stays as written', () => {
     const key = (baseUrl: string) => schemaKey({ baseUrl, auth: { username: 'u' } })
     expect(key('HTTP://Example.TEST:80/odata/')).toBe(key('http://example.test/odata'))
-    expect(key('http://example.test/база/odata')).toBe(key('http://example.test/%D0%B1%D0%B0%D0%B7%D0%B0/odata'))
+    // The path as written — it is appended to as written: two spellings are two keys, never one for two addresses.
+    expect(key('http://example.test/база/odata')).not.toBe(key('http://example.test/%D0%B1%D0%B0%D0%B7%D0%B0/odata'))
+    expect(key('http://example.test/odata')).not.toBe(key('http://example.test/odata//.'))
+    expect(key('http://example.test/база/odata')).toContain('/база/odata')
     expect(key('http://example.test/odata')).not.toBe(key('http://example.test/odata2'))
     expect(key('http://x:y@example.test/odata?q=1#f')).toBe(key('http://example.test/odata'))
     expect(key('http://example.test/odata')).not.toContain('"p"')
@@ -518,3 +521,121 @@ function reversed(value: unknown): unknown {
   for (const k of Object.keys(value).reverse()) out[k] = reversed((value as Record<string, unknown>)[k])
   return out
 }
+
+describe('SchemaSource — review fixes', () => {
+  it('drops a rejection of an async onEvent — an unhandled one would fail this run', async () => {
+    stub()
+    const schemas = source({ onEvent: async () => Promise.reject(new Error('log down')) })
+    await expect(schemas.get(conn)).resolves.toBeDefined()
+    await settle()
+  })
+
+  it('refresh() goes to 1С even while a load that answers from the store is under way', async () => {
+    const s = stub([edmx(), edmx('Code2')])
+    const store = memoryStore()
+    await source({ store }).get(conn) // a stored schema, from 1С (call 1)
+    const schemas = source({ store })
+    const [fromStore, refreshed] = await Promise.all([schemas.get(conn), schemas.refresh(conn)])
+    expect(fromStore.index.schemas.Catalog_X?.properties).toHaveProperty('Code')
+    expect(refreshed.index.schemas.Catalog_X?.properties).toHaveProperty('Code2')
+    expect(s.calls()).toBe(2)
+  })
+
+  it('reads a stored value loaded "in the future" as a miss', async () => {
+    const t = clock()
+    const s = stub()
+    const store = memoryStore()
+    t.advance(86_400_000) // the writer's clock a day ahead
+    await source({ store }).get(conn)
+    t.advance(-86_400_000)
+    await source({ store }).get(conn)
+    expect(s.calls()).toBe(2)
+  })
+
+  it('a store that never answers counts as failed after 10 s, and the load goes to 1С', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const s = stub()
+      const events: SchemaEvent[] = []
+      const hung: SchemaStore = { get: () => new Promise(() => {}), set: async () => {} }
+      const loading = source({ store: hung, onEvent: (e) => events.push(e) }).get(conn)
+      await vi.advanceTimersByTimeAsync(10_000)
+      vi.useRealTimers()
+      await expect(loading).resolves.toBeDefined()
+      expect(s.calls()).toBe(1)
+      expect(events[0]).toMatchObject({ type: 'store-error', operation: 'get' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a call with another password neither joins a load nor takes its error', async () => {
+    const good = `Basic ${Buffer.from('u:p').toString('base64')}`
+    server.use(
+      http.get('http://example.test/odata/$metadata', ({ request }) =>
+        request.headers.get('authorization') === good
+          ? HttpResponse.text(edmx(), { headers: { 'Content-Type': 'application/xml' } })
+          : HttpResponse.text('no', { status: 401 }),
+      ),
+    )
+    const schemas = source()
+    const wrong = { ...conn, auth: { username: 'u', password: 'stale' } }
+    const [a, b] = await Promise.allSettled([schemas.get(wrong), schemas.get(conn)])
+    expect(a).toMatchObject({ status: 'rejected', reason: { status: 401 } })
+    expect(b).toMatchObject({ status: 'fulfilled' })
+  })
+
+  it("a failed refresh's error is thrown again only to a call with its password", async () => {
+    const t = clock()
+    const s = stub([edmx(), 401])
+    const schemas = source()
+    await schemas.get(conn)
+    t.advance(120_000)
+    const wrong = { ...conn, auth: { username: 'u', password: 'stale' } }
+    await expect(schemas.refresh(wrong)).rejects.toMatchObject({ status: 401 })
+    server.use(
+      http.get('http://example.test/odata/$metadata', () =>
+        HttpResponse.text(edmx('Code2'), { headers: { 'Content-Type': 'application/xml' } }),
+      ),
+    )
+    await expect(schemas.refresh(wrong, { ifOlderThan: 60_000 })).rejects.toMatchObject({ status: 401 })
+    const fresh = await schemas.refresh(conn, { ifOlderThan: 60_000 })
+    expect(fresh.index.schemas.Catalog_X?.properties).toHaveProperty('Code2')
+    expect(s.calls()).toBe(2)
+  })
+
+  it('keeps nothing of a base whose first load failed: the window does not hold its next call', async () => {
+    const s = stub([503, edmx()])
+    const schemas = source()
+    await expect(schemas.get(conn)).rejects.toMatchObject({ status: 503 })
+    await expect(schemas.refresh(conn, { ifOlderThan: 60_000 })).resolves.toBeDefined()
+    expect(s.calls()).toBe(2)
+  })
+
+  it('freezes the index: one client cannot change what the others read', async () => {
+    stub()
+    const { index } = await source().get(conn)
+    expect(Object.isFrozen(index)).toBe(true)
+    expect(Object.isFrozen(index.schemas.Catalog_X?.properties.Code)).toBe(true)
+    expect(() => {
+      ;(index.schemas as Record<string, unknown>).Catalog_Z = {}
+    }).toThrow(TypeError)
+  })
+
+  it('downloads with the fetch given — the source’s, or the call’s over it', async () => {
+    const calls: string[] = []
+    const fake = (name: string) => async (url: string) => {
+      calls.push(`${name} ${url}`)
+      return new Response(edmx(), { headers: { 'Content-Type': 'application/xml' } })
+    }
+    const schemas = new SchemaSource({ fetch: fake('source') })
+    await schemas.get({ ...conn, baseUrl: 'http://nowhere.test/odata' })
+    await schemas.refresh({ ...conn, baseUrl: 'http://nowhere.test/odata' }, { fetch: fake('call') })
+    expect(calls).toEqual(['source http://nowhere.test/odata/$metadata', 'call http://nowhere.test/odata/$metadata'])
+  })
+
+  it('refuses a fetch that is no function', async () => {
+    expect(() => new SchemaSource({ fetch: 'x' as never })).toThrow(expect.objectContaining({ argument: 'fetch' }))
+    await expect(source().get(conn, { fetch: 1 as never })).rejects.toMatchObject({ argument: 'fetch' })
+  })
+})

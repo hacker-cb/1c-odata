@@ -294,7 +294,7 @@ export class ConnectionPool implements ReadPool {
     // client constructor would otherwise only reject it post-download.
     validateConnection(connection)
 
-    // Inline fetch→parse→build (rather than metadata's fetchMetadataIndex) so we
+    // Inline fetch→parse→build (rather than the client's fetchMetadataIndex) so we
     // keep the intermediate EdmxModel for describe_entity (keys/navigation) —
     // fetchMetadataIndex discards it, and reusing it would force a second parse.
     const xml = await fetchMetadataXml({

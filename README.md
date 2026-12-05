@@ -91,17 +91,19 @@ const { value } = await client.query('Catalog_Валюты').top(5).get()
 
 `createClient` takes the base's schema from a `SchemaSource` and returns a ready `ODataV3Client` — full DateTime / Int64 / ValueStorage handling and write validation. The source keeps each base's schema in memory, keyed by the service root and the user name:
 
-- **One download at a time.** Concurrent clients of a base wait for one `$metadata` download (10+ MB on real bases, a couple of seconds) — and only the very first does: later calls answer from memory.
+- **One download at a time.** Concurrent clients of a base wait for one `$metadata` download (10+ MB on real bases, a couple of seconds) — and only the very first does: later calls answer from memory. A caller's `signal` ends its own wait, not the shared download. The password is no part of the key: a schema in memory is handed to its root and user without asking 1С, and the client's first request checks the password.
 - **Fresh by age.** 1С sends `$metadata` without `ETag` / `Last-Modified`, so freshness goes by age: past `ttl` (24 h by default) the source answers with the schema it holds at once and loads a new one in the background. `refresh(conn)` loads again now, `refresh(conn, { ifOlderThan })` only where the last attempt ended that long ago. No call ever waits for a refresh: a schema is an immutable snapshot, replaced when the new one is ready.
 - **A store across restarts.** Give the source a `SchemaStore` — `get(key)` / `set(key, value)` of JSON text over your file, database or cache — and a process starts from the stored schema instead of downloading it.
 - **A fingerprint.** `schema.fingerprint` — SHA-256 of the index, whole (`index`) and per entity set (`sets`) — records which schema a read ran under.
 
 ```ts
-import { createClient, SchemaSource } from '@1c-odata/client'
+import { clientOptionsFromConnection, ODataV3Client, SchemaSource } from '@1c-odata/client'
 
 const schemas = new SchemaSource({ store: myStore, ttl: 6 * 3_600_000 })
-const client = await createClient(conn, { schemaSource: schemas })
-const { fingerprint } = await schemas.get(conn) // from memory now
+// `createClient(conn, { schemaSource: schemas })` does this in one call; by hand, the snapshot is at hand:
+const schema = await schemas.get(conn)
+const client = new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: schema.index })
+audit.schema = schema.fingerprint.index // the schema this client reads with — a later get may return a newer one
 ```
 
 `defaultSchemaSource` holds every base's schema until `delete(conn)`; a process walking many bases or users deletes those it is done with, or uses a source of its own. For tests without a live base, build the index from a small EDMX fragment: `new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: buildMetadataIndex(xml) })`.
