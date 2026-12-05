@@ -274,7 +274,12 @@ export interface PageOptions extends RequestOptions {
    * before it that cancel out between two pages do not either — save two rows
    * crossing the cursor in opposite directions between the same two pages
    * (one read twice, one missed, the boundary in place), which no offset read
-   * tells. A schema refreshed mid-read (#370) that gives the rows another key
+   * tells. A row crosses the cursor only where a field the read is ordered by
+   * changes: ordered by the key alone (the default), that is a key changing —
+   * a `Ref_Key` never does — so it takes an `orderBy()` by other fields, or a
+   * register's record set rewritten with other line keys. Where the full
+   * guarantee matters, do not order a checked read by other fields than the
+   * key. A schema refreshed mid-read (#370) that gives the rows another key
    * ends the read with an `InvalidArgumentError`; a row without a key field, a
    * `ParseError`.
    *
