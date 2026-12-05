@@ -735,4 +735,13 @@ describe('review r-a18f021a — the edges of the required schema', () => {
     )
     expect((e as InvalidArgumentError).argument).toBe('opts.metadataIndex')
   })
+
+  it('an entity read or stream read of a virtual table is refused before any request (Copilot #372)', async () => {
+    const path = 'AccumulationRegister_R/Balance()'
+    for (const call of [() => client().entity(path, G).get(), () => client().entity(path, G).readStream('Файл')]) {
+      const e = await caught(call)
+      expect(e).toBeInstanceOf(InvalidArgumentError)
+      expect((e as Error).message).toMatch(/is a virtual table — read-only, with no entity to address by key/)
+    }
+  })
 })

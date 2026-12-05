@@ -4,7 +4,7 @@ import { guardWrite } from '../concurrency.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
-import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
+import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { buildV3KeyUrl, dateTime, type EntityKey, encodeSegment } from '../url-builder.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
@@ -172,7 +172,8 @@ export class V3EntityHandle<T> {
 
   /** Read `ХранилищеЗначения` content via GET `<entity>/<prop>/$value`. */
   async readStream(prop: string, opts: RequestOptions = {}): Promise<ReadStreamResult> {
-    requirePathSchema(this.client.metadataIndex, this.entitySet)
+    // An entity of a set: a virtual table has no entities to read a stream of.
+    requireSetSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
     return readStream(this.client, this.entitySet, key, prop, opts)
   }
@@ -251,7 +252,8 @@ export class V3DocumentHandle {
  */
 function entityFormat(client: ODataV3Client<unknown>, entitySet: string): string {
   const index = client.metadataIndex
-  return readFormat(index, requirePathSchema(index, entitySet).schema)
+  // An entity is one of a set — a virtual table (`<Set>/<Function>(…)`) has none to address by key.
+  return readFormat(index, requireSetSchema(index, entitySet).schema)
 }
 
 /**

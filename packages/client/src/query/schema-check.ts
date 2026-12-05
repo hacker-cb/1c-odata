@@ -33,9 +33,11 @@ export function requirePathSchema(index: MetadataIndex, path: string): { typeNam
 }
 
 /**
- * {@link requirePathSchema} for a write: the path must be an entity set — a
- * virtual table (`<Set>/<Function>(…)`) is read-only, and a write to one is an
- * `InvalidArgumentError` (`argument: 'entitySet'`) before any request.
+ * {@link requirePathSchema} for a write, or a read of one entity by its key
+ * (`entity(set, key)`, its streams): the path must be an entity set — a
+ * virtual table (`<Set>/<Function>(…)`) is read-only and has no entity to
+ * address, so either is an `InvalidArgumentError` (`argument: 'entitySet'`)
+ * before any request.
  *
  * @throws InvalidArgumentError — the path is no entity set the index holds.
  * @internal
@@ -44,7 +46,7 @@ export function requireSetSchema(index: MetadataIndex, entitySet: string): { typ
   const found = requirePathSchema(index, entitySet)
   if (!Object.hasOwn(index.entitySetToType, entitySet)) {
     throw new InvalidArgumentError(
-      `${JSON.stringify(entitySet)} is a virtual table — read-only: a write goes to an entity set`,
+      `${JSON.stringify(entitySet)} is a virtual table — read-only, with no entity to address by key: a write or an entity's read goes to an entity set`,
       { argument: 'entitySet', received: entitySet },
     )
   }
