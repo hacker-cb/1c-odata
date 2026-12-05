@@ -19,6 +19,19 @@ export interface PropertySchema {
  */
 export interface EntitySchema {
   properties: Record<string, PropertySchema>
+  /**
+   * The key of an EntityType — the names of its `<Key><PropertyRef>`, in the
+   * order the EDMX declares them, each a property of `properties`. A catalog's
+   * or a document's is `['Ref_Key']`, its tabular part's set's
+   * `['Ref_Key', 'LineNumber']`; a register's record set's
+   * `['Recorder', 'Recorder_Type']` (`['Recorder_Key']` where one document type
+   * records it); an accumulation register's record type's (`<Reg>_RecordType`)
+   * `['Recorder', 'LineNumber', 'Recorder_Type']`; an information register's
+   * records' its period and dimensions. Absent on a ComplexType — a
+   * tabular part's row (`<Doc>_<Part>_RowType`), a register's virtual table
+   * row (`_Balance`, `_Turnover`, …) — which identifies no entity of its own.
+   */
+  key?: readonly string[]
   /** ValueStorage bases (group `<X>` + `<X>_Base64Data` + `<X>_Type` into ValueStorage). */
   valueStorages?: string[]
   /**

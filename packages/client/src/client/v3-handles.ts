@@ -1,17 +1,21 @@
 // packages/client/src/client/v3-handles.ts
 
 import { guardWrite } from '../concurrency.js'
-import { scalarOf } from '../edm.js'
+import { type DataShape, DEFAULT_SHAPE } from '../connection.js'
+import { parseReplyJson, readScalar, scalarOf } from '../edm.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
+import type { Scrub } from '../http/secrets.js'
 import { OneCDateTime } from '../one-c-datetime.js'
+import { setOwn } from '../own-key.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { dateTime, GUID_RE } from '../scalars.js'
+import { dateTime } from '../scalars.js'
 import { schemaOfSet } from '../schema-lookup.js'
-import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
-import type { EntitySchema, MetadataIndex } from '../validate.js'
+import { ONEC_EMPTY_DATE } from '../types/core.js'
+import { buildV3KeyUrl, type EntityKey, encodeSegment, formatKey } from '../url-builder.js'
+import type { EntitySchema } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
 import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
@@ -55,14 +59,14 @@ export class V3EntitySetHandle<T> {
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
     const format = entityFormat(at, this.entitySet)
     const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
-    // 1С made the entity: an error reading its reply says so, with the `Ref_Key` the reply names (#370).
+    // 1С made the entity: an error reading its reply says so, with the key the reply names by the schema's (#370, #375).
     const { value } = await readReply(
       this.client,
       at,
       this.entitySet,
       raw.scrub,
       (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
-      { signal: opts.signal, written: { key: () => createdKey(raw.body, at.metadataIndex, this.entitySet) } },
+      { signal: opts.signal, written: { key: (view) => createdKey(raw.body, view, this.entitySet, raw.scrub) } },
     )
     return value
   }
@@ -359,20 +363,95 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
 }
 
 /**
- * The key of the entity a `create()` made, as its reply names it — its
- * `Ref_Key`, where the set's schema declares that field an `Edm.Guid` and the
- * reply carries a GUID there; else `undefined` (the index holds no `<Key>` of a
- * set: a record set's key is not read off its reply).
+ * The key of the entity a `create()` made, as its reply names it — read by the
+ * key the set's schema declares (`EntitySchema.key`, #375), in the snapshot
+ * `at` the reply was read by last: a lone `Edm.Guid` key (a catalog's, a
+ * document's `Ref_Key`) as the GUID string; any other — a register's record
+ * set's `Recorder` / `Recorder_Type`, an information register's period and
+ * dimensions — as an object of its fields. Each field is read as the reply's
+ * own reading reads it (`readScalar`, by the client's zone and shape, numbers
+ * checked against the text 1С sent; an enumeration's member as its name): an
+ * `Edm.DateTime` a `OneCDateTime` (the empty date `ONEC_EMPTY_DATE`), an
+ * `Edm.Int64` per `int64Mode`, a fractional per `decimalMode` — the form a
+ * read of that entity gives, and `entity(set, key)` takes back. `undefined`
+ * where the schema declares no key (an index stored without one names none —
+ * rebuild it), the reply is no JSON object, any key field is missing, `null`
+ * or not of its type, the key is none `entity(set, key)` would write
+ * (`formatKey`), or it quotes the credentials the request sent (`scrub`,
+ * #364): never a key in part, never one guessed from a value.
  */
-function createdKey(body: string, index: MetadataIndex, entitySet: string): EntityKey | undefined {
-  if (schemaOfSet(index, entitySet)?.properties.Ref_Key?.type !== 'Edm.Guid') return undefined
+function createdKey(body: string, at: SchemaView, entitySet: string, scrub: Scrub | undefined): EntityKey | undefined {
+  const schema = schemaOfSet(at.metadataIndex, entitySet)
+  const key = schema?.key
+  if (schema === undefined || key === undefined || key.length === 0) return undefined
+  const shape = at.shape ?? DEFAULT_SHAPE
   let parsed: unknown
   try {
-    parsed = JSON.parse(body)
+    parsed = parseReplyJson(body, shape)
   } catch {
     return undefined
   }
-  if (typeof parsed !== 'object' || parsed === null || !Object.hasOwn(parsed, 'Ref_Key')) return undefined
-  const ref: unknown = (parsed as Record<string, unknown>).Ref_Key
-  return typeof ref === 'string' && GUID_RE.test(ref) ? ref : undefined
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const reply = parsed as Record<string, unknown>
+  const fields: Record<string, string | number | bigint | boolean | OneCDateTime> = {}
+  for (const name of key) {
+    const value = keyField(reply, name, schema, at, shape)
+    // A field quoting the credentials sent — a proxy's echo — makes no key to hand on (#364).
+    if (value === undefined || (typeof value === 'string' && scrub !== undefined && scrub(value) !== value)) {
+      return undefined
+    }
+    setOwn(fields, name, value)
+  }
+  // A lone GUID key — a catalog's, a document's `Ref_Key` — is the key itself, as `entity(set, key)` takes it.
+  const only = key.length === 1 ? fields[key[0] as string] : undefined
+  const found: EntityKey =
+    typeof only === 'string' && schema.properties[key[0] as string]?.type === 'Edm.Guid' ? only : fields
+  try {
+    // A key `entity(set, key)` would refuse is none to hand on.
+    formatKey(found, at.serverTimezone, schema)
+  } catch {
+    return undefined
+  }
+  return found
+}
+
+/** One key field of the reply, read by its schema type — else `undefined`. */
+function keyField(
+  reply: Record<string, unknown>,
+  name: string,
+  schema: EntitySchema,
+  at: SchemaView,
+  shape: DataShape,
+): string | number | bigint | boolean | OneCDateTime | undefined {
+  const type = Object.hasOwn(schema.properties, name) ? schema.properties[name]?.type : undefined
+  if (type === undefined || !Object.hasOwn(reply, name) || reply[name] === null) return undefined
+  let value: unknown
+  try {
+    // An enumeration's member is its name, a string — as the reply's own reading reads it.
+    value = readScalar(
+      reply[name],
+      type.startsWith('Edm.') ? type : 'Edm.String',
+      {
+        serverTimezone: at.serverTimezone,
+        shape,
+      },
+      name,
+    )
+  } catch {
+    return undefined
+  }
+  // The empty date reads as `null`; a key writes it as its wire text.
+  if (value === null && type === 'Edm.DateTime') return ONEC_EMPTY_DATE
+  return isKeyValue(value) ? value : undefined
+}
+
+/** A value an `EntityKey` field holds — the empty date (`null`) and anything else none. */
+function isKeyValue(v: unknown): v is string | number | bigint | boolean | OneCDateTime {
+  return (
+    typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'bigint' ||
+    typeof v === 'boolean' ||
+    OneCDateTime.isOneCDateTime(v)
+  )
 }

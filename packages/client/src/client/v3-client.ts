@@ -164,10 +164,11 @@ export interface ReadReplyOptions {
   signal?: AbortSignal | undefined
   /**
    * The reply is of a write 1С accepted: an error reading it says so
-   * (`ParseError.written`), with `key()` — the entity's key where known — as
-   * its `entityKey`.
+   * (`ParseError.written`), with `key(view)` — the entity's key where known,
+   * `view` the snapshot the reply was read by last (a refreshed one, where a
+   * refresh came) — as its `entityKey`.
    */
-  written?: { key: () => EntityKey | undefined } | undefined
+  written?: { key: (view: SchemaView) => EntityKey | undefined } | undefined
 }
 
 /**
@@ -196,12 +197,15 @@ export async function readReply<R>(
   read: (view: SchemaView) => R,
   more: ReadReplyOptions = {},
 ): Promise<{ value: R; at: SchemaView }> {
+  // The snapshot the reply was read by last — `at`, or the one a refresh brought: a written entity's key is read by it.
+  const last = { view: at }
   try {
-    return await readOrRefresh(client, at, entitySet, scrub ?? noScrub, read, more)
+    return await readOrRefresh(client, at, entitySet, scrub ?? noScrub, read, more, last)
   } catch (e) {
     // An `odata.error` envelope passed on with a 200 is 1С's refusal: no write was made.
     if (more.written === undefined || !(e instanceof ParseError) || isErrorEnvelope(e)) throw e
-    throw writtenError(e, more.written.key, scrub ?? noScrub)
+    const written = more.written
+    throw writtenError(e, () => written.key(last.view), scrub ?? noScrub)
   }
 }
 
@@ -212,6 +216,7 @@ async function readOrRefresh<R>(
   scrub: Scrub,
   read: (view: SchemaView) => R,
   more: ReadReplyOptions,
+  last: { view: SchemaView },
 ): Promise<{ value: R; at: SchemaView }> {
   let gap: SchemaGapError
   try {
@@ -265,6 +270,7 @@ async function readOrRefresh<R>(
     throw mismatch(gap, at, `the schema refreshed within the last ${source.refreshWindow} ms is the one it was read by`)
   }
   const view: SchemaView = { ...at, metadataIndex: schema.index, loadedAt: schema.loadedAt }
+  last.view = view
   let value: R
   try {
     value = read(view)

@@ -41,6 +41,17 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
         expect(recorded).toBe(declared)
       }, 120_000)
 
+      // Keys (#375): every EntityType's `<Key>` lands in its schema as the EDMX declares it, each name a property of
+      // it; every set's type has one; no ComplexType (a tabular part's row, a virtual table's row) does.
+      it('records the key of every EntityType, every set keyed, no ComplexType', () => {
+        const built = buildMetadataIndex(model)
+        for (const t of model.entityTypes) expectTypeKey(built, t)
+        const sets = Object.entries(built.entitySetToType)
+        expect(sets.length).toBeGreaterThan(500)
+        for (const [set, type] of sets) expectSetKey(built, set, type)
+        for (const c of model.complexTypes) expect(built.schemas[c.name], c.name).not.toHaveProperty('key')
+      }, 120_000)
+
       // Navigations (#283): every one of the snapshot's NavigationProperties resolves in 1С's EDMX, so each
       // lands in the index — as its target's local name, never `collection` (1С declares every end `0..1`).
       it('records every NavigationProperty of the snapshot, a single entity each', () => {
@@ -156,3 +167,32 @@ describe('integration: buildMetadataIndex over the real EDMX snapshots', () => {
     })
   }
 })
+
+/**
+ * The key of `set`'s type, as 1С declares it: an object (a catalog, a document, …) keyed by its reference, its
+ * tabular part's set by it and the line; a register subordinate to a recorder read as record sets keyed by the
+ * recorder — `Recorder` and its `Recorder_Type`, or `Recorder_Key` where one document type records it — an
+ * accumulation register's records by it and the line, an information register's by it, the period and the
+ * dimensions.
+ */
+function expectSetKey(built: ReturnType<typeof buildMetadataIndex>, set: string, type: string): void {
+  const schema = built.schemas[type]
+  const key = schema?.key
+  expect(key?.length, set).toBeGreaterThan(0)
+  const props = schema?.properties ?? {}
+  if (Object.hasOwn(props, 'Ref_Key')) {
+    expect(key, set).toEqual(Object.hasOwn(props, 'LineNumber') ? ['Ref_Key', 'LineNumber'] : ['Ref_Key'])
+  }
+  if (!Object.hasOwn(props, 'RecordSet')) return
+  expect([['Recorder', 'Recorder_Type'], ['Recorder_Key']], set).toContainEqual(key)
+  if (set.startsWith('AccumulationRegister_'))
+    expect(built.schemas[`${type}_RecordType`]?.key, set).toContain('LineNumber')
+}
+
+/** An EntityType's schema carries its `<Key>` as declared, each name a property of it. */
+function expectTypeKey(built: ReturnType<typeof buildMetadataIndex>, t: { name: string; key: string[] }): void {
+  const schema = built.schemas[t.name]
+  if (schema === undefined) return
+  expect(schema.key, t.name).toEqual(t.key)
+  for (const k of t.key) expect(Object.hasOwn(schema.properties, k), `${t.name}.${k}`).toBe(true)
+}

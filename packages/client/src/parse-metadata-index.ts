@@ -10,8 +10,9 @@ import type { EntitySchema, MetadataIndex } from './validate.js'
  * Validates structural shape: `schemaNamespace`, `schemas`, `entitySetToType`,
  * optional `enums`, optional `functions` — and that every `entitySetToType` value
  * names a type `schemas` holds as its own key (an inherited name such as
- * `constructor` is none), and that a property's `maxLength` is a non-negative
- * integer.
+ * `constructor` is none), that a property's `maxLength` is a non-negative
+ * integer, and that a schema's `key` is a non-empty list of distinct names,
+ * each a property of that schema.
  *
  * An index carrying `shape` — one 0.13 built, the data shape baked in — is
  * refused: since 0.14 the index is the schema alone and the shape a setting
@@ -77,10 +78,36 @@ function assertEntitySchema(v: unknown, filePath: string, path: string): void {
     if (!Array.isArray(v.valueStorages)) fail(filePath, `${path}.valueStorages`, 'array', v.valueStorages)
     for (const [i, x] of v.valueStorages.entries()) assertString(x, filePath, `${path}.valueStorages[${i}]`)
   }
+  if (v.key !== undefined) assertKey(v.key, v.properties, filePath, `${path}.key`)
   if (v.navigation !== undefined) {
     assertPlainObject(v.navigation, filePath, `${path}.navigation`)
     for (const [name, nav] of Object.entries(v.navigation))
       assertNavigationSchema(nav, filePath, `${path}.navigation.${name}`)
+  }
+}
+
+/**
+ * An EntityType's key: a non-empty array of distinct names, each an own enumerable property of the schema — a key
+ * naming a field the schema does not hold, or one field twice, would have a stream ordered and deduplicated, and a
+ * written entity named, by a field no reply carries.
+ */
+function assertKey(v: unknown, properties: Record<string, unknown>, filePath: string, path: string): void {
+  if (!Array.isArray(v)) fail(filePath, path, 'array', v)
+  if (v.length === 0) fail(filePath, path, 'non-empty array', v)
+  const seen = new Set<string>()
+  for (const [i, name] of v.entries()) {
+    assertString(name, filePath, `${path}[${i}]`)
+    if (seen.has(name)) {
+      throw new MetadataError(
+        `Invalid metadata at ${filePath} ${path}[${i}]: ${JSON.stringify(name)} is named twice in the key`,
+      )
+    }
+    seen.add(name)
+    if (!Object.prototype.propertyIsEnumerable.call(properties, name)) {
+      throw new MetadataError(
+        `Invalid metadata at ${filePath} ${path}[${i}]: key field ${JSON.stringify(name)} is not a property of the schema`,
+      )
+    }
   }
 }
 

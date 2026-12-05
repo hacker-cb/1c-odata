@@ -1,7 +1,7 @@
 import { InvalidArgumentError } from '../errors.js'
 import { setOwn } from '../own-key.js'
 import type { EntitySchema, FunctionSchema, MetadataIndex, NavigationSchema, PropertySchema } from '../validate.js'
-import type { EdmxModel } from './ast.js'
+import type { EdmxEntityType, EdmxModel } from './ast.js'
 import { navigationTargetEnd, parseEdmx } from './edmx-parser.js'
 import { detectValueStorage } from './value-storage.js'
 
@@ -23,6 +23,9 @@ function buildSchemas(model: EdmxModel): Record<string, EntitySchema> {
       setOwn(props, p.name, ps)
     }
     const schema: EntitySchema = { properties: props }
+    // An EntityType's `<Key>`, in its EDMX order (`dropBrokenKeys` leaves out one that names a property the schema does not hold).
+    const key = (t as Partial<EdmxEntityType>).key
+    if (key !== undefined && key.length > 0) schema.key = [...key]
     // EntityTypes and ComplexTypes alike: a tabular part's `<Doc>_<Part>_RowType` carries storages too (86 such
     // types in УТ 11.5) — without them its rows' halves stayed flat (#290).
     const valueStoragesSet = detectValueStorage(t)
@@ -30,8 +33,25 @@ function buildSchemas(model: EdmxModel): Record<string, EntitySchema> {
     setOwn(out, t.name, schema)
   }
   dropDanglingProperties(model, out)
+  dropBrokenKeys(out)
   addNavigation(model, out)
   return out
+}
+
+/**
+ * Leave out each key naming a property its schema does not hold — a `<PropertyRef>` to no declared property, or to
+ * one `dropDanglingProperties` left out — and one naming a property twice: a key short of a name, or with one
+ * repeated, identifies no entity, and `parseMetadataIndex` refuses an index carrying one. The type is read as one with
+ * no key, as a ComplexType is. 1С declares none such (УТ 11.5, БП 3.0).
+ */
+function dropBrokenKeys(schemas: Record<string, EntitySchema>): void {
+  for (const schema of Object.values(schemas)) {
+    if (schema.key === undefined) continue
+    const names = new Set(schema.key)
+    if (names.size !== schema.key.length || schema.key.some((k) => !Object.hasOwn(schema.properties, k))) {
+      delete schema.key
+    }
+  }
 }
 
 /**
