@@ -30,7 +30,13 @@ function expectClean(text: string | undefined): void {
 type FetchFn = (url: string, init: RequestInit) => Promise<Response>
 
 function client(fetch: FetchFn | undefined, extra: Record<string, unknown> = {}): ODataV3Client {
-  return new ODataV3Client({ baseUrl: base, auth, serverTimezone: 'Europe/Moscow', fetch, ...extra })
+  return new ODataV3Client({
+    baseUrl: base,
+    auth,
+    serverTimezone: 'Europe/Moscow',
+    ...(fetch !== undefined ? { fetch } : {}),
+    ...extra,
+  })
 }
 
 afterEach(() => {
@@ -260,7 +266,12 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
     const err = (await requestStream(
       { method: 'GET', url: `${base}/X`, headers: { Authorization: auth.header } },
       {
-        hooks: { beforeRequest: (req) => ({ ...req, headers: [['authorization', other.header]] }) },
+        hooks: {
+          beforeRequest: (req) => ({
+            ...req,
+            headers: [['authorization', other.header]] as unknown as Record<string, string>,
+          }),
+        },
         fetch: async () => new Response(`echo ${other.header} svc:another-secret`, { status: 400 }),
       },
     ).catch((e: unknown) => e)) as HTTPError
