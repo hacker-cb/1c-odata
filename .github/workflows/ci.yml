@@ -214,7 +214,23 @@ jobs:
         # createClient loads the schema from $metadata, builds the index, and queries
         # the live base — filter DSL and stream() paging among them (the
         # ONEC_EXAMPLE_BASIC_URL secret under the example's own variable).
-        run: pnpm --filter dynamic-example run demo
+        #
+        # A stall of the stand is run again, as the live tests' STALL_TEST does
+        # (#298, #371): up to 3 runs, 20 s apart, and only where the demo failed
+        # on a timeout or a dropped connection — any other failure fails at once.
+        # The demo's client retries a network error itself and ends a request
+        # hung past 60 s (examples/dynamic/src/client.ts), so a stall ends here
+        # instead of hanging the job.
+        shell: bash
+        run: |
+          stall='Request timed out after [0-9]+ms|Network error: .*(ETIMEDOUT|terminated|UND_ERR_CONNECT_TIMEOUT)'
+          log="$RUNNER_TEMP/demo.log"
+          for run in 1 2 3; do
+            if pnpm --filter dynamic-example run demo 2>&1 | tee "$log"; then exit 0; fi
+            if [ "$run" = 3 ] || ! grep -Eq "$stall" "$log"; then exit 1; fi
+            echo "::warning::The demo stalled on the stand (run $run of 3) — running it again in 20 s."
+            sleep 20
+          done
         env:
           ONEC_EXAMPLE_DYNAMIC_URL: ${{ secrets.ONEC_EXAMPLE_BASIC_URL }}
           HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
