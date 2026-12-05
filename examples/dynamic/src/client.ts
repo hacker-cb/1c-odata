@@ -1,4 +1,10 @@
-import { createClient, DEFAULT_RETRY_POLICY, parseConnectionUrl, SchemaSource } from '@1c-odata/client'
+import {
+  createClient,
+  DEFAULT_METADATA_RETRY_POLICY,
+  DEFAULT_RETRY_POLICY,
+  parseConnectionUrl,
+  SchemaSource,
+} from '@1c-odata/client'
 
 /** The exit code of a demo that failed on a stall of the base (a timeout, a dropped connection): run it again. */
 export const STALLED_EXIT_CODE = 75
@@ -18,10 +24,10 @@ export const STALLED_EXIT_CODE = 75
  * may still be working on it.
  *
  * The schema comes from a `SchemaSource` of the demo's own rather than the
- * process-wide default: its `$metadata` download gets 90 s and one attempt.
- * The default (120 s, retried on a network error) suits a long-running
- * process; a short script such as this one fails sooner instead, and is
- * simply run again (`STALLED_EXIT_CODE`).
+ * process-wide default: its `$metadata` download gets 90 s an attempt and
+ * one retry (a 502/503 or a dropped connection), where the default — 120 s,
+ * 3 retries — suits a long-running process; a short script such as this one
+ * fails sooner instead, and is simply run again (`STALLED_EXIT_CODE`).
  */
 export async function connect() {
   const url = process.env.ONEC_EXAMPLE_DYNAMIC_URL
@@ -35,7 +41,7 @@ export async function connect() {
     {
       retry: DEFAULT_RETRY_POLICY,
       timeout: 60_000,
-      schemaSource: new SchemaSource({ timeout: 90_000, retry: false }),
+      schemaSource: new SchemaSource({ timeout: 90_000, retry: { ...DEFAULT_METADATA_RETRY_POLICY, maxRetries: 1 } }),
     },
   )
 }

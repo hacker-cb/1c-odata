@@ -1,4 +1,4 @@
-import { SchemaMismatchError } from '@1c-odata/client'
+import { SchemaMismatchError, UnknownSchemaNameError } from '@1c-odata/client'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { errorText } from '../redact.js'
 import { toJsonSafe } from '../rows.js'
@@ -40,7 +40,8 @@ export async function toolResult(
 
 /** What an agent can do about a reply that departs from the schema, the client's own reload tried already. */
 function mismatchHint(err: SchemaMismatchError): string {
-  if (err.cause !== undefined) {
+  // A cause is the reload's failure — or, from a reload that succeeded, the new schema refusing the path.
+  if (err.cause !== undefined && !(err.cause instanceof UnknownSchemaNameError)) {
     return '. The server could not reload the schema for it: run refresh_metadata for this connection later, then call again'
   }
   return '. If the base was just changed, run refresh_metadata for this connection, then call again; otherwise leave these fields out ($select)'

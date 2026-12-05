@@ -176,6 +176,24 @@ describe('ConnectionPool.get', () => {
     expect(downloads).toHaveBeenCalledTimes(2)
   })
 
+  it('refresh() leaves the entry in place while it loads, and changes nothing where it fails', async () => {
+    const p = pool({ retry: false })
+    const built = await p.get('trade')
+    let fail: (err: Error) => void = () => {}
+    downloads.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject
+        }),
+    )
+    const refreshing = p.refresh('trade')
+    await vi.waitFor(() => expect(downloads).toHaveBeenCalledTimes(2))
+    await expect(p.get('trade')).resolves.toBe(built)
+    fail(new Error('network down'))
+    await expect(refreshing).rejects.toThrow('network down')
+    await expect(p.get('trade')).resolves.toBe(built)
+  })
+
   it('forget() of a connection removed forgets its schema in memory; one still configured keeps it', async () => {
     const p = pool()
     const built = await p.get('trade')
@@ -513,6 +531,39 @@ describe('ConnectionPool.abortDownloads (#233)', () => {
     await expect(refreshing).rejects.toThrow()
     expect(downloads).toHaveBeenCalledTimes(2)
     expect(built.client.schema).toBe(schema)
+  })
+
+  it('a refresh waiting out a build when it aborts fails, and starts no download after', async () => {
+    const p = pool()
+    hang()
+    const first = p.get('trade')
+    await vi.waitFor(() => expect(downloads).toHaveBeenCalledTimes(1))
+    const refreshing = p.refresh('trade')
+    p.abortDownloads()
+    await expect(first).rejects.toThrow()
+    await expect(refreshing).rejects.toThrow()
+    expect(downloads).toHaveBeenCalledTimes(1)
+  })
+
+  it('a get after the abort that joins a load begun before it loads anew instead of failing', async () => {
+    // A load in its pause between retries when the pool aborts: its next attempt is refused.
+    const p = pool({
+      retry: {
+        maxRetries: 1,
+        retryableStatuses: [503],
+        retryableMethods: ['GET'],
+        initialDelayMs: 50,
+        maxDelayMs: 50,
+        backoffMultiplier: 1,
+        jitter: 'none',
+      },
+    })
+    downloads.mockImplementationOnce(async () => new Response('busy', { status: 503 }))
+    const first = p.get('trade')
+    await vi.waitFor(() => expect(downloads).toHaveBeenCalledTimes(1))
+    p.abortDownloads()
+    await expect(first).rejects.toThrow()
+    await expect(p.get('trade')).resolves.toBeDefined()
   })
 
   it('leaves the clients built before it able to make requests', async () => {

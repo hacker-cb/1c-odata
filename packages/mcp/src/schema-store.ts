@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type SchemaEvent, SchemaSource, type SchemaSourceOptions, type SchemaStore } from '@1c-odata/client'
 import { schemaStoreDir } from './config.js'
@@ -104,7 +104,10 @@ export class FileSchemaStore implements SchemaStore {
       if (age === undefined || age === Number.POSITIVE_INFINITY || path === keep) continue
       try {
         const info = await stat(path)
-        if (info.isFile() && now - info.mtimeMs >= age) await this.discard(path, age)
+        if (!info.isFile() || now - info.mtimeMs < age) continue
+        // An abandoned temp file is no one's to replace: deleted as it stands.
+        if (age === ABANDONED_TMP_MS) await unlink(path)
+        else await this.discard(path, age)
       } catch {
         // Gone already, or not ours to delete: the next write tries again.
       }
@@ -114,13 +117,21 @@ export class FileSchemaStore implements SchemaStore {
   /**
    * Delete `path` where it is still older than `age` — moved aside first and
    * read there: a fresh file another process renamed over it since it was
-   * read is put back rather than deleted.
+   * read is put back rather than deleted, unless a newer one has taken its
+   * place by then (a hard link refuses to replace one).
    */
   private async discard(path: string, age: number): Promise<void> {
     const aside = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     await rename(path, aside)
-    if (Date.now() - (await stat(aside)).mtimeMs >= age) await unlink(aside)
-    else await rename(aside, path)
+    if (Date.now() - (await stat(aside)).mtimeMs < age) {
+      try {
+        await link(aside, path)
+      } catch (err) {
+        // A file system with no hard links: put back by a rename, which may replace a newer one.
+        if (!isCode(err, 'EEXIST')) await rename(aside, path).catch(() => {})
+      }
+    }
+    await unlink(aside).catch(() => {})
   }
 }
 
@@ -150,15 +161,12 @@ export function dataDirSchemaOptions(
     onEvent: (event: SchemaEvent) => {
       if (event.type !== 'store-error') return
       const reason = event.error instanceof Error ? event.error.message : String(event.error)
-      const told = warn(
+      // Returned: the source drops what an observer returns rejecting, as what it throws (an async `warn`).
+      return warn(
         event.operation === 'get'
           ? `1c-odata-mcp: a stored schema could not be read (${reason}) — loading it from 1С.`
           : `1c-odata-mcp: a schema could not be stored (${reason}) — it is kept in memory only.`,
       )
-      // An async `warn`'s rejection is dropped as its throw is — unhandled, it would end the process.
-      if (typeof (told as PromiseLike<unknown> | undefined)?.then === 'function') {
-        ;(told as PromiseLike<unknown>).then(undefined, () => {})
-      }
     },
   }
 }

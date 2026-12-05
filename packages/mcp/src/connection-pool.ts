@@ -186,29 +186,36 @@ export class ConnectionPool implements ReadPool {
   private readonly building = new Set<Promise<PoolEntry>>()
   /** The schema keys the pool's clients were built for, with a connection to forget each by. */
   private readonly schemaKeys = new Map<string, Pick<Connection, 'baseUrl' | 'auth'>>()
+  /** The `fetch` the downloads go through — `ConnectionPoolOptions.schemas.fetch`, else `globalThis.fetch`. */
+  private readonly fetch: FetchLike | undefined
 
   constructor(source: ConnectionSource, opts: ConnectionPoolOptions = {}) {
     this.source = source
     const { fetch, ...rest } = opts.schemas ?? {}
+    this.fetch = fetch
+    // A load the pool's clients start — past `ttl`, for a reply that departs from the schema — under the
+    // signal of the moment of each attempt; the pool's own loads name theirs ({@link loadFetch}).
     this.schemas = new SchemaSource({
       timeout: DEFAULT_METADATA_TIMEOUT_MS,
       ...rest,
-      fetch: (url, init) => this.download(url, init, fetch),
+      fetch: (url, init) => this.download(url, init, this.downloads.signal),
     })
   }
 
   /**
-   * Every `$metadata` download of the pool's source — the first load of a
-   * client, a `refresh`, a load past `ttl` or for a reply that departs from
-   * the schema, started by a client — goes through here, so
-   * {@link abortDownloads} ends it. The signal is read at each attempt: one
-   * after an abort, of a load retrying, goes ahead for whoever still waits.
+   * The `fetch` of a load the pool starts under `signal` — every attempt of
+   * it, the one after a store miss or a pause between retries included, ends
+   * once {@link abortDownloads} aborts that signal.
    */
-  private download(url: string, init: RequestInit, fetch: FetchLike | undefined): Promise<Response> {
-    const signal = this.downloads.signal
+  private loadFetch(signal: AbortSignal): FetchLike {
+    return (url, init) => this.download(url, init, signal)
+  }
+
+  /** A `$metadata` request, ended by `signal` too. */
+  private download(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     if (signal.aborted) return Promise.reject(signal.reason)
     const own = init.signal
-    return (fetch ?? globalThis.fetch)(url, {
+    return (this.fetch ?? globalThis.fetch)(url, {
       ...init,
       signal: own === null || own === undefined ? signal : AbortSignal.any([own, signal]),
     })
@@ -280,19 +287,27 @@ export class ConnectionPool implements ReadPool {
    * started is joined, as `SchemaSource.refresh` joins one.
    */
   async refresh(name: string): Promise<PoolEntry> {
+    // Taken first: a refresh waiting out a build when abortDownloads runs fails with the rest.
+    const signal = this.downloads.signal
     const building = this.cache.get(name)?.entry
     if (building !== undefined && this.building.has(building)) await building.catch(() => undefined)
-    return this.resolve(name, 'refresh')
+    signal.throwIfAborted()
+    return this.resolve(name, 'refresh', signal)
   }
 
-  private async resolve(name: string, mode: BuildMode): Promise<PoolEntry> {
+  /**
+   * The entry {@link get} or {@link refresh} answers with. A refresh leaves
+   * the cached entry in place until its own is built: a call meanwhile reads
+   * by the schema in memory, and a refresh that fails changes nothing.
+   */
+  private async resolve(name: string, mode: BuildMode, signal = this.downloads.signal): Promise<PoolEntry> {
     // Taken before the source reads: a call still reading when abortDownloads runs fails with the rest.
-    const signal = this.downloads.signal
     const { stored, secret, settled } = await this.readSource(name, signal)
 
     // From here to the cache write nothing awaits: concurrent calls see one slot.
     if (stored === undefined) {
-      if (settled) this.cache.delete(name)
+      // Removed by another process: the schema of its root and login may be one no connection uses now.
+      if (settled && this.cache.delete(name)) void this.releaseUnused()
       throw new InvalidArgumentError(`No connection named "${name}"`, { argument: 'connection' })
     }
     const descriptor = descriptorKey(stored)
@@ -311,6 +326,13 @@ export class ConnectionPool implements ReadPool {
     const pending = this.build(name, connectionOf(stored, secret), signal, mode)
     // The slot kept moving under this call: what it read may be older than what the movers cached.
     if (!settled) return pending
+    if (mode === 'refresh') {
+      const entry = await pending
+      // Unless a call meanwhile cached an entry of another reading: it stands.
+      if (this.cache.get(name) === cached)
+        this.cache.set(name, { entry: Promise.resolve(entry), descriptor, password: secret })
+      return entry
+    }
     const slot: CacheSlot = { entry: pending, descriptor, password: secret }
     const replaced = cached !== undefined && cached.descriptor !== descriptor
     this.cache.set(name, slot)
@@ -360,8 +382,17 @@ export class ConnectionPool implements ReadPool {
 
     // The schema first — the source's `signal` ends this call's wait, the download being shared, and
     // abortDownloads the download itself (#233). Then the client, on the schema now in memory.
-    if (mode === 'refresh') await this.schemas.refresh(connection, { signal })
-    else await this.schemas.get(connection, { signal })
+    const load = () =>
+      mode === 'refresh'
+        ? this.schemas.refresh(connection, { signal, fetch: this.loadFetch(signal) })
+        : this.schemas.get(connection, { signal, fetch: this.loadFetch(signal) })
+    try {
+      await load()
+    } catch (err) {
+      // A load this call joined, begun under a signal abortDownloads has since aborted — not this call's: once more.
+      if (signal.aborted || !(err instanceof Error && err.name === 'AbortError')) throw err
+      await load()
+    }
     // No password kept: the source forgets a schema by its root and login alone.
     this.schemaKeys.set(schemaKey(connection), {
       baseUrl: connection.baseUrl,

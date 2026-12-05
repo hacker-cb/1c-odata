@@ -1,4 +1,4 @@
-import { SchemaMismatchError } from '@1c-odata/client'
+import { SchemaMismatchError, UnknownSchemaNameError } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { toolResult } from '../../src/tools/_result.js'
 
@@ -41,6 +41,26 @@ describe('toolResult', () => {
     expect(text(r)).toMatch(
       /value\[0\]\.Новое.*\. If the base was just changed, run refresh_metadata for this connection, then call again; otherwise leave these fields out \(\$select\)$/,
     )
+  })
+
+  it('does not take a reloaded schema refusing the path for a failed reload (#377)', async () => {
+    const r = await toolResult(async () => {
+      throw new SchemaMismatchError('The reply carries fields the schema does not declare: value[0].Новое', {
+        entitySet: 'Catalog_X',
+        fields: ['value[0].Новое'],
+        fingerprint: 'f',
+        cause: new UnknownSchemaNameError('Unknown entity set "Catalog_X"', {
+          entitySet: 'Catalog_X',
+          place: 'entitySet',
+          path: 'Catalog_X',
+          segment: 'Catalog_X',
+          owner: undefined,
+          suggestions: [],
+          schemaLoadedAt: undefined,
+        }),
+      })
+    })
+    expect(text(r)).toMatch(/If the base was just changed, run refresh_metadata/)
   })
 
   it('tells a reply whose schema could not be reloaded to refresh_metadata later (#377)', async () => {
