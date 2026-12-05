@@ -201,6 +201,58 @@ describe('client.schema — bound to its SchemaSource', () => {
     expect(decodeURIComponent(state.sent[0] ?? '')).toContain(`Ссылка eq guid'${id}'`)
   })
 
+  it('a stream reads every page by the schema it started with', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid', Name: 'Edm.String' })
+    const source = new SchemaSource({ fetch })
+    const client = await createClient(conn, { schemaSource: source, fetch })
+    let page = 0
+    fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/$metadata')) {
+        state.loads++
+        return new Response(testEdmx({ sets: { Catalog_X: state.fields ?? {} } }), {
+          headers: { 'content-type': 'application/xml' },
+        })
+      }
+      page++
+      return new Response(JSON.stringify({ 'odata.metadata': 'm', value: page < 3 ? [{ Name: `${page}` }] : [] }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    const names: unknown[] = []
+    for await (const row of client.query('Catalog_X').select('Name').stream({ pageSize: 1 })) {
+      names.push((row as { Name: unknown }).Name)
+      if (names.length === 1) {
+        // The base loses the field mid-stream: the stream goes on by its own schema.
+        state.fields = { Ref_Key: 'Edm.Guid' }
+        await source.refresh(conn)
+      }
+    }
+    expect(names).toEqual(['1', '2'])
+    await expect(client.query('Catalog_X').select('Name').get()).rejects.toThrow(UnknownSchemaNameError)
+  })
+
+  it('a client whose signal aborted starts no background load', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    const source = new SchemaSource({ fetch, ttl: 0, refreshWindow: 0 })
+    const controller = new AbortController()
+    const client = await createClient(conn, { schemaSource: source, fetch, signal: controller.signal })
+    controller.abort()
+    await expect(client.query('Catalog_X').get()).rejects.toThrow()
+    await flush()
+    expect(state.loads).toBe(1)
+  })
+
+  it('a filter whose field the new schema adds as a string stays valid', async () => {
+    const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
+    const source = new SchemaSource({ fetch })
+    const client = await createClient(conn, { schemaSource: source, fetch })
+    const q = client.query<{ Новое: string }>('Catalog_X').filter((f) => f.Новое.eq('x'))
+    state.fields = { Ref_Key: 'Edm.Guid', Новое: 'Edm.String' }
+    await source.refresh(conn)
+    await q.get()
+    expect(state.sent).toHaveLength(1)
+  })
+
   it('schemaRefreshed is called on the hooks object: a logger’s method keeps its this', async () => {
     const { state, fetch } = base({ Ref_Key: 'Edm.Guid' })
     const source = new SchemaSource({ fetch })

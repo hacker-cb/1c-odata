@@ -36,8 +36,19 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
   /** Execute the query and return parsed `{ value, count?, odataMetadata }`. */
   async get(opts: RequestOptions = {}): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
-    // One snapshot of the schema for the call: the request is built, and its reply read, by it.
-    const at = schemaView(this.client)
+    return this._getAt(schemaView(this.client), opts)
+  }
+
+  /**
+   * `get()` by the snapshot `at`: the request is built, and its reply read, by
+   * it — one call's, or one `stream()`'s for all its pages.
+   *
+   * @internal
+   */
+  async _getAt(
+    at: ReturnType<typeof schemaView>,
+    opts: RequestOptions,
+  ): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
     const { select, format } = queryWire(at.metadataIndex, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
@@ -89,6 +100,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *
    * Per-page timeout via `opts.timeout`; total budget via `opts.signal`.
    *
+   * Every page is built and read by the schema the client held at the first
+   * `.next()`: a refresh landing mid-stream reaches the next stream, not this one.
+   *
    * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer.
    */
   async *stream(opts: RequestOptions & { pageSize?: number } = {}): AsyncGenerator<T> {
@@ -102,6 +116,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
     let yielded = 0
     let offset = userSkip
+    // One snapshot of the schema for the whole stream: every page is built and read by it, so a refresh landing
+    // mid-stream neither stops it nor reads its pages two ways.
+    const at = schemaView(this.client)
 
     while (true) {
       const remaining = userTop !== undefined ? userTop - yielded : undefined
@@ -113,7 +130,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
         ._cloneState(this)
         .top(thisPageSize)
         .skip(offset)
-        .get({
+        ._getAt(at, {
           ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
           ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
           ...(opts.retry !== undefined ? { retry: opts.retry } : {}),

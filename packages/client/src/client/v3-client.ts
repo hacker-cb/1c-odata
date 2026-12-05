@@ -366,7 +366,8 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
       // whether it does. Asked at most once a second by this client, not at each of the reads a call makes; with
       // the client's `fetch`, as the first load was.
       const now = Date.now()
-      if (now - current.loadedAt >= source.ttl && now >= this.#nextLoadAt) {
+      // A client whose own signal has aborted makes no requests: none for the schema either.
+      if (now - current.loadedAt >= source.ttl && now >= this.#nextLoadAt && this.opts.signal?.aborted !== true) {
         this.#nextLoadAt = now + LOAD_ASK_INTERVAL
         const fetch = this.opts.fetch
         source.get(conn, fetch !== undefined ? { fetch } : {}).catch(() => {

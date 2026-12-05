@@ -2,7 +2,7 @@
 // entity set or virtual table, `$select` / `$orderby` / `$expand`, the fields of its filter DSL — an
 // `UnknownSchemaNameError` with where it is, when the schema was loaded and similar names; nothing goes to 1С.
 
-import { InvalidArgumentError, type ODataV3Client, UnknownSchemaNameError } from '@1c-odata/client'
+import { InvalidArgumentError, type ODataV3Client, QueryBuilder, UnknownSchemaNameError } from '@1c-odata/client'
 import { and, any, raw } from '@1c-odata/client/filter'
 import { describe, expect, it, vi } from 'vitest'
 import { noteSchemaLoadedAt, similarNames } from '../../src/query/schema-check.js'
@@ -14,6 +14,7 @@ const SPEC = {
       properties: {
         ...CATALOG_FIELDS,
         Owner_Key: 'Edm.Guid',
+        Метка: 'Edm.String',
         Файл: 'Edm.Stream',
         Файл_Base64Data: 'Edm.Binary',
         Файл_Type: 'Edm.String',
@@ -29,6 +30,7 @@ const SPEC = {
         Контрагент_Key: 'Edm.Guid',
         Товары: 'Collection(Document_Y_Товары_RowType)',
         Метки: 'Collection(Edm.String)',
+        Метка: 'Edm.Guid',
         ValueType: 'TypeDescription',
       },
       navigation: { Контрагент: 'Catalog_X' },
@@ -219,6 +221,25 @@ describe('$select — what 1С reads beyond the EDMX, and what a path cannot go 
         .get(),
     )
     expect(e).toMatchObject({ place: '$select', segment: 'Cod____Presentation' })
+    // Not of a tabular part, nor of a ValueStorage (docs 17.4).
+    await rejection(
+      c
+        .query('Document_Y')
+        .select('Товары____Presentation' as never)
+        .get(),
+    )
+    await rejection(
+      c
+        .query('Catalog_X')
+        .select('Файл____Presentation' as never)
+        .get(),
+    )
+    await rejection(
+      c
+        .query('Catalog_X')
+        .select('Файл_Base64Data____Presentation' as never)
+        .get(),
+    )
   })
 
   it('a path through a complex value; a collection of primitives has nothing under it', async () => {
@@ -243,6 +264,21 @@ describe('$select — what 1С reads beyond the EDMX, and what a path cannot go 
         .get(),
     )
     expect(m).toMatchObject({ segment: 'Метки', owner: 'Document_Y' })
+    // A collection of primitives is no tabular part to expand.
+    await rejection(
+      c
+        .query('Document_Y')
+        .expand('Метки' as never)
+        .get(),
+    )
+    // A mistyped segment before a complex value suggests the complex value.
+    const t = await rejection(
+      c
+        .query('Document_Y')
+        .select('ValueTyp/NumberQualifiers/Digits' as never)
+        .get(),
+    )
+    expect(t.suggestions).toContain('ValueType')
   })
 
   it('an entry that is no string is checked as the URL builder writes it', async () => {
@@ -438,6 +474,41 @@ describe('the filter DSL', () => {
         .get(),
     )
     expect(e.segment).toBe('Coode')
+  })
+
+  it('a filter reused where its field is typed otherwise is refused — its literal was written for the other', async () => {
+    const { c, sent } = client()
+    const id = '818ed18b-76c9-11e4-8918-003048663bbb'
+    const kept = c.query<{ Метка: string }>('Catalog_X').filter((f) => f.Метка.eq(id)).state.filter
+    if (kept === undefined) throw new Error('no filter')
+    const e = await c
+      .query('Document_Y')
+      .filter(() => kept)
+      .get()
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect(e).toMatchObject({ argument: 'filter', received: 'Метка' })
+    // A builder with no schema wrote it by the value's JS type: reused where the field is a GUID, refused too.
+    const loose = new QueryBuilder<{ Метка: string }>('Document_Y', 'Europe/Moscow').filter((f) => f.Метка.eq(id)).state
+      .filter
+    if (loose === undefined) throw new Error('no filter')
+    await expect(
+      c
+        .query('Document_Y')
+        .filter(() => loose)
+        .get(),
+    ).rejects.toMatchObject({ argument: 'filter' })
+    // …and its typo is found as well.
+    const typo = new QueryBuilder<{ Меткаа: string }>('Document_Y', 'Europe/Moscow').filter((f) => f.Меткаа.eq('x'))
+      .state.filter
+    if (typo === undefined) throw new Error('no filter')
+    await rejection(
+      c
+        .query('Document_Y')
+        .filter(() => typo)
+        .get(),
+    )
+    expect(sent).toEqual([])
   })
 
   it('raw() is not checked', async () => {

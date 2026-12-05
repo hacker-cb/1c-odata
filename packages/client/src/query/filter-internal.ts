@@ -768,7 +768,8 @@ function wrapField<V>(
       endsWith: (v: string) => filter(`endswith(${expr}, ${formatLiteral(v, ctx, expr)})`, v),
       substringof: (v: string) => filter(`substringof(${formatLiteral(v, ctx, expr)}, ${expr})`, v),
       like: (pat: string) => filter(`like(${expr}, ${formatLiteral(pat, ctx, expr)})`, pat),
-      concat: (other: unknown) => derived<string>(`concat(${expr}, ${formatLiteral(other, ctx, expr)})`, undefined, other),
+      concat: (other: unknown) =>
+        derived<string>(`concat(${expr}, ${formatLiteral(other, ctx, expr)})`, undefined, other),
       substring: (start: number, length?: number) => {
         const s = intLiteral(start, `${expr}:substring.start`)
         const inner =

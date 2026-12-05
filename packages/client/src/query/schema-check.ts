@@ -309,14 +309,21 @@ function presentation(at: EntitySchema, segment: string): boolean {
   if (segment === 'Presentation' || segment === `*${PRESENTATION}`) return true
   if (!segment.endsWith(PRESENTATION)) return false
   const base = segment.slice(0, -PRESENTATION.length)
-  return Object.hasOwn(at.properties, base) || (at.navigation !== undefined && Object.hasOwn(at.navigation, base))
+  if (at.navigation !== undefined && Object.hasOwn(at.navigation, base)) return true
+  // Not of a tabular part, nor of a ValueStorage (docs 17.4: «не поддерживается для табличных частей и
+  // реквизитов типа ХранилищеЗначения»).
+  const type = Object.hasOwn(at.properties, base) ? at.properties[base]?.type : undefined
+  if (type === undefined || type.startsWith('Collection(') || type === 'Edm.Stream') return false
+  return !(at.valueStorages ?? []).some((b) => base === b || base === `${b}_Base64Data` || base === `${b}_Type`)
 }
 
 /** Whether `segment` may end a path of `walk` at `at`. */
 function endsWell(at: EntitySchema, segment: string, walk: Walk): boolean {
   const property = Object.hasOwn(at.properties, segment)
   const navigation = at.navigation !== undefined && Object.hasOwn(at.navigation, segment)
-  const collection = property && at.properties[segment]?.type.startsWith('Collection(') === true
+  // A tabular part — a collection of a type, never of primitives (`Collection(Edm.String)`), which has no rows.
+  const type = property ? (at.properties[segment]?.type ?? '') : ''
+  const collection = type.startsWith('Collection(') && !type.startsWith('Collection(Edm.')
   switch (walk) {
     case '$select':
       return (
@@ -358,19 +365,24 @@ function levelNames(at: EntitySchema, walk: Walk): string[] {
     case '$expand':
       return pathNames(at)
     case 'collection':
-      return Object.keys(at.properties).filter((n) => at.properties[n]?.type.startsWith('Collection(') === true)
+      return Object.keys(at.properties).filter((n) => {
+        const type = at.properties[n]?.type ?? ''
+        return type.startsWith('Collection(') && !type.startsWith('Collection(Edm.')
+      })
     default:
       return Object.keys(at.properties)
   }
 }
 
-/** The names a path goes on through at `at`: navigations, tabular parts, composite references. */
+/** The names a path goes on through at `at`: navigations, tabular parts, complex values, composite references. */
 function pathNames(at: EntitySchema): string[] {
   return [
     ...Object.keys(at.navigation ?? {}),
-    ...Object.keys(at.properties).filter(
-      (n) => at.properties[n]?.type.startsWith('Collection(') === true || isCompositeReference(at, n),
-    ),
+    ...Object.keys(at.properties).filter((n) => {
+      const type = at.properties[n]?.type ?? ''
+      const item = /^Collection\((.*)\)$/.exec(type)?.[1] ?? type
+      return !item.startsWith('Edm.') || isCompositeReference(at, n)
+    }),
   ]
 }
 

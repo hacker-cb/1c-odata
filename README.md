@@ -104,8 +104,9 @@ const client = await createClient(conn, {
   schemaSource: schemas,
   hooks: { schemaRefreshed: (e) => audit.log('schema', e.previous.fingerprint.index, '→', e.current.fingerprint.index) },
 })
+const schema = client.schema.fingerprint.index // the schema the next call reads by
 const { value } = await client.query('Catalog_Валюты').get()
-audit.schema = client.schema.fingerprint.index // the schema that read ran under
+audit.schema = schema // — unless schemaRefreshed told of another one meanwhile
 ```
 
 `defaultSchemaSource` holds every base's schema until `delete(conn)`; a process walking many bases or users deletes those it is done with, or uses a source of its own. For tests without a live base, build the index from a small EDMX fragment: `new ODataV3Client({ ...clientOptionsFromConnection(conn), metadataIndex: buildMetadataIndex(xml) })`.
