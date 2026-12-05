@@ -75,10 +75,25 @@ describe('stream() / pages() — to the empty page (#376)', () => {
     ])
   })
 
-  it('withCount() is not sent with the pages — 1С ignores $skip / $top beside $inlinecount', async () => {
+  it('a query with withCount() is refused before any request — 1С ignores $skip / $top beside $inlinecount', async () => {
+    const { client, fetch } = base1C(4)
+    const e = await all(client.query<Row>('Catalog_X').withCount().pages({ pageSize: 10 })).catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('withCount')
+    expect((e as Error).message).toMatch(/count\(\)/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('the query is read as it stood at the first next(): a filter set later does not reach the pages', async () => {
     const { urls, client } = base1C(4)
-    await all(client.query<Row>('Catalog_X').withCount().pages({ pageSize: 10 }))
-    for (const u of urls) expect(u.searchParams.has('$inlinecount')).toBe(false)
+    const q = client.query<Row>('Catalog_X').filter((f) => f.Code.ne('A'))
+    const it = q.pages({ pageSize: 2 })[Symbol.asyncIterator]()
+    await it.next()
+    q.filter((f) => f.Code.ne('B'))
+    while (!(await it.next()).done) {
+      /* drain */
+    }
+    for (const u of reads(urls)) expect(u.searchParams.get('$filter')).toBe("Code ne 'A'")
   })
 
   it.each([
@@ -154,6 +169,29 @@ describe("consistency: 'checked' (#376)", () => {
     expect(e).toBeInstanceOf(ConsistencyError)
     expect(e).toMatchObject({ counted: 4, countedAfter: undefined, distinct: 8, expected: 4 })
     expect(counts(urls)).toHaveLength(1)
+  })
+
+  it('a key dropped as a duplicate is still remembered: the page after it drops it again', async () => {
+    // pageSize 1, two rows written before the cursor: the same row comes three pages running.
+    const { client } = base1C(3, (all, skip, top, call) => (call <= 2 ? all.slice(0, 1) : all.slice(skip, skip + top)))
+    const e = await all(client.query<Row>('Catalog_X').pages({ pageSize: 1, consistency: 'checked' })).catch(
+      (err: unknown) => err,
+    )
+    expect(e).toBeInstanceOf(ConsistencyError)
+    expect(e).toMatchObject({ duplicates: 2 })
+  })
+
+  it('a row without its key field is a ParseError, never a key of null', async () => {
+    const { client } = base1C(1, () => [{ Code: 'C0' } as Row])
+    const e = await all(client.query<Row>('Catalog_X').stream({ consistency: 'checked' })).catch((err: unknown) => err)
+    expect((e as Error).name).toBe('ParseError')
+    expect((e as Error).message).toMatch(/no key field Ref_Key/)
+  })
+
+  it('a select() with a hole from untyped code is no platform TypeError', async () => {
+    const { client } = base1C(2)
+    const q = client.query<Row>('Catalog_X').select('Ref_Key', undefined as never)
+    expect(await all(q.stream({ consistency: 'checked' }))).toHaveLength(2)
   })
 
   it('.top() / .skip() — the window: min(top, counted − skip)', async () => {

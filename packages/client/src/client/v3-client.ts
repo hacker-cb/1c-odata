@@ -30,8 +30,11 @@ import { createFunctionsProxy } from './v3-functions-proxy.js'
 import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handles.js'
 import { V3QueryBuilder } from './v3-query.js'
 
-/** The statuses a `Response` carries no body for (Fetch: a null body status). */
-const NULL_BODY_STATUS: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
+/**
+ * The statuses a `Response` carries no body for (Fetch: a null body status) — those of them it can carry at all:
+ * a 1xx is out of the constructor's 200–599 whatever the body, and `fetch` hands none on.
+ */
+const NULL_BODY_STATUS: ReadonlySet<number> = new Set([204, 205, 304])
 
 /**
  * V3-specific client options. Extends core's `ClientOptions` with the schema
@@ -884,7 +887,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
       },
       this.callTransportOpts(callOpts),
     )
-    // A status with no body (101, 103, 204, 205, 304) takes none — `new Response('', { status: 204 })` throws (#365).
+    // A status with no body (204, 205, 304) takes none — `new Response('', { status: 204 })` throws (#365).
     return new Response(NULL_BODY_STATUS.has(raw.status) ? null : raw.body, {
       status: raw.status,
       statusText: raw.statusText,

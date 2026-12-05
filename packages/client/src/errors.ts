@@ -482,7 +482,10 @@ export class ConsistencyError extends ODataError {
   readonly counted: number
   /** The same `$count` after the last page; `undefined` where the read stopped early. */
   readonly countedAfter: number | undefined
-  /** The rows handed out, duplicates dropped. */
+  /**
+   * The distinct rows read — duplicates dropped. On an early stop the rows of
+   * the page that went past the window are among them, though not handed out.
+   */
   readonly distinct: number
   /** The rows dropped as already handed out — their key on the page before. */
   readonly duplicates: number

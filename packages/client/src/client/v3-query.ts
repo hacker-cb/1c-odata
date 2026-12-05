@@ -1,4 +1,4 @@
-import { ConsistencyError, InvalidArgumentError } from '../errors.js'
+import { ConsistencyError, InvalidArgumentError, ParseError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
@@ -95,15 +95,22 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * path in it needs its `expand()`.
    */
   async count(opts: RequestOptions = {}): Promise<number> {
-    const at = schemaView(this.client)
-    const index = at.metadataIndex
-    const { schema } = checkedRoot(at, this, false)
-    const url = buildV3CountUrl(
-      this.client.baseUrl,
-      this,
-      wireSelect(index, schema, this.state.select, this.state.expand),
-    )
-    const raw = await this.client.transportGet(url, opts)
+    return this._countAt(schemaView(this.client), opts, true)
+  }
+
+  /**
+   * `count()` by the snapshot `at` — with the query's `$select` / `$expand`
+   * where `selected`, by its `$filter` alone where not (a checked read's
+   * `$count`, #376).
+   *
+   * @internal
+   */
+  async _countAt(at: SchemaView, opts: RequestOptions, selected: boolean): Promise<number> {
+    const q = selected ? this : new V3QueryBuilder<T>(this.entitySet, this.client)
+    if (!selected && this.state.filter !== undefined) q.state.filter = this.state.filter
+    const { schema } = checkedRoot(at, q, false)
+    const select = selected ? wireSelect(at.metadataIndex, schema, q.state.select, q.state.expand) : undefined
+    const raw = await this.client.transportGet(buildV3CountUrl(this.client.baseUrl, q, select), opts)
     return parseV3Count(raw.body, raw.scrub)
   }
 
@@ -128,8 +135,13 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *   the rows it brought.
    * - `.top(N)` caps the rows read (the last request asks for what is left; no
    *   request past the N-th row); `.skip(K)` is where the read starts.
-   *   `withCount()` is not sent with the pages: by the 1С documentation it makes
-   *   1С ignore `$skip` / `$top`.
+   * - A query with `withCount()` is refused (`InvalidArgumentError`,
+   *   `argument: 'withCount'`) before any request: by the 1С documentation
+   *   `$inlinecount` makes 1С ignore `$skip` / `$top`, and a read by pages
+   *   returns no count — take it from `count()`, or read with
+   *   `consistency: 'checked'`.
+   * - The query is read as it stands at the first `.next()`: changing the
+   *   builder while the read goes on does not change the read.
    * - `pageSize` (default 100) is the rows asked per request; `timeout` is per
    *   request, `signal` the budget of the whole read.
    *
@@ -160,20 +172,31 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
         received: opts.consistency,
       })
     }
-    const userTop = this.state.top
-    const userSkip = this.state.skip ?? 0
+    if (this.state.inlineCount === true) {
+      throw new InvalidArgumentError(
+        `${method}() reads by $skip / $top, which 1С ignores beside $inlinecount (withCount()) — and returns no count: the number of rows is count(), or a read with consistency: 'checked'`,
+        { argument: 'withCount', received: true },
+      )
+    }
+    // The query as it stands at the first `.next()`: a builder changed while the read goes on does not change it.
+    const query = new V3QueryBuilder<T>(this.entitySet, this.client)._cloneState(this)
+    const userTop = query.state.top
+    const userSkip = query.state.skip ?? 0
+    if (userTop === 0) return
     // One snapshot of the schema for the read: every page is built and read by it, so a refresh landing
     // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
-    const checked = opts.consistency === 'checked' ? consistencyPlan(at, this) : undefined
-    if (userTop === 0) return
+    const checked = opts.consistency === 'checked' ? consistencyPlan(at, query) : undefined
     const callOpts: RequestOptions = {
       ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
       ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
       ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
     }
-    const tally = checked === undefined ? undefined : await this.#countBefore(at, callOpts, userTop, userSkip)
+    const tally =
+      checked === undefined
+        ? undefined
+        : new Tally(query.entitySet, await query._countAt(at, callOpts, false), userTop, userSkip)
 
     let received = 0
     let offset = userSkip
@@ -181,10 +204,10 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       const remaining = userTop !== undefined ? userTop - received : undefined
       if (remaining !== undefined && remaining <= 0) break
       const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
-      const q = new V3QueryBuilder<T>(this.entitySet, this.client)._cloneState(this).top(thisPageSize).skip(offset)
-      delete q.state.inlineCount
+      const q = new V3QueryBuilder<T>(query.entitySet, this.client)._cloneState(query).top(thisPageSize).skip(offset)
       if (checked !== undefined) q.state.orderBy = checked.orderBy
       const read = await q._readAt(at, callOpts, offset)
+      if (checked !== undefined && read.at !== at) sameKey(checked, read.at, query, offset)
       at = read.at
       const rows = read.value.value
       if (rows.length === 0) break
@@ -192,24 +215,10 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       let page = remaining !== undefined && rows.length > remaining ? rows.slice(0, remaining) : rows
       received += page.length
       offset += page.length
-      if (checked !== undefined && tally !== undefined) page = tally.take(page, checked.key)
+      if (checked !== undefined && tally !== undefined) page = tally.take(page, checked.key, offset - page.length)
       if (page.length > 0) yield page
     }
-    if (tally !== undefined) tally.settle(await this.#count(at, callOpts))
-  }
-
-  /** The set's `$count` for a checked read — its `$filter` alone, no `$select` / `$expand` (#376). */
-  async #count(at: SchemaView, opts: RequestOptions): Promise<number> {
-    const q = new V3QueryBuilder<T>(this.entitySet, this.client)
-    if (this.state.filter !== undefined) q.state.filter = this.state.filter
-    checkedRoot(at, q, false)
-    const raw = await this.client.transportGet(buildV3CountUrl(this.client.baseUrl, q), opts)
-    return parseV3Count(raw.body, raw.scrub)
-  }
-
-  /** The tally of a checked read, its `$count` taken before the first page. */
-  async #countBefore(at: SchemaView, opts: RequestOptions, top: number | undefined, skip: number): Promise<Tally> {
-    return new Tally(this.entitySet, await this.#count(at, opts), top, skip)
+    if (tally !== undefined) tally.settle(await query._countAt(at, callOpts, false))
   }
 
   /** @internal */
@@ -245,6 +254,15 @@ export interface PageOptions extends RequestOptions {
    *   rows handed out are not what the window held — `min(top, counted − skip)`
    *   with the query's `.top()` / `.skip()` — after the last page, or as soon as
    *   more rows than that were handed out.
+   *
+   * What it does not see: a change that leaves the count and the rows read
+   * balanced — a row removed before the cursor while another is written past
+   * it (one row skipped, none repeated, the counts equal) — and, under an
+   * `orderBy()` led by a field other than the key, a row whose field changes
+   * and carries it more than a page on (read twice, a neighbour skipped). The
+   * check is the counts' and the page boundary's, no more. A schema refreshed
+   * mid-read (#370) that gives the rows another key ends the read with an
+   * `InvalidArgumentError`; a row without a key field, a `ParseError`.
    *
    * A path whose rows have no key — a register's virtual table
    * (`AccumulationRegister_X/Balance()`), a path into a tabular part — is an
@@ -292,7 +310,7 @@ function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): Consistenc
     )
   }
   const selected = (q.state.select ?? [])
-    .flatMap((n) => n.split(','))
+    .flatMap((n) => (typeof n === 'string' ? n.split(',') : []))
     .map((n) => n.trim())
     .filter((n) => n !== '')
   if (selected.length > 0 && !selected.includes('*') && !selected.includes('**')) {
@@ -308,6 +326,19 @@ function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): Consistenc
     key,
     orderBy: own.length > 0 ? own.map((o) => ({ ...o })) : key.map((field) => ({ field, dir: 'asc' as const })),
   }
+}
+
+/**
+ * A checked read whose page a refresh read by another schema (#370) goes on only where that schema gives its rows
+ * the same key: the read is ordered and deduplicated by the key it started with.
+ */
+function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknown>, offset: number): void {
+  const key = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema.key ?? []
+  if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i])) return
+  throw new InvalidArgumentError(
+    `The schema refreshed during the checked read of ${JSON.stringify(q.entitySet)} (page at $skip ${offset}) gives its rows another key — ${key.join(', ') || 'none'} for ${plan.key.join(', ')}: the read was ordered and deduplicated by the old one — read again`,
+    { argument: 'consistency', received: q.entitySet },
+  )
 }
 
 /**
@@ -328,17 +359,21 @@ class Tally {
     this.#expected = Math.min(top ?? Number.POSITIVE_INFINITY, Math.max(0, counted - skip))
   }
 
-  /** `page` without the rows whose key the page before carried; past the window — a `ConsistencyError`. */
-  take<R>(page: R[], key: readonly string[]): R[] {
+  /**
+   * `page` — its rows from `offset` — without the rows whose key the page before carried (kept or dropped); past
+   * the window — a `ConsistencyError`.
+   */
+  take<R>(page: R[], key: readonly string[], offset: number): R[] {
     const keys = new Set<string>()
     const kept: R[] = []
-    for (const row of page) {
-      const k = keyOfRow(row, key)
-      if (this.#before.has(k) || keys.has(k)) {
+    for (const [i, row] of page.entries()) {
+      const k = keyOfRow(row, key, this.#entitySet, offset + i)
+      const seen = this.#before.has(k) || keys.has(k)
+      keys.add(k)
+      if (seen) {
         this.#duplicates++
         continue
       }
-      keys.add(k)
       kept.push(row)
     }
     this.#before = keys
@@ -368,13 +403,21 @@ class Tally {
   }
 }
 
-/** A row's key as one text — its key fields' values in order, each as its JSON (a `bigint`, a `OneCDateTime` by its text). */
-function keyOfRow(row: unknown, key: readonly string[]): string {
-  const r = (row ?? {}) as Record<string, unknown>
+/**
+ * A row's key as one text — its key fields' values in order, each as its JSON (a `bigint`, a `OneCDateTime` by its
+ * text). A row without a key field, or with `null` there, is a reply no checked read can stand on — a `ParseError`.
+ */
+function keyOfRow(row: unknown, key: readonly string[], entitySet: string, at: number): string {
+  const r = (typeof row === 'object' && row !== null ? row : {}) as Record<string, unknown>
   return JSON.stringify(
     key.map((k) => {
       const v = Object.hasOwn(r, k) ? r[k] : undefined
-      return typeof v === 'bigint' || (typeof v === 'object' && v !== null) ? String(v) : (v ?? null)
+      if (v === undefined || v === null) {
+        throw new ParseError(
+          `The row at $skip ${at} of the checked read of ${JSON.stringify(entitySet)} has no key field ${k}: no duplicate is told by it`,
+        )
+      }
+      return typeof v === 'bigint' || typeof v === 'object' ? String(v) : v
     }),
   )
 }
