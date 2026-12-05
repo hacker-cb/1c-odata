@@ -3,6 +3,14 @@ import { InvalidArgumentError } from '../errors.js'
 import type { RequestHooks } from '../hooks/types.js'
 
 /**
+ * A `fetch` a client sends its requests with (`ClientOptions.fetch`): called as
+ * `fetch(url, init)`, resolving to a `Response`. `globalThis.fetch` is one; so
+ * is a wrapper adding an undici `dispatcher`.
+ * @public
+ */
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
+
+/**
  * Per-client default options. See spec §3.6 / §4.10 for full semantics.
  * @public
  */
@@ -25,10 +33,14 @@ export interface ClientOptions {
    * Authentication strategy. Use `BasicAuth({ username, password })`.
    *
    * The client keeps the header in a private field: printing the client
-   * (`console.log`, `util.inspect`, `JSON.stringify`) never shows it. It does
+   * (`console.log`, `util.inspect`, `JSON.stringify`) never shows it — and a
+   * JavaScript `Proxy` wrapped around the client must call its methods with
+   * the client itself as `this`, or they fail with a `TypeError`. It does
    * travel in every request's `headers` handed to `hooks` — `Authorization`
    * among them — so a hook that logs `req.headers` logs the credentials: drop
-   * or mask that header in your hook. An error the client throws never carries
+   * or mask that header in your hook. Hooks also get the response body as it
+   * came (`ResponseEvent.body`, what `consoleHook({ logBodies: true })` logs),
+   * an echo of the credentials included: the scrubbing below is the errors'. An error the client throws never carries
    * it: `HTTPError.message` / `.rawBody` / `.odata` and a `NetworkError`'s
    * message have the header, its credentials and (for `Basic`) the decoded
    * `user:password` and the password replaced by `[redacted]` wherever a
@@ -66,12 +78,16 @@ export interface ClientOptions {
    * It is called as `fetch(url, init)` — `url` a string, `init` carrying the
    * method, headers (`Authorization` among them), body and the request's
    * `signal`, which it must honour for the timeout and aborts to work — and
-   * must return a `Response`. What it throws is taken for a network failure
-   * (`NetworkError`, retried where the policy allows it), an abort for the
-   * abort. Anything but a function or `undefined` is an `InvalidArgumentError`
-   * (`argument: 'opts.fetch'`) when the client is created.
+   * must resolve to a `Response`, following redirects as `fetch` does: a `3xx`
+   * it returns is taken for a success. What it throws is taken for a network
+   * failure (`NetworkError`, retried where the policy allows it), an abort for
+   * the abort; what it resolves to that is no `Response` fails the call with
+   * an `InvalidArgumentError` (`argument: 'fetch'`), never retried. Anything
+   * but a function or `undefined` is an `InvalidArgumentError`
+   * (`argument: 'opts.fetch'`) when the client is created. A call cannot
+   * override it.
    */
-  fetch?: (url: string, init: RequestInit) => Promise<Response>
+  fetch?: FetchLike
 
   /**
    * Default per-request timeout in milliseconds, applied to every request
@@ -292,8 +308,15 @@ export function assertTimeout(value: unknown, argument: string): asserts value i
  * Not public API: reached through the transport and the client's constructor.
  */
 export function assertSignal(value: unknown, argument: string): asserts value is AbortSignal | undefined {
-  if (value === undefined || value instanceof AbortSignal) return
-  throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
+  if (value === undefined) return
+  // Exactly what the transport's `AbortSignal.any` will take — a real signal of
+  // this realm, not one that only looks like it (`Object.create(AbortSignal.prototype)`).
+  try {
+    AbortSignal.any([value as AbortSignal])
+    return
+  } catch {
+    throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
+  }
 }
 
 /**
@@ -304,7 +327,7 @@ export function assertSignal(value: unknown, argument: string): asserts value is
  *
  * Not public API: reached through the transport and the client's constructor.
  */
-export function assertFetch(value: unknown, argument: string): asserts value is ClientOptions['fetch'] {
+export function assertFetch(value: unknown, argument: string): asserts value is FetchLike | undefined {
   if (value === undefined || typeof value === 'function') return
   throw new InvalidArgumentError(`${argument} must be a fetch function (url, init) => Promise<Response>, or left out`, {
     argument,

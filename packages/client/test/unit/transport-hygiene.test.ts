@@ -13,14 +13,32 @@ import { credentialScrub, REDACTED } from '../../src/http/secrets.js'
 import { request, requestStream } from '../../src/http/transport.js'
 
 const base = 'http://1c.test/odata/standard.odata'
-const PASSWORD = 's3cr/et&pw'
+// Non-ASCII, `/`, `&`, `>`: every spelling the scrub knows differs from the plain one.
+const PASSWORD = 'Пароль/&пw?>'
 const auth = BasicAuth({ username: 'robot', password: PASSWORD })
 const token = auth.header.slice('Basic '.length)
 const decoded = `robot:${PASSWORD}`
 const GUID = '11111111-2222-3333-4444-555555555555'
+// The password as a JSON encoder escaping for HTML (System.Text.Json) and as an HTML encoder write it.
+const PASSWORD_JSON_U = '\\u041F\\u0430\\u0440\\u043E\\u043B\\u044C\\u002F\\u0026\\u043Fw?\\u003E'
+const PASSWORD_HTML_NAMED = 'Пароль/&amp;пw?&gt;'
+const PASSWORD_HTML_HEX = '&#x41F;&#x430;&#x440;&#x43E;&#x43B;&#x44C;&#x2F;&#x26;&#x43F;w?&#x3E;'
 
 /** Every form a credential of `auth` may take in an error's text. */
-const leaks = [auth.header, token, decoded, PASSWORD, token.replaceAll('/', '\\/'), 's3cr/et&amp;pw']
+const leaks = [
+  auth.header,
+  token,
+  decoded,
+  PASSWORD,
+  token.replaceAll('/', '\\/'),
+  PASSWORD_JSON_U,
+  PASSWORD_HTML_NAMED,
+  PASSWORD_HTML_HEX,
+]
+
+it('the fixture token holds a "/", so its escaped spelling is a spelling of its own', () => {
+  expect(token).toContain('/')
+})
 
 function expectClean(text: string | undefined): void {
   expect(text).toBeDefined()
@@ -120,6 +138,40 @@ describe('ClientOptions.fetch (#360)', () => {
     expect(err).toBeInstanceOf(TimeoutError)
   })
 
+  it('keeps the client fetch over one an untyped call carries', async () => {
+    const fetch = vi.fn<FetchFn>(async () => Response.json({ value: [] }))
+    const global = vi.spyOn(globalThis, 'fetch')
+    await client(fetch)
+      .query('Catalog_X')
+      .get({ fetch: undefined } as unknown as Parameters<ReturnType<ODataV3Client['query']>['get']>[0])
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(global).not.toHaveBeenCalled()
+  })
+
+  it('refuses what the fetch resolves to that is no Response, never retried', async () => {
+    let attempts = 0
+    const fetch = (async () => {
+      attempts++
+      return undefined
+    }) as unknown as FetchFn
+    const retry: RetryPolicy = {
+      maxRetries: 2,
+      retryableStatuses: [503],
+      retryableMethods: ['GET'],
+      initialDelayMs: 0,
+      maxDelayMs: 0,
+      backoffMultiplier: 1,
+      jitter: 'none',
+    }
+    const err = await client(fetch, { retry })
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect((err as InvalidArgumentError).argument).toBe('fetch')
+    expect(attempts).toBe(1)
+  })
+
   it('refuses a fetch that is no function, at construction and at the transport', async () => {
     expect(() => client('fetch' as unknown as FetchFn)).toThrow(
       expect.objectContaining({ name: 'InvalidArgumentError', argument: 'opts.fetch' }),
@@ -155,6 +207,16 @@ describe('a signal that is no AbortSignal is refused before the timer starts (#3
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('refuses an object that only looks like a signal', async () => {
+    vi.useFakeTimers()
+    const err = await client(vi.fn<FetchFn>(), { timeout: 60_000 })
+      .query('Catalog_X')
+      .get({ signal: Object.create(AbortSignal.prototype) as AbortSignal })
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(InvalidArgumentError)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('refuses a transport-level client signal by its own name', async () => {
     const err = await request(
       { method: 'GET', url: `${base}/X`, headers: {} },
@@ -187,7 +249,11 @@ describe('the Authorization header is out of sight of whatever prints the client
 })
 
 describe('the credentials sent are scrubbed out of the errors (#360)', () => {
-  const echoPage = `<html><body>Bad gateway. Request headers: Authorization: ${auth.header}; token ${token.replaceAll('/', '\\/')}; user ${decoded}; pass s3cr/et&amp;pw; login robot</body></html>`
+  const echoPage = [
+    '<html><body>Bad gateway. Request headers:',
+    `Authorization: ${auth.header}; token ${token.replaceAll('/', '\\/')}; user ${decoded};`,
+    `pass ${PASSWORD_HTML_NAMED} / ${PASSWORD_HTML_HEX} / ${PASSWORD_JSON_U}; login robot</body></html>`,
+  ].join(' ')
 
   it('from an echoing proxy page: message and rawBody', async () => {
     const err = (await client(
@@ -225,7 +291,7 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
   })
 
   it('from an XML envelope whose entities spell the password', async () => {
-    const xml = `<?xml version="1.0"?><m:error xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"><m:code>20</m:code><m:message>pw s3cr&#x2F;et&amp;pw</m:message></m:error>`
+    const xml = `<?xml version="1.0"?><m:error xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"><m:code>20</m:code><m:message>pw &#x41F;ароль&#x2F;&amp;пw?&gt;</m:message></m:error>`
     const err = (await client(
       async () => new Response(xml, { status: 401, headers: { 'content-type': 'application/xml' } }),
     )
@@ -261,6 +327,79 @@ describe('the credentials sent are scrubbed out of the errors (#360)', () => {
     expectClean(err.rawBody)
   })
 
+  it('parses an envelope whose words the password is (error, message)', async () => {
+    for (const password of ['error', 'message', 'odata.error']) {
+      const own = BasicAuth({ username: 'robot', password })
+      const body = JSON.stringify({ 'odata.error': { code: '-1', message: { lang: 'ru', value: 'Отказ' } } })
+      const err = (await new ODataV3Client({
+        baseUrl: base,
+        auth: own,
+        serverTimezone: 'Europe/Moscow',
+        fetch: async () => new Response(body, { status: 500, headers: { 'content-type': 'application/json' } }),
+      })
+        .query('Catalog_X')
+        .get()
+        .catch((e: unknown) => e)) as HTTPError
+      expect(err.name).toBe('BusinessError')
+      expect(err.code).toBe('-1')
+    }
+  })
+
+  it('from the content-type a no-envelope message quotes', async () => {
+    const err = (await client(
+      async () =>
+        new Response('down', { status: 502, headers: { 'content-type': `text/plain; echo="${auth.header}"` } }),
+    )
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expect(err.errorFormat).toBe('none')
+    expectClean(err.message)
+  })
+
+  it('from the JSON parser error kept as the cause', async () => {
+    const err = (await client(
+      async () =>
+        new Response(`${auth.header} is not json`, { status: 400, headers: { 'content-type': 'application/json' } }),
+    )
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expect(err.cause).toBeInstanceOf(SyntaxError)
+    expectClean((err.cause as SyntaxError).message)
+  })
+
+  it('with the headers as sent, whatever the fetch did to them afterwards', async () => {
+    const err = (await client(async (_url, init) => {
+      delete (init.headers as Record<string, string>).Authorization
+      return new Response(`echo ${auth.header}`, { status: 400 })
+    })
+      .query('Catalog_X')
+      .get()
+      .catch((e: unknown) => e)) as HTTPError
+    expectClean(err.rawBody)
+  })
+
+  it('each of several Authorization values a Headers object joined', async () => {
+    const other = BasicAuth({ username: 'svc', password: 'second-secret' })
+    const err = (await requestStream(
+      { method: 'GET', url: `${base}/X`, headers: {} },
+      {
+        hooks: {
+          beforeRequest: (req) => {
+            const headers = new Headers([['Authorization', auth.header]])
+            headers.append('Authorization', other.header)
+            return { ...req, headers: headers as unknown as Record<string, string> }
+          },
+        },
+        fetch: async () => new Response(`echo ${other.header} svc:second-secret ${decoded}`, { status: 400 }),
+      },
+    ).catch((e: unknown) => e)) as HTTPError
+    expectClean(err.rawBody)
+    expect(err.rawBody).not.toContain(other.header)
+    expect(err.rawBody).not.toContain('second-secret')
+  })
+
   it('scrubs the header a beforeRequest hook sent, not the one it replaced', async () => {
     const other = BasicAuth({ username: 'svc', password: 'another-secret' })
     const err = (await requestStream(
@@ -290,6 +429,9 @@ describe('credentialScrub', () => {
     const scrub = credentialScrub([short.header])
     expect(scrub('abc')).toBe('abc')
     expect(scrub(`x ${short.header} u:abc`)).toBe(`x ${REDACTED} ${REDACTED}`)
+    // A pair shorter than 4 characters too; an empty password has no pair to hide.
+    expect(credentialScrub([BasicAuth({ username: 'u', password: 'p' }).header])('a u:p b')).toBe(`a ${REDACTED} b`)
+    expect(credentialScrub([BasicAuth({ username: 'u', password: '' }).header])('a u: b')).toBe('a u: b')
   })
 
   it('replaces the longest form whole, never nesting a marker', () => {

@@ -557,11 +557,14 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    * (`AbortSignal.any`): either one aborts the call. A `timeout` or `retry`
    * the call holds as `undefined` (untyped code: `{ timeout: opts.timeout }`)
    * leaves the client's in place — a spread would put `undefined` over it,
-   * and the call would run with no timeout and no retries (#352).
+   * and the call would run with no timeout and no retries (#352). The
+   * client's `fetch` is never overridden by a call: `RequestOptions` has no
+   * `fetch`, and one an untyped call carries (`undefined` among them) would
+   * send the request past the client's proxy or TLS.
    */
   private callTransportOpts(callOpts: RequestOptions) {
     // Own fields only, as the spread always took them: the rest pick from that copy.
-    const { signal: _callSignal, ...own } = callOpts
+    const { signal: _callSignal, fetch: _callFetch, ...own } = callOpts as RequestOptions & { fetch?: unknown }
     const { timeout, retry, ...overrides } = own
     return {
       ...this.transportOpts(),

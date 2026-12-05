@@ -5,24 +5,31 @@
  * page — the `Authorization` header among it — and the transport would hand
  * that text on in `HTTPError.message` / `.rawBody` / `.odata`, or in a
  * `NetworkError`'s message, where a logger prints it. What it scrubs is read
- * off the request itself, the header as it was sent (after `beforeRequest`):
+ * off the request itself — every `Authorization` value the client asked for and
+ * the one sent after `beforeRequest`, a value joined from several (`a, b`) taken
+ * part by part too:
  *
  * - the header value whole (`Basic dXNlcjpwYXNz`);
  * - the credentials after the scheme (`dXNlcjpwYXNz`);
- * - for `Basic`, what they decode to: `user:password`, and the password alone
- *   where it is at least {@link MIN_SECRET} characters long — a shorter one
- *   (`1`, `123`) would replace ordinary text all over the message.
+ * - for `Basic`, what they decode to: `user:password` (where the password is
+ *   not empty), and the password alone where it is at least
+ *   {@link MIN_SECRET} characters long — a shorter one (`1`, `123`) would
+ *   replace ordinary text all over the message.
  *
- * Each is replaced by {@link REDACTED}, as written and as a body may spell
- * it: with `/` escaped (`\/`, JSON) and with `& < > " '` as HTML entities. The user name alone is no secret and
- * stays. Nothing else is touched: other headers, the request URL (which never
- * carries credentials — `assertServiceRoot` refuses them), an error's `cause`.
+ * Each is replaced by {@link REDACTED}, as written and in the spellings a body
+ * commonly gives it ({@link spellings}): `/` escaped as `\/`; JSON `\uXXXX`
+ * escapes of non-ASCII and HTML-sensitive characters; HTML named or numeric
+ * entities. A spelling mixing these forms is not recognised. The user name
+ * alone is no secret and stays. Nothing else is touched: other headers, the
+ * request URL (the client never puts credentials there — `assertServiceRoot`
+ * refuses them; a URL a `beforeRequest` hook sets is the hook's), an error's
+ * `cause` from the platform.
  */
 
 /** What stands in an error's text where a credential was. */
 export const REDACTED = '[redacted]'
 
-/** The shortest secret replaced on its own (see the module comment). */
+/** The shortest password replaced on its own (see the module comment). */
 const MIN_SECRET = 4
 
 /** A function scrubbing a request's credentials out of a text. */
@@ -33,7 +40,7 @@ export const noScrub: Scrub = (text) => text
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
-/** The secrets one `Authorization` value holds, longest first. */
+/** The secrets one `Authorization` value holds. */
 function secretsOf(value: string): string[] {
   const out = new Set<string>()
   const header = value.trim()
@@ -47,17 +54,15 @@ function secretsOf(value: string): string[] {
     if (scheme.toLowerCase() === 'basic' && BASE64.test(token)) {
       const decoded = Buffer.from(token, 'base64').toString('utf8')
       const colon = decoded.indexOf(':')
-      if (colon >= 0) {
-        if (decoded.length >= MIN_SECRET) out.add(decoded)
-        const password = decoded.slice(colon + 1)
-        if (password.length >= MIN_SECRET) out.add(password)
-      }
+      const password = colon >= 0 ? decoded.slice(colon + 1) : ''
+      if (password !== '') out.add(decoded)
+      if (password.length >= MIN_SECRET) out.add(password)
     }
   }
   return [...out]
 }
 
-const HTML_ENTITIES: Readonly<Record<string, string>> = {
+const HTML_NAMED: Readonly<Record<string, string>> = {
   '&': '&amp;',
   '<': '&lt;',
   '>': '&gt;',
@@ -65,9 +70,35 @@ const HTML_ENTITIES: Readonly<Record<string, string>> = {
   "'": '&#39;',
 }
 
-/** `secret` as written, and as a JSON or an HTML body may spell it. */
+/** Characters a JSON encoder escaping for HTML (System.Text.Json's default) writes as `\uXXXX`, besides non-ASCII. */
+const JSON_ESCAPED = /[^\x20-\x7e]|[<>&'"+`\\/]/g
+
+/** Characters an HTML encoder writes as a numeric entity, besides non-ASCII. */
+const HTML_ESCAPED = /[^\x20-\x7e]|[&<>"'/]/gu
+
+const hex4 = (c: string, upper: boolean): string => {
+  const h = c.charCodeAt(0).toString(16).padStart(4, '0')
+  return upper ? h.toUpperCase() : h
+}
+
+/**
+ * `secret` as written, and as a JSON or an HTML body commonly spells it: `/`
+ * as `\/`; every non-ASCII or HTML-sensitive character as `\uXXXX` (upper- or
+ * lower-case hex); `& < > " '` as named entities; every non-ASCII character
+ * and `& < > " ' /` as `&#xHH;` (either case) or `&#NN;`.
+ */
 function spellings(secret: string): string[] {
-  return [secret, secret.replaceAll('/', '\\/'), secret.replace(/[&<>"']/g, (c) => HTML_ENTITIES[c] ?? c)]
+  const codePoint = (c: string): number => c.codePointAt(0) ?? 0
+  return [
+    secret,
+    secret.replaceAll('/', '\\/'),
+    secret.replace(JSON_ESCAPED, (c) => `\\u${hex4(c, true)}`),
+    secret.replace(JSON_ESCAPED, (c) => `\\u${hex4(c, false)}`),
+    secret.replace(/[&<>"']/g, (c) => HTML_NAMED[c] ?? c),
+    secret.replace(HTML_ESCAPED, (c) => `&#x${codePoint(c).toString(16).toUpperCase()};`),
+    secret.replace(HTML_ESCAPED, (c) => `&#x${codePoint(c).toString(16)};`),
+    secret.replace(HTML_ESCAPED, (c) => `&#${codePoint(c)};`),
+  ]
 }
 
 /** `s` with every regular-expression metacharacter escaped. */
@@ -77,11 +108,14 @@ function escapeRegExp(s: string): string {
 
 /**
  * The scrub for the `Authorization` values a request carried — {@link noScrub}
- * where it carried none. One pass over the text, the longest secret matching
- * at a place winning, so a marker never lands inside another.
+ * where it carried none. A value joined from several (`Headers` joins repeated
+ * ones with `, `) is taken whole and part by part. One pass over the text, the
+ * longest secret matching at a place winning, so a marker never lands inside
+ * another.
  */
 export function credentialScrub(authorizations: readonly string[]): Scrub {
-  const secrets = [...new Set(authorizations.flatMap(secretsOf).flatMap(spellings))].sort((a, b) => b.length - a.length)
+  const values = authorizations.flatMap((v) => (v.includes(',') ? [v, ...v.split(',')] : [v]))
+  const secrets = [...new Set(values.flatMap(secretsOf).flatMap(spellings))].sort((a, b) => b.length - a.length)
   if (secrets.length === 0) return noScrub
   const pattern = new RegExp(secrets.map(escapeRegExp).join('|'), 'g')
   return (text) => text.replace(pattern, REDACTED)

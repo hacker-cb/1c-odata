@@ -277,7 +277,7 @@ const b = new ODataV3Client({ ...optsB, fetch: (url, init) => fetch(url, { ...in
 
 The function is called as `fetch(url, init)` and must honour `init.signal` (the timeout and aborts ride on it); it is also the way to stub the network in tests without a global mock. A client without one uses `globalThis.fetch` and the process-wide settings above.
 
-**Credentials in logs.** The client keeps the `Authorization` header in a private field — printing the client never shows it — and scrubs it, its credentials and (for `Basic`) the decoded `user:password` and password out of `HTTPError` / `NetworkError` text a server or proxy echoed back (`[redacted]`). It does reach your hooks: `RequestEvent.headers` carries `Authorization`, so mask it in a hook that logs headers.
+**Credentials in logs.** The client keeps the `Authorization` header in a private field — printing the client never shows it — and scrubs it, its credentials and (for `Basic`) the decoded `user:password` and password out of `HTTPError` / `NetworkError` text a server or proxy echoed back (`[redacted]`). It does reach your hooks: `RequestEvent.headers` carries `Authorization`, and `ResponseEvent.body` is the body as it came — an echo of the credentials included, which `consoleHook({ logBodies: true })` logs — so mask both in a hook that logs them.
 
 ## Cross-platform setup
 

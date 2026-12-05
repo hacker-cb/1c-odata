@@ -1,8 +1,8 @@
-import { assertFetch, assertSignal, assertTimeout, type ClientOptions, type RequestOptions } from '../client/options.js'
-import { NetworkError, type ODataError, type RequestContext, TimeoutError } from '../errors.js'
+import { assertFetch, assertSignal, assertTimeout, type FetchLike, type RequestOptions } from '../client/options.js'
+import { InvalidArgumentError, NetworkError, type ODataError, type RequestContext, TimeoutError } from '../errors.js'
 import type { RequestEvent, RequestHooks, ResponseEvent } from '../hooks/types.js'
 import { mapResponseToError } from './error-mapping.js'
-import { credentialScrub, type Scrub } from './secrets.js'
+import { credentialScrub, noScrub, type Scrub } from './secrets.js'
 import { timerDelay } from './timer.js'
 
 /**
@@ -40,7 +40,7 @@ export interface TransportOptions {
    * left out. Checked before the request starts (`InvalidArgumentError`,
    * `argument: 'fetch'`). See `ClientOptions.fetch`.
    */
-  fetch?: ClientOptions['fetch']
+  fetch?: FetchLike
 }
 
 /**
@@ -91,7 +91,12 @@ interface PreparedRequest {
   /** The request signal: the caller's, the timeout's and `callController`'s combined. */
   signal: AbortSignal
   /** The caller's `fetch`, read once and checked; `undefined` for `globalThis.fetch`, read when sending. */
-  fetch: ClientOptions['fetch']
+  fetch: FetchLike
+  /**
+   * Scrubs the request's credentials out of an error's text — made before the
+   * fetch, which may change the headers it is handed (`http/secrets.ts`).
+   */
+  scrub: Scrub
 }
 
 /**
@@ -164,6 +169,7 @@ async function prepareRequest(
   // Read inside runHook, so even a throwing `hooks` getter counts as the hook's.
   let fetchInit: RequestInit
   let wire: WireRequest
+  let scrub: Scrub
   try {
     // Already aborted (a caller's abort before the call, or during a retry's
     // pause): end here, before the hook is called — the same path as an abort
@@ -184,6 +190,7 @@ async function prepareRequest(
     // for the transport: the fetch, the method the trace records and the
     // request an error reports are the snapshot's.
     wire = readWire(reqEvent)
+    scrub = scrubFor(config.headers, wire)
     if (trace) trace.method = wire.method
     // An event refusing the signal — frozen, or a setter ignoring the write —
     // is replaced for the later hooks by a copy.
@@ -232,27 +239,56 @@ async function prepareRequest(
     callController,
     signal: combined,
     fetch,
+    scrub,
   }
 }
+
+/** The errors {@link send} raised itself — a caller's `fetch` breaking its contract, never a network failure. */
+const fetchContractErrors = new WeakSet<object>()
 
 /**
  * Send `wire` with the caller's `fetch`, or with `globalThis.fetch` read now —
  * so a test double installed on it after the client was made still answers.
+ * What a caller's `fetch` resolves to must be a `Response`: anything else (a
+ * wrapper that forgot its `return`) is an `InvalidArgumentError`
+ * (`argument: 'fetch'`), which {@link isFetchContractError} tells the wire's
+ * error handling to pass on — not a NetworkError a retry would repeat.
  */
-function send(fetch: ClientOptions['fetch'], wire: WireRequest, init: RequestInit): Promise<Response> {
-  return fetch !== undefined ? fetch(wire.url, init) : globalThis.fetch(wire.url, init)
+async function send(fetch: FetchLike, wire: WireRequest, init: RequestInit): Promise<Response> {
+  if (fetch === undefined) return globalThis.fetch(wire.url, init)
+  const response: unknown = await fetch(wire.url, init)
+  const r = response as Partial<Response> | null
+  if (
+    typeof r !== 'object' ||
+    r === null ||
+    typeof r.status !== 'number' ||
+    typeof r.headers?.forEach !== 'function' ||
+    typeof r.text !== 'function'
+  ) {
+    const err = new InvalidArgumentError('fetch must resolve to a Response', { argument: 'fetch', received: response })
+    fetchContractErrors.add(err)
+    throw err
+  }
+  return response as Response
+}
+
+/** Whether `e` is {@link send}'s own refusal of what a caller's `fetch` resolved to. */
+function isFetchContractError(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && fetchContractErrors.has(e)
 }
 
 /**
- * The scrub for the credentials `wire` carried: every `Authorization` value
- * among its headers, whatever their case (`http/secrets.ts`).
+ * The scrub for the credentials a request carried: every `Authorization` value
+ * among the headers asked for and among those sent (`wire`, after
+ * `beforeRequest`), whatever their case (`http/secrets.ts`).
  */
-function scrubFor(wire: WireRequest): Scrub {
-  const { headers } = wire
+function scrubFor(asked: Record<string, string>, wire: WireRequest): Scrub {
   const values: string[] = []
   const take = (name: string, value: string): void => {
     if (name.toLowerCase() === 'authorization') values.push(value)
   }
+  for (const [name, value] of Object.entries(asked)) take(name, value)
+  const { headers } = wire
   if (headers.kind === 'record') for (const [name, value] of Object.entries(headers.record)) take(name, value)
   else if (headers.kind === 'pairs') for (const [name, value] of headers.pairs) take(name, value)
   return credentialScrub(values)
@@ -615,6 +651,7 @@ async function translateAndFireError(
   requestSignal: AbortSignal | null | undefined,
   trace: AttemptTrace | undefined,
   callController: AbortController,
+  scrub: Scrub = noScrub,
 ): Promise<never> {
   // The snapshot's, never the event's: a getter on it is not read again here.
   const request: RequestContext = { method: wire.method, url: wire.url }
@@ -641,7 +678,7 @@ async function translateAndFireError(
   if (e instanceof Error && e.name === 'AbortError') throw e
   // Anything else failed on the wire: a network-level error
   // The credentials sent stay out of the message, whatever a proxy echoed (#360).
-  const err = new NetworkError(scrubFor(wire)(networkErrorMessage(e)), { cause: e, request })
+  const err = new NetworkError(scrub(networkErrorMessage(e)), { cause: e, request })
   // By the deadline the call keeps its NetworkError, by the caller's abort it
   // gets the abort's reason.
   return await awaitOnError(
@@ -722,8 +759,19 @@ export async function request(
   trace?: AttemptTrace,
 ): Promise<RawResponse> {
   const prepared = await prepareRequest(config, callOpts, trace)
-  const { reqEvent, wire, fetchInit, start, timeoutId, timeoutSignal, timeoutMs, callController, signal, fetch } =
-    prepared
+  const {
+    reqEvent,
+    wire,
+    fetchInit,
+    start,
+    timeoutId,
+    timeoutSignal,
+    timeoutMs,
+    callController,
+    signal,
+    fetch,
+    scrub,
+  } = prepared
 
   try {
     // Only the wire — the fetch and reading the body — can fail as a network
@@ -741,6 +789,8 @@ export async function request(
       // it never aborts req.signal under afterResponse / onError below.
       if (timeoutId) clearTimeout(timeoutId)
     } catch (e) {
+      // A caller's fetch that broke its contract: its error, not the wire's.
+      if (isFetchContractError(e)) throw e
       // The timer runs on: it bounds onError's wait below (translateAndFireError).
       return await translateAndFireError(
         e,
@@ -752,6 +802,7 @@ export async function request(
         fetchInit.signal,
         trace,
         callController,
+        scrub,
       )
     }
     const headers: Record<string, string> = {}
@@ -784,7 +835,7 @@ export async function request(
         headers,
         body,
         { method: wire.method, url: wire.url },
-        scrubFor(wire),
+        scrub,
       )
       // Not bounded by the timeout — the exchange is over and the timer stopped
       // with the body read — but a caller's abort ends the wait.
@@ -840,8 +891,19 @@ export async function requestStream(
   trace?: AttemptTrace,
 ): Promise<StreamResponse> {
   const prepared = await prepareRequest(config, callOpts, trace)
-  const { reqEvent, wire, fetchInit, start, timeoutId, timeoutSignal, timeoutMs, callController, signal, fetch } =
-    prepared
+  const {
+    reqEvent,
+    wire,
+    fetchInit,
+    start,
+    timeoutId,
+    timeoutSignal,
+    timeoutMs,
+    callController,
+    signal,
+    fetch,
+    scrub,
+  } = prepared
 
   try {
     // As in `request()`: only the fetch and reading an error body are the wire.
@@ -849,6 +911,8 @@ export async function requestStream(
     try {
       response = await send(fetch, wire, fetchInit)
     } catch (e) {
+      // A caller's fetch that broke its contract: its error, not the wire's.
+      if (isFetchContractError(e)) throw e
       // The timer runs on: it bounds onError's wait below (translateAndFireError).
       return await translateAndFireError(
         e,
@@ -860,6 +924,7 @@ export async function requestStream(
         fetchInit.signal,
         trace,
         callController,
+        scrub,
       )
     }
 
@@ -904,6 +969,7 @@ export async function requestStream(
         fetchInit.signal,
         trace,
         callController,
+        scrub,
       )
     }
 
@@ -928,6 +994,7 @@ export async function requestStream(
           fetchInit.signal,
           trace,
           callController,
+          scrub,
         )
       }
       // The credentials sent stay out of the error, whatever the server echoed (#360).
@@ -937,7 +1004,7 @@ export async function requestStream(
         headers,
         body,
         { method: wire.method, url: wire.url },
-        scrubFor(wire),
+        scrub,
       )
       // As in request(): a caller's abort ends the wait, the timeout does not.
       const event = keepSignal(reqEvent, signal, wire)

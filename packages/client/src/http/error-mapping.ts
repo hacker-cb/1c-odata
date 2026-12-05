@@ -27,9 +27,12 @@ import { noScrub, type Scrub } from './secrets.js'
  * malformed body where data was expected.
  *
  * `scrub` keeps the request's credentials out of what the error carries
- * (`http/secrets.ts`): applied to `statusText` and the body before they are
- * read, and to the envelope's code and message once parsed — where XML
- * entities or JSON escapes may have spelled a credential differently.
+ * (`http/secrets.ts`): the body is parsed as it came — a password that is also
+ * a word of the envelope (`error`, `message`) must not break it — and what the
+ * error then shows is scrubbed: `statusText`, the `content-type` it quotes, the
+ * envelope's code and message (decoded, where XML entities or JSON escapes had
+ * spelled a credential otherwise), the body's preview and `rawBody`, and the
+ * message of a JSON parser's error kept as the cause.
  *
  * @internal — wired into `http/transport.ts`; not part of the public surface.
  * Consumers should catch the typed error thrown by `request()` / `requestStream()`
@@ -39,13 +42,15 @@ export async function mapResponseToError(
   status: number,
   rawStatusText: string,
   headers: Record<string, string>,
-  rawBody: string,
+  body: string,
   request: RequestContext,
   scrub: Scrub = noScrub,
 ): Promise<ODataError> {
   const statusText = scrub(rawStatusText)
-  const body = scrub(rawBody)
   const ct = headers['content-type'] ?? ''
+  // What a no-envelope error shows: scrubbed whole, before any truncation can cut a credential in two.
+  const none = (cause?: unknown): HTTPError =>
+    noEnvelopeError(status, statusText, scrub(ct), scrub(body), request, scrubbedCause(cause, scrub))
   // The media type alone — its parameters never decide the body's format —
   // compared case-insensitively (RFC 9110 §8.3.1).
   const mediaType = (ct.split(';')[0] ?? '').trim().toLowerCase()
@@ -59,7 +64,7 @@ export async function mapResponseToError(
     } catch (e) {
       // Not even JSON, whatever the content-type says: no envelope. The
       // parser's error stays as the cause.
-      return noEnvelopeError(status, statusText, ct, body, request, e)
+      return none(e)
     }
     // `null`, a number, a string, an array, an object without `odata.error`
     // (a balancer's `{"message":…}`, `application/problem+json`): valid JSON,
@@ -68,7 +73,7 @@ export async function mapResponseToError(
       typeof obj === 'object' && obj !== null && !Array.isArray(obj)
         ? (obj as { 'odata.error'?: unknown })['odata.error']
         : undefined
-    if (err === undefined || err === null) return noEnvelopeError(status, statusText, ct, body, request)
+    if (err === undefined || err === null) return none()
     // Tolerate envelope-shape drift: a present-but-odd `odata.error` still yields
     // a usable HTTPError with the envelope's code and message.
     parsed = scrubBody(jsonErrorBody(err), scrub)
@@ -79,11 +84,11 @@ export async function mapResponseToError(
     // its markup — is treated as no-envelope (same as HTML) rather than a
     // fabricated category error.
     const xmlBody = parseXmlError(body)
-    if (!xmlBody) return noEnvelopeError(status, statusText, ct, body, request)
+    if (!xmlBody) return none()
     parsed = scrubBody(xmlBody, scrub)
     format = 'xml'
   } else {
-    return noEnvelopeError(status, statusText, ct, body, request)
+    return none()
   }
 
   // Status-based dispatch (a real OData envelope is present)
@@ -93,6 +98,16 @@ export async function mapResponseToError(
   if (status === 401) return new PermissionError(message, opts)
   if (status === 412) return new ConcurrencyError(message, opts)
   return new HTTPError(message, opts)
+}
+
+/**
+ * The JSON parser's error with the request's credentials scrubbed from its
+ * message — V8 quotes the text it failed on. Anything else as it is.
+ */
+function scrubbedCause(cause: unknown, scrub: Scrub): unknown {
+  if (!(cause instanceof SyntaxError)) return cause
+  const message = scrub(cause.message)
+  return message === cause.message ? cause : new SyntaxError(message)
 }
 
 /** An envelope's code and message with the request's credentials scrubbed. */
