@@ -16,9 +16,9 @@ Works against any 1С base at runtime via the live `$metadata` (dynamic mode) �
 |---|---|
 | `server_info` | This server's version, data directory, and connection count. No passwords. |
 | `list_connections` | Configured connections (name, label, base URL, login, timezone, password source). No passwords. |
-| `refresh_metadata` | Drop the cached `$metadata` for a connection and re-download it. |
+| `refresh_metadata` | Load a connection's schema (`$metadata`) from 1С again, replacing the cached one in memory and on disk. Use after the base's configuration changed. |
 | `list_entities` | Entity sets, filtered by kind (catalog / document / register / …) and a name substring. Paginated. |
-| `describe_entity` | One entity: properties (type / nullable / maxLength), keys, navigation properties, value storages, kind. |
+| `describe_entity` | One entity: properties (type / nullable / maxLength), keys, navigation properties (with their target type), value storages, kind — an entity set, an entity type, or the row type of a register's virtual table. |
 | `list_enums` | Enumeration types and their members. |
 | `query` | Read-only OData query: raw `$filter`, `$select`, `$expand`, `$orderby`, `$top`/`$skip`, optional count — the total from the set's `/$count` (same `$filter`, `$select` and `$expand`) in a parallel request, never `$inlinecount`. On a register virtual table in the path with `select`, 1С counts the rows rolled up by it; where it returns them un-rolled (production УТ bases) the count is below the rows — page while `hasMore` holds rather than by the count. |
 | `get_entity` | Fetch a single entity by `Ref_Key`. |
@@ -36,7 +36,7 @@ credentials, and store nothing unless their write had already begun. The first `
 that connection shares it.
 
 `serve` exits once the MCP client closes its end of stdin (the MCP stdio shutdown signal): the calls still running are
-aborted with their requests to 1С, unanswered, and so are the connection pool's `$metadata` downloads in flight. A script feeding requests
+aborted with their requests to 1С, unanswered, and so are the `$metadata` downloads the server started. A script feeding requests
 through a pipe keeps stdin open until its last answer has come.
 
 ## Quick start
@@ -58,7 +58,7 @@ Verifying connection… OK
 
 The installed binary is `1c-odata-mcp` (the name the tool prints in its own hints); the `npx @1c-odata/mcp <cmd>`
 form shown here is the no-install equivalent. Other commands: `list` (no passwords), `remove <name>`,
-`test <name>`, `label <name> [label]` (set/clear the display label), and `set-credentials <name>` (rotate the
+`test <name>` (downloads `$metadata` from 1С — never answered from the stored schema — and stores it for `serve`), `label <name> [label]` (set/clear the display label), and `set-credentials <name>` (rotate the
 login and/or password — e.g. `set-credentials my-base --password-stdin <<<"$NEW"`).
 
 Non-interactive (scripts / CI) — pass `--url` to skip the prompts; `--timezone` is then required. There is no
@@ -134,8 +134,10 @@ value inlined or their own secret mechanism):
 }
 ```
 
-Connections load lazily — `serve` starts instantly and downloads a base's `$metadata` only on first use, so a
-predefined `config.json` plus `ONEC_<NAME>_PASSWORD` env vars is enough; nothing connects at boot.
+Connections load lazily — `serve` starts instantly and loads a base's schema only on first use, so a
+predefined `config.json` plus `ONEC_<NAME>_PASSWORD` env vars is enough; nothing connects at boot. A schema
+downloaded once is kept in the data directory (`schemas/`, below) for 24 h: a restart within that reads it from
+there instead of downloading the base's 10+ MB `$metadata` again.
 
 TLS and proxy settings are Node's process-wide env vars (see the root README's
 [Network configuration](../../README.md#network-configuration)), so for the server they belong in the same `env`
@@ -224,6 +226,20 @@ are not expanded and stay a "not absolute" error.
     a password only where the keychain refused the newest write: a write the keychain takes deletes the file
     copy (and fails where it cannot), so an older copy the keychain still keeps — one a locked keychain or
     another process (`--insecure-storage`, no keychain backend) could not delete — never outranks it.
+- **`schemas/`** — the bases' schemas between runs, one file per service root and login:
+  `<sha256 of the key>.json`, the index the server built from `$metadata` (~5 MB for a typical УТ or БП base).
+  The name is a hash, so a login never shows in a listing; the file holds the base URL and the login in plain
+  text, as `config.json` does — never a password. The directory is created `0700`, the files `0600`.
+  - **Fresh for 24 h.** Past that a schema is still answered at once and loaded from 1С in the background; a
+    file older than that is not read, and is deleted at the next write. `refresh_metadata` loads it from 1С at
+    once; so does `test <name>`.
+  - **One schema per base URL and login.** Connections to one base under one login share it; a new password or
+    a changed `shape` keeps it, a new login or URL loads its own.
+  - **Damage costs a download, never a call.** A file cut short, edited by hand or written by another version is
+    not read: the schema is downloaded and the file written over. A file that cannot be read or written at all
+    (permissions, a full disk) costs one line on the server's stderr. A file is written to a temp file beside it
+    and renamed over, so a reader never sees half of one; servers sharing the data dir need no lock for it — the
+    last write stays. Deleting the directory is always safe.
 - **`.lock`** — present only while a process changes connections (`add`, `remove`, `set-credentials`, `label`
   and their MCP tools). Every process sharing the data dir takes it around the whole change — `config.json`
   and the password together — so concurrent changes from several MCP clients and the CLI never overwrite each

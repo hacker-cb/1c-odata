@@ -237,6 +237,11 @@ export function configPath(dataDir: string): string {
   return join(dataDir, CONFIG_FILE)
 }
 
+/** The directory the bases' schemas are kept in between runs (`FileSchemaStore`). */
+export function schemaStoreDir(dataDir: string): string {
+  return join(dataDir, 'schemas')
+}
+
 /**
  * Load `config.json`. Returns an empty config when the file is absent. Its
  * `connections` never has a prototype: index it by any name.

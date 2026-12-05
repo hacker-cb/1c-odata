@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { MetadataIndex } from '@1c-odata/client'
-import { buildMetadataIndexFromModel as buildMetadataIndex, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
+import { buildMetadataIndexFromModel, type EdmxModel, parseEdmx } from '@1c-odata/client/internal'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { describeEntity, selectEntities } from '../../src/tools/schema-logic.js'
 
@@ -18,7 +18,7 @@ describe('schema tools against trade_v11.5 snapshot', () => {
   beforeAll(() => {
     const xml = readFileSync(snapshot, 'utf8')
     edmx = parseEdmx(xml)
-    index = buildMetadataIndex(edmx)
+    index = buildMetadataIndexFromModel(edmx)
   }, 60_000)
 
   it('selectEntities returns only catalogs when filtered by kind', () => {
@@ -42,7 +42,7 @@ describe('schema tools against trade_v11.5 snapshot', () => {
   })
 
   it('describeEntity resolves an entity-set name to keys, properties, navigation', () => {
-    const d = describeEntity(index, edmx, 'Catalog_Валюты')
+    const d = describeEntity(index, 'Catalog_Валюты')
     expect(d.entityType).toBe('Catalog_Валюты')
     expect(d.kind).toBe('catalog')
     expect(d.keys).toContain('Ref_Key')
@@ -51,6 +51,38 @@ describe('schema tools against trade_v11.5 snapshot', () => {
   })
 
   it('describeEntity throws on an unknown name', () => {
-    expect(() => describeEntity(index, edmx, 'Nope_NotReal')).toThrow(/Unknown entity/)
+    expect(() => describeEntity(index, 'Nope_NotReal')).toThrow(/Unknown entity/)
+  })
+
+  it('describeEntity gives every entity type the key and navigations its EDMX declares — nothing lost without the EDMX', () => {
+    const prefix = `${edmx.schemaNamespace}.`
+    for (const t of edmx.entityTypes) {
+      const d = describeEntity(index, t.name)
+      const declared = t.navigationProperties.map((np) => ({
+        name: np.name,
+        targetType: np.resolvedTargetType?.slice(prefix.length),
+      }))
+      expect(
+        d.navigationProperties.map(({ name, targetType }) => ({ name, targetType })),
+        t.name,
+      ).toEqual(declared)
+      expect(d.keys, t.name).toEqual(t.key)
+    }
+  })
+
+  it("describeEntity gives a register's virtual-table row the navigations the index derives — none in the EDMX", () => {
+    const entityTypes = new Set(edmx.entityTypes.map((t) => t.name))
+    const rows = Object.entries(index.schemas).filter(
+      ([name, s]) => !entityTypes.has(name) && s.navigation !== undefined,
+    )
+    expect(rows.length).toBeGreaterThan(0)
+    for (const [name, s] of rows) {
+      const d = describeEntity(index, name)
+      expect(d.entitySet, name).toBeNull()
+      expect(
+        d.navigationProperties.map((np) => np.name),
+        name,
+      ).toEqual(Object.keys(s.navigation ?? {}))
+    }
   })
 })
