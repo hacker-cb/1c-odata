@@ -140,6 +140,21 @@ export interface SchemaGetOptions {
   fetch?: FetchLike
 }
 
+/** The option objects of the client's own refresh for a reply (`readReply`, #370), whatever their `ifOlderThan`. */
+const SELF_HEALING = new WeakSet<object>()
+
+/**
+ * `opts` marked as the client's self-healing refresh: it joins any load under
+ * way, as a refresh with `ifOlderThan` does — its `refreshWindow` may be `0`,
+ * which would otherwise read as an explicit refresh (#384). Not in the
+ * public entry: `readReply`'s, re-exported by `@1c-odata/client/internal`
+ * for tests.
+ */
+export function selfHealing<T extends SchemaRefreshOptions>(opts: T): T {
+  SELF_HEALING.add(opts)
+  return opts
+}
+
 /** Options of {@link SchemaSource.refresh}. */
 export interface SchemaRefreshOptions extends SchemaGetOptions {
   /**
@@ -165,6 +180,10 @@ interface Load {
   password: string
   /** Set once the load went past the store to 1С — what a `refresh()` may join. */
   from1c: boolean
+  /** When its request left for 1С — the source's tick then (`#tick`); `0` until it does. */
+  wentAt: number
+  /** Started by an explicit `refresh()` (`ifOlderThan` 0): another explicit one joins it whenever it began. */
+  explicit: boolean
 }
 
 /**
@@ -172,7 +191,10 @@ interface Load {
  * loaded from `$metadata` when needed.
  *
  * - **One load at a time.** Every call wanting a base's schema while it loads
- *   — `get`, a background load, `refresh` — waits for that one download.
+ *   — `get`, a background load, `refresh` with `ifOlderThan` — waits for that
+ *   one download. An explicit `refresh()` takes it only where it went to 1С no
+ *   earlier than the call (or is another explicit refresh's); one that went
+ *   before is waited out, and a new load follows (#384).
  * - **No call waits for a refresh.** A schema is a snapshot: a new one
  *   replaces the old when it is ready, and until then `get` and `peek` answer
  *   with the old. Only the very first load of a base is waited for.
@@ -204,6 +226,12 @@ interface Load {
  */
 export class SchemaSource {
   readonly #entries = new Map<string, Entry>()
+  /**
+   * Counts the loads that went to 1С, each its own tick — what tells an
+   * explicit `refresh()` a load that went before it was called from one that
+   * went after (a count, not a clock: two in one millisecond stay apart).
+   */
+  #tick = 0
   /** Each key's last store write, settled or not: a write starts after the one before it ends. */
   readonly #writes = new Map<string, Promise<void>>()
   readonly #ttl: number
@@ -302,10 +330,15 @@ export class SchemaSource {
 
   /**
    * Load the base's schema from 1С again and answer with the new one once it
-   * is in memory — joining a load from 1С already under way with the same
-   * password. With `ifOlderThan`, it loads only where the last attempt ended
-   * at least that long ago (see {@link SchemaRefreshOptions.ifOlderThan});
-   * pass `refreshWindow` for a refresh not asked for by a person.
+   * is in memory. An explicit refresh (`ifOlderThan` 0, the default) joins a
+   * load from 1С under way with the same password only where it went to 1С no
+   * earlier than this call, or is another explicit refresh's: one that went
+   * before — a background load past `ttl`, another call's `get` — may answer
+   * with the schema from before the base changed, so it is waited out and a
+   * new load starts. With `ifOlderThan`, it joins any load from 1С under way,
+   * and loads only where the last attempt ended at least that long ago (see
+   * {@link SchemaRefreshOptions.ifOlderThan}); pass `refreshWindow` for a
+   * refresh not asked for by a person.
    */
   async refresh(conn: Connection, opts: SchemaRefreshOptions = {}): Promise<Schema> {
     // Read first, once: an option read after the signal's check could abort it unseen.
@@ -321,18 +354,29 @@ export class SchemaSource {
     const pinned = checked(conn)
     const key = schemaKey(pinned)
     const password = pinned.auth.password
+    const explicit = ifOlderThan === 0 && !(opts !== null && typeof opts === 'object' && SELF_HEALING.has(opts))
+    // The loads that went to 1С so far: an explicit refresh takes none of them but another explicit one's (#384).
+    const since = this.#tick
+    // A load not yet gone (`wentAt` 0, registered this tick) sends its request after this call: it is in time.
+    const answers = (load: Load): boolean =>
+      load.from1c &&
+      load.password === password &&
+      (!explicit || load.explicit || load.wentAt === 0 || load.wentAt > since)
     for (;;) {
       const entry = this.#entry(key)
       const loading = entry.loading
       if (loading !== undefined) {
-        if (loading.from1c && loading.password === password) return settleWithin(loading.promise, signal)
-        // A load that may answer from the store, or runs with another password: not the refresh asked for.
+        if (answers(loading)) return settleWithin(loading.promise, signal)
+        // A load that may answer from the store, runs with another password, or — for an explicit refresh — went to
+        // 1С before it was called: not the refresh asked for.
         await settleWithin(
           loading.promise.catch(() => undefined),
           signal,
         )
-        // It went to 1С after all, with this password: it is the refresh asked for, done.
-        if (loading.from1c && loading.password === password) return loading.promise
+        // It went to 1С after all, with this password and in time: it is the refresh asked for, done.
+        if (answers(loading)) return loading.promise
+        // Aborted while it waited: no new load for a call that has ended.
+        signal?.throwIfAborted()
         continue
       }
       if (ifOlderThan > 0 && entry.attemptEndedAt !== undefined && Date.now() - entry.attemptEndedAt < ifOlderThan) {
@@ -340,7 +384,7 @@ export class SchemaSource {
         if (failed !== undefined && failed.password === password) throw failed.error
         if (failed === undefined && entry.schema !== undefined) return entry.schema
       }
-      return settleWithin(this.#load(key, entry, pinned, 'refresh', fetch), signal)
+      return settleWithin(this.#load(key, entry, pinned, 'refresh', fetch, explicit), signal)
     }
   }
 
@@ -400,10 +444,17 @@ export class SchemaSource {
     conn: Connection,
     reason: SchemaLoadReason,
     fetch: FetchLike | undefined,
+    explicit = false,
   ): Promise<Schema> {
     // A load that will not ask the store goes to 1С from the start — a `refresh()` may join it at once.
     const from1c = reason === 'refresh' || this.#store === undefined
-    const load: Load = { promise: undefined as unknown as Promise<Schema>, password: conn.auth.password, from1c }
+    const load: Load = {
+      promise: undefined as unknown as Promise<Schema>,
+      password: conn.auth.password,
+      from1c,
+      wentAt: 0,
+      explicit,
+    }
     load.promise = (async (): Promise<Schema> => {
       // Past the caller's turn first: the load is registered before any store or observer code runs, so one
       // that calls back into this source joins it instead of starting another.
@@ -419,6 +470,8 @@ export class SchemaSource {
         }
       }
       load.from1c = true
+      // Its request leaves now: an explicit refresh called from here on takes it no more.
+      load.wentAt = ++this.#tick
       let schema: Schema
       try {
         const effectiveFetch = fetch ?? this.#fetch
