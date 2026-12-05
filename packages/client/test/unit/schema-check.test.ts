@@ -2,6 +2,7 @@
 // entity set or virtual table, `$select` / `$orderby` / `$expand`, the fields of its filter DSL — an
 // `UnknownSchemaNameError` with where it is, when the schema was loaded and similar names; nothing goes to 1С.
 
+import { readFileSync } from 'node:fs'
 import { InvalidArgumentError, type ODataV3Client, QueryBuilder, UnknownSchemaNameError } from '@1c-odata/client'
 import { and, any, raw } from '@1c-odata/client/filter'
 import { describe, expect, it, vi } from 'vitest'
@@ -605,10 +606,14 @@ describe('similarNames', () => {
     expect(similarNames('Валюты', ['Catalog_Валюты'], false)).toEqual(['Catalog_Валюты'])
   })
 
-  it('stays fast over thousands of candidates', () => {
-    const sets = Array.from({ length: 4000 }, (_, i) => `Catalog_СправочникНомер${i}`)
-    const t = performance.now()
-    similarNames('Catalog_СправочникНомер12x', sets, true)
-    expect(performance.now() - t).toBeLessThan(500)
+  it('over the thousands of a real base it keeps to the closest: a typo of a set among every set of УТ 11.5', () => {
+    // No time bound — a shared runner under coverage makes any one flaky. Measured without coverage on the УТ
+    // snapshot (3 841 sets, 5 371 types): 3–5 ms per error, computed only for an error.
+    const edmx = readFileSync(new URL('../../../../snapshots/trade_v11.5.xml', import.meta.url), 'utf8')
+    const sets = [...edmx.matchAll(/<EntitySet Name="([^"]+)"/g)].map((m) => m[1] as string)
+    expect(sets.length).toBeGreaterThan(3000)
+    expect(similarNames('Catalog_Номенклатураа', sets, true)).toEqual(['Catalog_Номенклатура'])
+    expect(similarNames('Document_РеализацияТоваровУслугг', sets, true)[0]).toBe('Document_РеализацияТоваровУслуг')
+    expect(similarNames('Номенклатура', sets, true)[0]).toBe('Catalog_Номенклатура')
   })
 })
