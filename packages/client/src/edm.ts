@@ -5,8 +5,9 @@
 // Every rule reads the type the schema declares, never what a value looks like.
 
 import { type DataShape, DEFAULT_SHAPE } from './connection.js'
-import { InvalidArgumentError, ParseError } from './errors.js'
+import { InvalidArgumentError, ParseError, SchemaGapError } from './errors.js'
 import { formatNumberLiteral } from './format-number.js'
+import { noScrub, type Scrub } from './http/secrets.js'
 import { OneCDateTime } from './one-c-datetime.js'
 import { setOwn } from './own-key.js'
 import { GUID_RE, isDate } from './scalars.js'
@@ -182,7 +183,9 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
   if (type === 'Edm.String' || type === 'Edm.Binary' || type === 'Edm.Stream') return expect(value, 'string', type, at)
   if (type === 'Edm.Boolean') return expect(value, 'boolean', type, at)
   if (type === 'Edm.Guid') {
-    if (typeof value !== 'string' || !GUID_RE.test(value)) throw mismatch(at, type, v)
+    if (typeof value !== 'string') throw gap(at, type, v)
+    // A string of another form: the field became a string, or the value is corrupt.
+    if (!GUID_RE.test(value)) throw malformed(at, type, v)
     return value
   }
   if (type === 'Edm.DateTime') return readDateTime(value, ctx.serverTimezone, at)
@@ -190,7 +193,9 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
   if (range !== undefined) {
     // An integer by its decimal value: `5.0` is 5; `1.0000000000000001`, which JSON reads as 1, is none.
     const integral = typeof value === 'number' && Number.isInteger(value) && exactAsNumber(raw, value)
-    if (!integral || value < range[0] || value > range[1]) throw mismatch(at, type, v)
+    // A fraction or a value past the range is the base's number of another precision — a type change, as another
+    // JSON type is.
+    if (!integral || value < range[0] || value > range[1]) throw gap(at, type, v)
     return value === 0 ? 0 : value
   }
   if (type === 'Edm.Int64') return readInt64(value, raw, ctx.shape.int64Mode ?? DEFAULT_SHAPE.int64Mode, at)
@@ -200,20 +205,23 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
 }
 
 function expect(v: unknown, kind: 'string' | 'boolean', type: string, at: string): unknown {
-  if (typeof v !== kind) throw mismatch(at, type, v)
+  if (typeof v !== kind) throw gap(at, type, v)
   return v
 }
 
 function readDateTime(v: unknown, serverTimezone: string, at: string): OneCDateTime | null {
   if (typeof v !== 'string') {
-    throw new ParseError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describe(v)}`)
+    throw new SchemaGapError(`Edm.DateTime field ${at}: expected a date-time string or null, got ${describe(v)}`, [at])
   }
   if (v === ONEC_EMPTY_DATE) return null
   try {
     return OneCDateTime.parse(v, serverTimezone)
   } catch (err) {
     if (!(err instanceof InvalidArgumentError)) throw err
-    throw new ParseError(`Edm.DateTime field ${at}: ${err.message}`, { cause: err })
+    // The field became a string, or the value is corrupt: a soft gap, with the parse's own account of it — save
+    // where the value holds a credential, which that account would quote cut before it is scrubbed (#364).
+    const detail = replyScrub(v) === v ? err.message : `expected a 1С date-time, got ${describe(v)}`
+    throw new SchemaGapError(`Edm.DateTime field ${at}: ${detail}`, [at], { soft: true, cause: err })
   }
 }
 
@@ -233,9 +241,10 @@ function readInt64(v: unknown, raw: RawNumber | undefined, mode: 'number' | 'big
         : undefined
   const n = text !== undefined ? int64OfText(text) : undefined
   if (n === undefined) {
-    throw new ParseError(
-      `Edm.Int64 field ${at}: expected a 64-bit integer string, a safe integer or null, got ${describe(v)}`,
-    )
+    // Another JSON type, or a number of another precision, is a type change; a string of another form is one or a
+    // corrupt value.
+    const message = `Edm.Int64 field ${at}: expected a 64-bit integer string, a safe integer or null, got ${describe(v)}`
+    throw new SchemaGapError(message, [at], { soft: typeof v === 'string' })
   }
   if (mode === 'string') return text
   if (mode === 'bigint') return n
@@ -277,7 +286,10 @@ function readFractional(
       : typeof v === 'number' && Number.isFinite(v)
         ? (source ?? String(v))
         : undefined
-  if (text === undefined) throw mismatch(at, type, v)
+  if (text === undefined) {
+    // A Decimal's string that is no decimal text: a type change or a corrupt value; another JSON type: a type change.
+    throw type === 'Edm.Decimal' && typeof v === 'string' ? malformed(at, type, v) : gap(at, type, v)
+  }
   if (mode === 'string') return text
   const n = typeof v === 'number' ? v : Number(text)
   if (!Number.isFinite(n) || !sameDecimal(text, String(n))) {
@@ -565,8 +577,20 @@ function hasSlot(unboxer: (this: unknown) => unknown, v: object): boolean {
   }
 }
 
-function mismatch(at: string, type: string, v: unknown): ParseError {
-  return new ParseError(`Field ${at}: expected a value of ${type}, got ${describe(v)}`)
+/** A value whose JSON type does not fit its field's declared type — the schema departing from the reply. */
+function gap(at: string, type: string, v: unknown): ParseError {
+  return new SchemaGapError(`Field ${at}: expected a value of ${type}, got ${describe(v)}`, [at])
+}
+
+/**
+ * A value of the right JSON type in a form its type does not take — the field's type changed (`Edm.Guid` to
+ * `Edm.String`), or the value is corrupt: a soft gap, which a refresh settles or shows corrupt.
+ */
+function malformed(at: string, type: string, v: unknown, cause?: unknown): ParseError {
+  return new SchemaGapError(`Field ${at}: expected a value of ${type}, got ${describe(v)}`, [at], {
+    soft: true,
+    ...(cause !== undefined ? { cause } : {}),
+  })
 }
 
 function cannotWrite(at: string, type: string, v: unknown, what?: string): InvalidArgumentError {
@@ -580,6 +604,34 @@ function throwCannotWrite(at: string, type: string, v: unknown, what: string): n
   throw cannotWrite(at, type, v, what)
 }
 
+/**
+ * The scrub of the reply being read (#364) — set by {@link underScrub} for
+ * the synchronous span of one parse: a value a message quotes is scrubbed
+ * before it is cut, so a credential the cut would split is still found.
+ */
+let replyScrub: Scrub = noScrub
+
+/**
+ * `run()` with `scrub` the scrub of every value its messages quote
+ * ({@link scrubbed}). `run` is synchronous: no other parse interleaves.
+ *
+ * @internal
+ */
+export function underScrub<R>(scrub: Scrub | undefined, run: () => R): R {
+  const before = replyScrub
+  replyScrub = scrub ?? noScrub
+  try {
+    return run()
+  } finally {
+    replyScrub = before
+  }
+}
+
+/** `s` scrubbed by the scrub of the reply being read — before a message cuts it. @internal */
+export function scrubbed(s: string): string {
+  return replyScrub(s)
+}
+
 /** A JSON value by its kind, for a message — never its content beyond a short scalar. */
 function describe(v: unknown): string {
   if (v instanceof RawNumber) return `number ${v.source.slice(0, 50)}`
@@ -587,6 +639,9 @@ function describe(v: unknown): string {
   if (v === undefined) return 'none'
   if (Array.isArray(v)) return 'an array'
   if (typeof v === 'object') return OneCDateTime.isOneCDateTime(v) ? `OneCDateTime ${String(v)}` : 'an object'
-  if (typeof v === 'string') return `string ${JSON.stringify(v.length > 50 ? `${v.slice(0, 50)}…` : v)}`
+  if (typeof v === 'string') {
+    const t = replyScrub(v)
+    return `string ${JSON.stringify(t.length > 50 ? `${t.slice(0, 50)}…` : t)}`
+  }
   return `${typeof v} ${String(v)}`
 }

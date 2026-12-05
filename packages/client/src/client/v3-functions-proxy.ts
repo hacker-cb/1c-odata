@@ -5,7 +5,7 @@ import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
 import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { NOMETADATA_JSON, qp } from '../url-builder.js'
-import { type ODataV3Client, schemaView } from './v3-client.js'
+import { type ODataV3Client, readReply, schemaView } from './v3-client.js'
 
 /**
  * Build the two-level Proxy that backs `client.functions.<EntitySet>.<Func>(args)`.
@@ -59,7 +59,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                   // A write function of an entity: its set must be one the schema holds, as for every write.
                   requireSetSchema(at.metadataIndex, entitySet, at.loadedAt)
                   const raw = await client.transportPost(url, undefined, {}, entitySet)
-                  refuseErrorBody(raw.body, `Expected a successful ${funcName}()`)
+                  refuseErrorBody(raw.body, `Expected a successful ${funcName}()`, raw.scrub)
                   return undefined
                 }
                 // The rows are of the function's own type (`MetadataIndex.functions`, #300), read in the format
@@ -77,7 +77,9 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 // FIs (Balance, Turnovers, SliceLast, …) return collections
                 // wrapped in `{ value: [...] }`. Scalar-returning read FIs
                 // are out of scope here — a follow-up may add a separate path.
-                const parsed = parseV3Collection<unknown>(raw.body, parseOptsFor(at, path))
+                const { value: parsed } = await readReply(client, at, path, raw.scrub, (view) =>
+                  parseV3Collection<unknown>(raw.body, parseOptsFor(view, path, raw.scrub)),
+                )
                 return parsed.value
               }
             },

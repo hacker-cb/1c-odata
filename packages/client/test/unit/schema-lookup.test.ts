@@ -5,7 +5,7 @@
 // write and in the filter DSL, treats the name as one the index does not hold —
 // since 0.14 (#367) a request refused, a reply a ParseError, never a read without
 // a schema.
-import { BasicAuth, InvalidArgumentError, ParseError } from '@1c-odata/client'
+import { BasicAuth, InvalidArgumentError } from '@1c-odata/client'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { MetadataError } from '../../src/errors.js'
@@ -158,10 +158,10 @@ describe('an index that names an inherited key refuses, not with a TypeError (#3
     const body = JSON.stringify({ value: [entity] })
     const opts = { serverTimezone: 'UTC', metadataIndex: index, typeHint: 'constructor' }
     expect(() => parseV3Collection<Record<string, unknown>>(body, opts)).toThrow(
-      new ParseError('Field value[0]: no schema for its type constructor'),
+      expect.objectContaining({ name: 'ParseError', message: 'Field value[0]: no schema for its type constructor' }),
     )
     expect(() => parseV3Single(JSON.stringify(entity), opts)).toThrow(
-      new ParseError('The reply: no schema for its type constructor'),
+      expect.objectContaining({ name: 'ParseError', message: 'The reply: no schema for its type constructor' }),
     )
   })
 
@@ -172,10 +172,16 @@ describe('an index that names an inherited key refuses, not with a TypeError (#3
         parseOptsFor({ ...client, metadataIndex: index }, 'Catalog_X'),
       ).value
     expect(() => read({ Битые: [{ Сумма: '1' }] })).toThrow(
-      new ParseError('Field value[0].Битые[0]: no schema for its type StandardODATA.constructor'),
+      expect.objectContaining({
+        name: 'ParseError',
+        message: 'Field value[0].Битые[0]: no schema for its type StandardODATA.constructor',
+      }),
     )
     expect(() => read({ Вложенный: { Сумма: '2' } })).toThrow(
-      new ParseError('Field value[0].Вложенный: no schema for its type StandardODATA.toString'),
+      expect.objectContaining({
+        name: 'ParseError',
+        message: 'Field value[0].Вложенный: no schema for its type StandardODATA.toString',
+      }),
     )
     const [r] = read({ Сумма: '7', Товары: [{ Сумма: '3' }] })
     expect(r?.Сумма).toBe(7)

@@ -1,6 +1,6 @@
 // packages/client/src/register.ts
 import type { RequestOptions } from './client/options.js'
-import { type ODataV3Client, schemaView } from './client/v3-client.js'
+import { type ODataV3Client, readReply, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
 import { buildFunctionUrl } from './functions.js'
@@ -537,15 +537,25 @@ export class RegisterHelper<T> {
     const format = readFormat(index, schema, { select: params.select })
     // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
     if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
-    const rows = async (call: RequestOptions): Promise<R[]> =>
-      parseV3Collection<R>(
-        (await this.client.transportGet(withParams(fiUrl, params.page), call, format)).body,
-        // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding.
-        parseOptsFor(at, path),
-      ).value
+    const rows = async (call: RequestOptions): Promise<R[]> => {
+      const raw = await this.client.transportGet(withParams(fiUrl, params.page), call, format)
+      // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding — save one this
+      // reply asks for (a field the schema does not declare), read again by it (#370).
+      const { value } = await readReply(
+        this.client,
+        at,
+        path,
+        raw.scrub,
+        (view) => parseV3Collection<R>(raw.body, parseOptsFor(view, path, raw.scrub)),
+        { signal: call.signal },
+      )
+      return value.value
+    }
     if (count !== true) return rows(reqOpts)
-    const total = async (call: RequestOptions): Promise<number> =>
-      parseV3Count((await this.client.transportGet(withParams(countUrl(fiUrl), params.count), call)).body)
+    const total = async (call: RequestOptions): Promise<number> => {
+      const raw = await this.client.transportGet(withParams(countUrl(fiUrl), params.count), call)
+      return parseV3Count(raw.body, raw.scrub)
+    }
     // One failing aborts the other rather than leave it loading a page no one reads.
     const sibling = new AbortController()
     const signal = reqOpts.signal !== undefined ? AbortSignal.any([reqOpts.signal, sibling.signal]) : sibling.signal

@@ -22,7 +22,9 @@ export type {
   InvalidArgumentErrorOptions,
   ODataErrorBody,
   ODataErrorOptions,
+  ParseErrorOptions,
   RequestContext,
+  SchemaMismatchErrorOptions,
   SchemaNamePlace,
   TimeoutErrorOptions,
   UnknownSchemaNameErrorOptions,
@@ -37,6 +39,7 @@ export {
   ODataError,
   ParseError,
   PermissionError,
+  SchemaMismatchError,
   TimeoutError,
   UnknownSchemaNameError,
 } from './errors.js'

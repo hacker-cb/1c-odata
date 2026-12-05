@@ -224,11 +224,17 @@ describe('parser — <P>_Expanded read with the type its row names (#302)', () =
     const [a, b] = rows({
       value: [
         { Контрагент_Type: 'StandardODATA.Catalog_Контрагенты', Контрагент_Expanded: { Код: '1' } },
-        { Контрагент_Type: 'StandardODATA.Document_Договор', Контрагент_Expanded: { Номер: '2', Код: '3' } },
+        { Контрагент_Type: 'StandardODATA.Document_Договор', Контрагент_Expanded: { Номер: '2' } },
       ],
     })
     expect(a?.Контрагент_Expanded).toEqual({ Код: 1 })
-    expect(b?.Контрагент_Expanded).toEqual({ Номер: 2, Код: '3' })
+    expect(b?.Контрагент_Expanded).toEqual({ Номер: 2 })
+    // A field Document_Договор's schema does not declare is outside it — never read by another row's type (#370).
+    expect(() =>
+      rows({
+        value: [{ Контрагент_Type: 'StandardODATA.Document_Договор', Контрагент_Expanded: { Номер: '2', Код: '3' } }],
+      }),
+    ).toThrow(expect.objectContaining({ fields: ['value[0].Контрагент_Expanded.Код'] }))
   })
 
   it('a ParseError naming the field, never a value read without its schema, with no <P>_Type, an empty one, or one the index does not hold (#367)', () => {
@@ -254,7 +260,10 @@ describe('parser — <P>_Expanded read with the type its row names (#302)', () =
     ] as const) {
       const read = () => rows({ value: [{ ...named, Контрагент_Expanded: { Код: '1x' } }] })
       expect(read).toThrow(ParseError)
-      expect(read).toThrow(typeof message === 'string' ? new ParseError(message) : message)
+      // A ParseError — the departures from the schema a SchemaGapError, its subclass (#370).
+      expect(read).toThrow(
+        typeof message === 'string' ? expect.objectContaining({ name: 'ParseError', message }) : message,
+      )
     }
     // A null entity needs no schema.
     expect(rows({ value: [{ Контрагент_Expanded: null }] })[0]?.Контрагент_Expanded).toBeNull()
@@ -276,7 +285,12 @@ describe('parser — <P>_Expanded read with the type its row names (#302)', () =
         { serverTimezone: TZ, typeHint: 'Catalog_Ключи', metadataIndex: withNav },
       )
     // Its target the index does not hold: a ParseError naming that target, not a read by `Контрагент_Type`.
-    expect(read).toThrow(new ParseError('Field value[0].Контрагент_Expanded: no schema for its type Catalog_Нет'))
+    expect(read).toThrow(
+      expect.objectContaining({
+        name: 'ParseError',
+        message: 'Field value[0].Контрагент_Expanded: no schema for its type Catalog_Нет',
+      }),
+    )
   })
 })
 
@@ -313,7 +327,7 @@ describe('a query through a composite reference (#302)', () => {
             {
               Ref_Key: g,
               Контрагент_Type: 'StandardODATA.Document_Договор',
-              Контрагент_Expanded: { Ref_Key: g, Номер: '17', Код: 'Д-1' },
+              Контрагент_Expanded: { Ref_Key: g, Номер: '17' },
             },
           ],
         })
@@ -334,8 +348,8 @@ describe('a query through a composite reference (#302)', () => {
     expect(url).toContain(`$format=${MINIMALMETADATA_JSON}`)
     expect(accept).toBe(MINIMALMETADATA_JSON)
     expect(r.value[0]?.Контрагент_Expanded).toEqual({ Код: 42, Скан: { contentType: 'image/png', base64Data: 'eA==' } })
-    // Document_Договор's own schema: `Номер` an Int64, `Код` (not in it) as sent — no ParseError on 'Д-1'.
-    expect(r.value[1]?.Контрагент_Expanded).toEqual({ Ref_Key: g, Номер: 17, Код: 'Д-1' })
+    // Document_Договор's own schema: `Номер` an Int64 — never read by the `$expand`'s type.
+    expect(r.value[1]?.Контрагент_Expanded).toEqual({ Ref_Key: g, Номер: 17 })
   })
 
   it('count() sends the same $select as get(), <P>_Type included — it counts the rows get() returns', async () => {

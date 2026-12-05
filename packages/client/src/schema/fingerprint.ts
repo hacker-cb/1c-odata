@@ -10,8 +10,9 @@ import type { MetadataIndex } from '../validate.js'
  * stored schema reads as a miss.
  *
  * 2 (0.14): the index holds no `shape` — the data shape is the client's.
+ * 3 (0.14): a `_Turnover` row's correspondence (`BalancedAccount`, `<X>Balanced`) is a navigation.
  */
-export const INDEX_FORMAT_VERSION = 2
+export const INDEX_FORMAT_VERSION = 3
 
 /**
  * The fingerprint of a schema: SHA-256 (lower-case hex, 64 characters) of

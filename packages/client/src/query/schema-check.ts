@@ -237,7 +237,7 @@ function checkPath(
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i] as string
     if (i === segments.length - 1) {
-      if (!endsWell(cursor.at, segment, walk, cursor.rows))
+      if (!endsWell(cursor.at, segment, walk, cursor.rows, cursor.owner))
         throw fail(segment, ending(walk), levelNames(cursor.at, walk))
       return
     }
@@ -319,9 +319,12 @@ const PRESENTATION = '____Presentation'
  * Whether `segment` is a presentation field of `at`, which 1С reads in a
  * `$select` but `$metadata` leaves out (docs 17.4, «____Presentation»): the
  * entity's own `Presentation`, `*____Presentation` (every field's), or
- * `<field>____Presentation` of a field or navigation `at` holds.
+ * `<field>____Presentation` of a field or navigation `at` holds. The parser
+ * reads a reply's presentation fields by the same rule (#370).
+ *
+ * @internal
  */
-function presentation(at: EntitySchema, segment: string): boolean {
+export function presentation(at: EntitySchema, segment: string): boolean {
   if (segment === 'Presentation' || segment === `*${PRESENTATION}`) return true
   if (!segment.endsWith(PRESENTATION)) return false
   const base = segment.slice(0, -PRESENTATION.length)
@@ -334,7 +337,7 @@ function presentation(at: EntitySchema, segment: string): boolean {
 }
 
 /** Whether `segment` may end a path of `walk` at `at`. */
-function endsWell(at: EntitySchema, segment: string, walk: Walk, rows = false): boolean {
+function endsWell(at: EntitySchema, segment: string, walk: Walk, rows = false, owner?: string): boolean {
   const property = Object.hasOwn(at.properties, segment)
   const navigation = at.navigation !== undefined && Object.hasOwn(at.navigation, segment)
   // A tabular part — a collection of a type, never of primitives (`Collection(Edm.String)`), which has no rows.
@@ -351,7 +354,9 @@ function endsWell(at: EntitySchema, segment: string, walk: Walk, rows = false): 
         (!rows && presentation(at, segment))
       )
     case '$expand':
-      return segment === '*' || navigation || collection || isCompositeReference(at, segment)
+      // `*` expands a subconto type too, which the schema cannot read (#370): refused where the level has one.
+      if (segment === '*') return subcontoKeys(owner, at).length === 0
+      return navigation || collection || isCompositeReference(at, segment)
     case 'collection':
       return collection
     default:
@@ -433,6 +438,7 @@ function unknownName(index: MetadataIndex, given: number | undefined, u: Unknown
   const message =
     head +
     (suggestions.length > 0 ? `. Similar: ${suggestions.join(', ')}` : '') +
+    subcontoHint(index, u) +
     '. A name the base gained since the schema was loaded is known after SchemaSource.refresh(), or a restart'
   return new UnknownSchemaNameError(message, {
     entitySet: u.entitySet,
@@ -442,6 +448,40 @@ function unknownName(index: MetadataIndex, given: number | undefined, u: Unknown
     owner: u.owner,
     suggestions,
     schemaLoadedAt: loadedAt,
+  })
+}
+
+/**
+ * The hint for a subconto type expanded on an accounting register's `ExtDimensions` / `RecordsWithExtDimensions`
+ * row — `Type`, `ExtDimensionType{Dr,Cr}N` (#370), or `*`, which expands them too: 1С expands it, but its EDMX
+ * links no subconto type to the row, so the schema cannot read it. Only where the row has the name's `_Key` and
+ * no navigation of it; `''` otherwise.
+ */
+function subcontoHint(index: MetadataIndex, u: UnknownName): string {
+  if (u.place !== '$expand' && u.place !== '$select') return ''
+  const owner = schemaOfType(index, u.owner)
+  if (owner === undefined) return ''
+  const keys = subcontoKeys(u.owner, owner)
+  const read = (names: string[]) =>
+    `select ${names.map((k) => JSON.stringify(k)).join(', ')} and read the ChartOfCharacteristicTypes_* set of the subconto types by ${names.length > 1 ? 'them' : 'it'}`
+  if (u.segment === '*' && u.place === '$expand' && keys.length > 0) {
+    return `; "*" expands the subconto type ${keys.map((k) => JSON.stringify(k.slice(0, -'_Key'.length))).join(', ')} too, which 1С's EDMX links no type to: name the navigations to expand instead, and ${read(keys)}`
+  }
+  if (!keys.includes(`${u.segment}_Key`)) return ''
+  return `; a subconto type is not expanded — 1С's EDMX links no type to ${JSON.stringify(u.segment)}: ${read([`${u.segment}_Key`])}`
+}
+
+/**
+ * The subconto-type keys of an accounting register's subconto row — `ExtDimensions`' `Type_Key`,
+ * `RecordsWithExtDimensions`' `ExtDimensionType{Dr,Cr}N_Key` — with no navigation of their name; none of any other
+ * type, a field of such a name being its own data there.
+ */
+function subcontoKeys(typeName: string | undefined, at: EntitySchema): string[] {
+  if (typeName === undefined || !/^AccountingRegister_.+_(?:ExtDimensions|RecordsWithExtDimensions)$/.test(typeName))
+    return []
+  return Object.keys(at.properties).filter((k) => {
+    const m = /^(Type|ExtDimensionType(?:Dr|Cr)?\d*)_Key$/.exec(k)
+    return m !== null && !(at.navigation !== undefined && Object.hasOwn(at.navigation, m[1] as string))
   })
 }
 

@@ -14,6 +14,14 @@ export interface RawResponse {
   headers: Record<string, string>
   body: string
   durationMs: number
+  /**
+   * The scrub for the credentials this request carried — read off its
+   * `Authorization` as sent, after `beforeRequest` — for whatever quotes the
+   * body later: an error of the reply's parse (#364). Never in a hook's event.
+   *
+   * @internal
+   */
+  scrub?: Scrub
 }
 
 /**
@@ -847,7 +855,7 @@ export async function request(
       return await awaitOnError(() => callOpts.hooks?.onError?.(event, err), err, signal, callController, trace)
     }
 
-    return { status: response.status, statusText: response.statusText, headers, body, durationMs }
+    return { status: response.status, statusText: response.statusText, headers, body, durationMs, scrub }
   } finally {
     if (timeoutId) clearTimeout(timeoutId)
   }

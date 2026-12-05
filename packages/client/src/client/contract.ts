@@ -1,4 +1,5 @@
 import type { DataShape } from '../connection.js'
+import type { Scrub } from '../http/secrets.js'
 import type { MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
 
@@ -26,13 +27,13 @@ export interface TransportClient {
     callOpts: RequestOptions,
     accept?: string,
     extraHeaders?: Record<string, string>,
-  ): Promise<{ body: string; status: number }>
+  ): Promise<{ body: string; status: number; scrub?: Scrub | undefined }>
   transportPatch(
     url: string,
     body: unknown,
     callOpts: RequestOptions,
     entitySet: string,
     extraHeaders?: Record<string, string>,
-  ): Promise<{ body: string; status: number }>
+  ): Promise<{ body: string; status: number; scrub?: Scrub | undefined }>
   transportStream(url: string, callOpts: RequestOptions): Promise<Response>
 }

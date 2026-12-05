@@ -7,7 +7,7 @@ import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import type { RequestOptions } from './options.js'
-import { type ODataV3Client, type SchemaView, schemaView } from './v3-client.js'
+import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
 
 /**
  * V3-aware QueryBuilder subclass. Adds terminal methods (get/raw/count/stream).
@@ -46,10 +46,33 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * @internal
    */
   async _getAt(at: SchemaView, opts: RequestOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
+    return (await this._readAt(at, opts)).value
+  }
+
+  /**
+   * `_getAt`, with the view the reply was read by — `at`, or the snapshot a
+   * refresh for this reply brought (`readReply`, #370), which a stream's next
+   * page is built by. `offset` — a stream page's `$skip`, put on a
+   * `SchemaMismatchError`.
+   *
+   * @internal
+   */
+  async _readAt(
+    at: SchemaView,
+    opts: RequestOptions,
+    offset?: number,
+  ): Promise<{ value: { odataMetadata: string; value: T[]; count?: number }; at: SchemaView }> {
     const { select, format } = queryWire(at, this)
     const url = buildV3CollectionUrl(this.client.baseUrl, this, format, select)
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Collection<T>(raw.body, parseOptsFor(at, this.entitySet))
+    return readReply(
+      this.client,
+      at,
+      this.entitySet,
+      raw.scrub,
+      (view) => parseV3Collection<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
+      { offset, signal: opts.signal },
+    )
   }
 
   /** Escape hatch — return native `Response` without parsing. */
@@ -81,7 +104,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       wireSelect(index, schema, this.state.select, this.state.expand),
     )
     const raw = await this.client.transportGet(url, opts)
-    return parseV3Count(raw.body)
+    return parseV3Count(raw.body, raw.scrub)
   }
 
   /**
@@ -99,7 +122,12 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * Per-page timeout via `opts.timeout`; total budget via `opts.signal`.
    *
    * Every page is built and read by the schema the client held at the first
-   * `.next()`: a refresh landing mid-stream reaches the next stream, not this one.
+   * `.next()`: a refresh landing mid-stream reaches the next stream, not this one
+   * — save one a page's own reply asked for (a field the schema did not
+   * declare, read again by the refreshed schema, #370): the pages after it are
+   * built and read by that one. A page whose reply the refresh did not settle
+   * ends the stream with a `SchemaMismatchError` carrying the page's `offset`
+   * (its `$skip`); the pages before it were handed out.
    *
    * @throws {InvalidArgumentError} on first `.next()` if `opts.pageSize` is not a positive integer.
    */
@@ -114,9 +142,10 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
     let yielded = 0
     let offset = userSkip
-    // One snapshot of the schema for the whole stream: every page is built and read by it, so a refresh landing
-    // mid-stream neither stops it nor reads its pages two ways.
-    const at = schemaView(this.client)
+    // One snapshot of the schema for the stream: every page is built and read by it, so a refresh landing
+    // mid-stream neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
+    // schema did not declare, #370): the pages after it are built and read by that one.
+    let at = schemaView(this.client)
 
     while (true) {
       const remaining = userTop !== undefined ? userTop - yielded : undefined
@@ -124,15 +153,21 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
 
       const thisPageSize = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize
 
-      const page = await new V3QueryBuilder<T>(this.entitySet, this.client)
+      const read = await new V3QueryBuilder<T>(this.entitySet, this.client)
         ._cloneState(this)
         .top(thisPageSize)
         .skip(offset)
-        ._getAt(at, {
-          ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-          ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
-          ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
-        })
+        ._readAt(
+          at,
+          {
+            ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+            ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
+            ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
+          },
+          offset,
+        )
+      const page = read.value
+      at = read.at
 
       if (page.value.length === 0) return
       for (const item of page.value) {

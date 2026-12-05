@@ -10,6 +10,8 @@
  *   structured `argument` and `received` fields when applicable.
  */
 
+import type { EntityKey } from './url-builder.js'
+
 /**
  * Wire-level OData error body — common shape across JSON `odata.error` and XML
  * `<m:error>` responses. See spec §2.4 (errors) + §2.5.
@@ -194,13 +196,53 @@ export class TimeoutError extends ODataError {
 }
 
 /**
+ * Options of {@link ParseError}.
+ * @public
+ */
+export interface ParseErrorOptions extends ODataErrorOptions {
+  /** The reply is of a write 1С accepted (#370): see {@link ParseError.written}. */
+  written?: boolean
+  /** The key of the entity written, where it is known: see {@link ParseError.entityKey}. */
+  entityKey?: EntityKey | undefined
+}
+
+/**
  * HTTP **response** body could not be parsed (invalid JSON / malformed XML in a
- * server reply). For failures loading or parsing schema metadata — a cached
- * index or an EDMX `$metadata` document — see `MetadataError`.
+ * server reply), or does not fit the type its schema declares. For failures
+ * loading or parsing schema metadata — a cached index or an EDMX `$metadata`
+ * document — see `MetadataError`.
+ *
+ * The reply of a write 1С accepted — `create()`, `patch()`, `put()` answered
+ * with the entity — that the client fails to read is this error with
+ * `written: true`: the write was made, only its reply is lost. Do not repeat
+ * it (a repeated `create()` makes a second entity): read the entity again by
+ * `entityKey` — after the schema source's `refresh()` where the error is a
+ * {@link SchemaMismatchError} (`createClient`'s source; a client given its
+ * index alone needs a rebuilt index).
  * @public
  */
 export class ParseError extends ODataError {
-  override readonly name = 'ParseError'
+  // `string`, not the literal: `SchemaMismatchError` extends it under its own name.
+  override readonly name: string = 'ParseError'
+  /**
+   * `true` where the reply is of a write 1С accepted (`create()` / `patch()` /
+   * `put()`): the write was made — do not repeat it. `false` for a read, and
+   * for an `odata.error` envelope a 2xx carried — 1С refusing the write.
+   */
+  readonly written: boolean
+  /**
+   * The key of the entity a write with `written: true` made or changed — the
+   * call's own for `patch()` / `put()`, the reply's `Ref_Key` for `create()`
+   * where the schema declares it an `Edm.Guid` and the reply carries one;
+   * `undefined` otherwise.
+   */
+  readonly entityKey: EntityKey | undefined
+
+  constructor(message: string, opts: ParseErrorOptions = {}) {
+    super(message, opts)
+    this.written = opts.written === true
+    this.entityKey = opts.entityKey
+  }
 }
 
 /**
@@ -310,5 +352,88 @@ export class UnknownSchemaNameError extends InvalidArgumentError {
     this.owner = opts.owner
     this.suggestions = Object.freeze([...opts.suggestions])
     this.schemaLoadedAt = opts.schemaLoadedAt
+  }
+}
+
+/**
+ * Options of {@link SchemaMismatchError}.
+ *
+ * @public
+ */
+export interface SchemaMismatchErrorOptions extends ParseErrorOptions {
+  entitySet: string
+  fields: readonly string[]
+  fingerprint: string
+  offset?: number | undefined
+}
+
+/**
+ * A reply of 1С that does not fit the schema the client reads by — a data
+ * field the schema does not declare (the base gained it since the schema was
+ * loaded), or a value whose JSON type does not fit its field's declared type
+ * (the base changed it) — that refreshing the schema did not settle. The client
+ * refreshed its schema source once for the reply (`SchemaSource.refresh` with
+ * `ifOlderThan: refreshWindow`) and read the same reply again by the new
+ * schema; the field is still not there, or the refresh failed (`cause` — its
+ * error), was skipped inside the window, or the client has no source to
+ * refresh (built with its index alone). Protocol keys are never data fields:
+ * `odata.*`, `…@…`, a composite reference's `<P>_Expanded`, the presentation
+ * fields `Presentation` / `<P>____Presentation`.
+ *
+ * Its message, as every error quoting a reply, has the request's credentials
+ * scrubbed.
+ *
+ * @public
+ */
+export class SchemaMismatchError extends ParseError {
+  override readonly name: string = 'SchemaMismatchError'
+  /** The path the reply came from — an entity set, or a virtual table `<Set>/<Function>(…)`. */
+  readonly entitySet: string
+  /**
+   * The fields of the reply that do not fit, by their path in it
+   * (`value[3].Товары[0].НовоеПоле`).
+   */
+  readonly fields: readonly string[]
+  /** The fingerprint (`SchemaFingerprint.index`) of the schema the reply was last read against. */
+  readonly fingerprint: string
+  /**
+   * In `stream()` / `pages()`: the `$skip` of the page whose reply did not fit
+   * — the pages before it were handed out; `undefined` elsewhere.
+   */
+  readonly offset: number | undefined
+
+  constructor(message: string, opts: SchemaMismatchErrorOptions) {
+    super(message, opts)
+    this.entitySet = opts.entitySet
+    this.fields = Object.freeze([...opts.fields])
+    this.fingerprint = opts.fingerprint
+    this.offset = opts.offset
+  }
+}
+
+/**
+ * A reply that departs from the schema it is read by — fields outside it, a
+ * value of another JSON type than its field's — as the parser finds it: the
+ * client turns it into an attempt to refresh the schema and, failing that, a
+ * {@link SchemaMismatchError}. A `ParseError` to any other caller.
+ *
+ * @internal
+ */
+export class SchemaGapError extends ParseError {
+  /** The fields that do not fit, by their path in the reply. */
+  readonly fields: readonly string[]
+  /**
+   * A value of the right JSON type in a form its declared type does not take
+   * (a GUID field's string that is no GUID): a type change, or a corrupt value.
+   * A refresh is tried; where it does not settle the reply, the value is corrupt
+   * — a plain `ParseError`, not a `SchemaMismatchError`.
+   */
+  readonly soft: boolean
+
+  constructor(message: string, fields: readonly string[], opts: ODataErrorOptions & { soft?: boolean } = {}) {
+    const { soft, ...rest } = opts
+    super(message, rest)
+    this.fields = Object.freeze([...fields])
+    this.soft = soft === true
   }
 }

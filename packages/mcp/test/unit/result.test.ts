@@ -1,3 +1,4 @@
+import { SchemaMismatchError } from '@1c-odata/client'
 import { describe, expect, it } from 'vitest'
 import { toolResult } from '../../src/tools/_result.js'
 
@@ -26,5 +27,17 @@ describe('toolResult', () => {
     })
     expect(r.isError).toBe(true)
     expect(text(r)).toBe('connect http://***@host failed')
+  })
+
+  it('tells a reply departing from the schema to refresh_metadata (#370)', async () => {
+    const r = await toolResult(async () => {
+      throw new SchemaMismatchError('The reply carries fields the schema does not declare: value[0].Новое', {
+        entitySet: 'Catalog_X',
+        fields: ['value[0].Новое'],
+        fingerprint: 'f',
+      })
+    })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/value\[0\]\.Новое.*run refresh_metadata for this connection, then call again$/)
   })
 })

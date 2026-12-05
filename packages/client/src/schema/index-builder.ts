@@ -168,12 +168,13 @@ function buildFunctions(
  * row holds the one `Account_Key` and 1С expands `Account` there (#330): such a
  * row gets `<X>` where the record type declares both `<X>Dr` and `<X>Cr`, they
  * lead to the same target, and it has no `<X>_Key` of its own (whose `<X>` the
- * index leaves out where its target is not held — the pair never stands in). Nothing is derived from a name beyond those two
- * forms — the name `<X>` is the row's own `<X>_Key`, the pair a declaration —
- * so the `_Turnover` row's `BalancedAccount_Key` / `<X>Balanced_Key` and the
- * subconto tables' `Type_Key` / `ExtDimensionType…_Key` get none (no record
- * type declares `BalancedAccountDr`, nor a navigation to a subconto type): an
- * entity expanded under such a name is a field outside the schema. A row type two registers return,
+ * index leaves out where its target is not held — the pair never stands in). The correspondence of an
+ * accounting register's `Turnovers` row — `BalancedAccount_Key` beside the navigation `Account`,
+ * `<X>Balanced_Key` beside `<X>` — gets that dimension's target (#370; 1С expands it so, checked live); no other
+ * row's field of such a name does. Nothing else is derived from a name: the
+ * subconto tables' `Type_Key` / `ExtDimensionType…_Key` get none — the EDMX links no subconto type to the row
+ * (the chart of accounts' `ExtDimensionTypes` row is a ComplexType with no navigation): an entity expanded under
+ * such a name has no schema, and the request is refused before it goes. A row type two registers return,
  * whose registers would give it different navigations, gets none (1С declares
  * no such type).
  */
@@ -189,9 +190,11 @@ function rowNavigations(
     const record = Object.hasOwn(schemas, recordType) ? schemas[recordType] : undefined
     const declared = record?.navigation ?? {}
     const recordProperties = record?.properties ?? {}
-    for (const { type } of Object.values(fns)) {
+    for (const [fn, { type }] of Object.entries(fns)) {
       if (!complexNames.has(type) || !Object.hasOwn(schemas, type)) continue
-      const navigation = rowNavigation(schemas[type] as EntitySchema, declared, recordProperties)
+      // The correspondence is an accounting register's turnovers' alone (#370).
+      const turnovers = set.startsWith('AccountingRegister_') && fn === 'Turnovers'
+      const navigation = rowNavigation(schemas[type] as EntitySchema, declared, recordProperties, turnovers)
       const before = found.get(type)
       if (before === undefined) found.set(type, navigation)
       else if (before !== null && JSON.stringify(before) !== JSON.stringify(navigation)) found.set(type, null)
@@ -230,6 +233,7 @@ function rowNavigation(
   row: EntitySchema,
   declared: Record<string, NavigationSchema>,
   recordProperties: Record<string, unknown>,
+  turnovers: boolean,
 ): Record<string, NavigationSchema> {
   const navigation: Record<string, NavigationSchema> = {}
   for (const name of Object.keys(row.properties)) {
@@ -243,7 +247,36 @@ function rowNavigation(
         : sidedNavigation(declared, base)
     if (found !== undefined) setOwn(navigation, base, found as NavigationSchema)
   }
+  if (turnovers) addCorrespondence(row, navigation)
   return navigation
+}
+
+/**
+ * The correspondence an accounting register's `Turnovers` row carries (#370), added to its `navigation`:
+ * `BalancedAccount` the target of `Account`, `<X>Balanced` that of `<X>`.
+ */
+function addCorrespondence(row: EntitySchema, navigation: Record<string, NavigationSchema>): void {
+  // `BalancedAccount_Key` beside `Account_Key`, `<X>Balanced_Key` beside `<X>_Key` — 1С expands it as it expands the
+  // dimension itself (checked live, БП 3.0 `Хозрасчетный/Turnovers`): the same target, where the row has that
+  // dimension's navigation and the key is an `Edm.Guid` and no property of the name stands beside it.
+  for (const [name, prop] of Object.entries(row.properties)) {
+    if (!name.endsWith('_Key') || prop.type !== 'Edm.Guid') continue
+    const base = name.slice(0, -'_Key'.length)
+    if (Object.hasOwn(row.properties, base) || Object.hasOwn(navigation, base)) continue
+    const dimension = correspondenceOf(base)
+    if (dimension !== undefined && Object.hasOwn(navigation, dimension)) {
+      setOwn(navigation, base, navigation[dimension] as NavigationSchema)
+    }
+  }
+}
+
+/**
+ * The dimension a correspondence field of a `Turnovers` row stands for — `BalancedAccount` → `Account`,
+ * `<X>Balanced` → `<X>` (1С's names of the corresponding account and dimensions) — else `undefined`.
+ */
+function correspondenceOf(base: string): string | undefined {
+  if (base === 'BalancedAccount') return 'Account'
+  return base.endsWith('Balanced') && base.length > 'Balanced'.length ? base.slice(0, -'Balanced'.length) : undefined
 }
 
 /** `<base>Dr` of `declared` where `<base>Cr` is declared too and leads to the same target; otherwise none. */

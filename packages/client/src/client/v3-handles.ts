@@ -8,12 +8,13 @@ import { OneCDateTime } from '../one-c-datetime.js'
 import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
-import { dateTime } from '../scalars.js'
+import { dateTime, GUID_RE } from '../scalars.js'
+import { schemaOfSet } from '../schema-lookup.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment } from '../url-builder.js'
-import type { EntitySchema } from '../validate.js'
+import type { EntitySchema, MetadataIndex } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
 import type { MutationOptions, RequestOptions } from './options.js'
-import { type ODataV3Client, type SchemaView, schemaView } from './v3-client.js'
+import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
 
 /**
  * V3 entity-set-level handle. Currently exposes only `.create(body)` (POST to set).
@@ -54,7 +55,16 @@ export class V3EntitySetHandle<T> {
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
     const format = entityFormat(at, this.entitySet)
     const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
+    // 1С made the entity: an error reading its reply says so, with the `Ref_Key` the reply names (#370).
+    const { value } = await readReply(
+      this.client,
+      at,
+      this.entitySet,
+      raw.scrub,
+      (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
+      { signal: opts.signal, written: { key: () => createdKey(raw.body, at.metadataIndex, this.entitySet) } },
+    )
+    return value
   }
 }
 
@@ -134,7 +144,15 @@ export class V3EntityHandle<T> {
       format,
     )
     const raw = await this.client.transportGet(url, opts, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
+    const { value } = await readReply(
+      this.client,
+      at,
+      this.entitySet,
+      raw.scrub,
+      (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
+      { signal: opts.signal },
+    )
+    return value
   }
 
   /** Partial update via PATCH. Returns the full updated entity. */
@@ -161,7 +179,17 @@ export class V3EntityHandle<T> {
         ? opts
         : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
     const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
+    // 1С made the change: an error reading its reply says so, with the call's key (#370). The signal is the one
+    // the write went with — read once, before the expectVersion check.
+    const { value } = await readReply(
+      this.client,
+      at,
+      this.entitySet,
+      raw.scrub,
+      (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
+      { signal: writeOpts.signal, written: { key: () => key } },
+    )
+    return value
   }
 
   /** Full replacement via PUT. Returns the full updated entity. */
@@ -188,7 +216,17 @@ export class V3EntityHandle<T> {
         ? opts
         : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
     const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
-    return parseV3Single<T>(raw.body, parseOptsFor(at, this.entitySet))
+    // 1С made the change: an error reading its reply says so, with the call's key (#370). The signal is the one
+    // the write went with — read once, before the expectVersion check.
+    const { value } = await readReply(
+      this.client,
+      at,
+      this.entitySet,
+      raw.scrub,
+      (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
+      { signal: writeOpts.signal, written: { key: () => key } },
+    )
+    return value
   }
 
   /** Physical DELETE. Returns void on 204. */
@@ -205,7 +243,7 @@ export class V3EntityHandle<T> {
         ? opts
         : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
     const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, headers)
-    refuseErrorBody(raw.body, 'Expected a successful delete')
+    refuseErrorBody(raw.body, 'Expected a successful delete', raw.scrub)
   }
 
   /** PATCH `DeletionMark: true`. NOT cascading (one-record flag flip). */
@@ -277,7 +315,7 @@ export class V3DocumentHandle {
       this.client.serverTimezone,
     )
     const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
-    refuseErrorBody(raw.body, 'Expected a successful Post()')
+    refuseErrorBody(raw.body, 'Expected a successful Post()', raw.scrub)
   }
 
   /** Unpost (otmenit' provedenie) the document. URL: `<set>(<key>)/Unpost()`. */
@@ -292,7 +330,7 @@ export class V3DocumentHandle {
       this.client.serverTimezone,
     )
     const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
-    refuseErrorBody(raw.body, 'Expected a successful Unpost()')
+    refuseErrorBody(raw.body, 'Expected a successful Unpost()', raw.scrub)
   }
 }
 
@@ -318,4 +356,23 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
     if (key.toLowerCase() === lower) delete headers[key]
   }
   headers[name] = value
+}
+
+/**
+ * The key of the entity a `create()` made, as its reply names it — its
+ * `Ref_Key`, where the set's schema declares that field an `Edm.Guid` and the
+ * reply carries a GUID there; else `undefined` (the index holds no `<Key>` of a
+ * set: a record set's key is not read off its reply).
+ */
+function createdKey(body: string, index: MetadataIndex, entitySet: string): EntityKey | undefined {
+  if (schemaOfSet(index, entitySet)?.properties.Ref_Key?.type !== 'Edm.Guid') return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Object.hasOwn(parsed, 'Ref_Key')) return undefined
+  const ref: unknown = (parsed as Record<string, unknown>).Ref_Key
+  return typeof ref === 'string' && GUID_RE.test(ref) ? ref : undefined
 }
