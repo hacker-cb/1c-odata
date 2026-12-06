@@ -597,7 +597,8 @@ export async function removeConnection(input: {
  * paths — at the cost of one `$metadata` download a base, never two (#386):
  *
  * 1. **The password, always against 1С**: {@link verifyReachability} GETs the
- *    service root (KB, not the 10–15 MB `$metadata`). A wrong password fails
+ *    service root (0.7 MB on a base of 3 800 sets, not the 10–15 MB
+ *    `$metadata`). A wrong password fails
  *    here (`PermissionError`) and nothing is downloaded.
  * 2. **The schema, through `schemas`** — the source the connection's reads
  *    will use: the server's pool's, or one over the data directory's
@@ -692,7 +693,7 @@ export interface SchemaLoader {
  * classify auth-vs-network identically.
  *
  * Use this for periodic / on-demand HEALTH checks — on real bases the service root
- * is ~20× smaller than `$metadata` (KB–hundreds of KB vs 10–15 MB), so the probe is
+ * is ~20× smaller than `$metadata` (KB to under 1 MB — 0.7 MB on a base of 3 800 sets — vs 10–15 MB), so the probe is
  * far cheaper on the 1С server and stays well under a short timeout even on a slow
  * link. {@link verifyConnectivity} — before a base is saved — runs it, then loads
  * the schema where its source holds none; a schema it holds is not downloaded
@@ -733,13 +734,13 @@ export async function verifyReachability(input: {
       ? await request(config, callOpts)
       : await requestWithRetry(config, { ...callOpts, retry: input.retry })
   // A 2xx that is NOT an OData service document must not read as healthy (the health
-  // job would record `ok` for an invalid URL/credentials). The OData root is either a
-  // JSON object/array (`{…}` / `[…]`) or an Atom service document (`<service>` /
-  // `<app:service>`, optionally behind an XML declaration / comments). Accept ONLY
-  // those shapes — a whitelist, not "reject HTML": an HTML fragment like `<body>…` or
-  // a proxy's plain-text page (which a bare `startsWith('<')` would wave through) is
-  // rejected too. The message carries no auth keyword, so classifyProbe files it as
-  // `unreachable`.
+  // job would record `ok` for an invalid URL/credentials), nor as a password checked —
+  // where a schema is kept, the probe is all that checks it (#386). The OData root is
+  // either a JSON service document ({@link isJsonServiceDocument}) or an Atom one
+  // (`<service>` / `<app:service>`, optionally behind an XML declaration / comments).
+  // Accept ONLY those shapes — a whitelist: a gateway's 200 `{"error":…}`, an HTML
+  // fragment like `<body>…` or a proxy's plain-text page is rejected. The message
+  // carries no auth keyword, so classifyProbe files it as `unreachable`.
   const head = raw.body
     .replace(/^\uFEFF/, '')
     .trimStart()
@@ -747,7 +748,7 @@ export async function verifyReachability(input: {
     // that a long XML prolog / leading comments can't push <service> out of range.
     .slice(0, 8192)
     .toLowerCase()
-  const looksJson = head.startsWith('{') || head.startsWith('[')
+  const looksJson = head.startsWith('{') && isJsonServiceDocument(raw.body)
   const looksXmlServiceDoc =
     /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:service|app:service)\b/.test(head)
   if (!looksJson && !looksXmlServiceDoc) {
@@ -756,6 +757,35 @@ export async function verifyReachability(input: {
       { request: { method: 'GET', url: root } },
     )
   }
+}
+
+/**
+ * Whether `body` is an OData JSON service document: 1С's JSON light —
+ * `{"odata.metadata": …, "value": [{"name": …, "url": …}, …]}` (measured on the
+ * stand, 2026-12-06) — or verbose `{"d": {"EntitySets": ["…", …]}}`. Any other
+ * JSON — a gateway's error or sign-in object — is not.
+ */
+function isJsonServiceDocument(body: string): boolean {
+  let doc: unknown
+  try {
+    doc = JSON.parse(body.replace(/^\uFEFF/, ''))
+  } catch {
+    return false
+  }
+  if (!isRecord(doc)) return false
+  if (Array.isArray(doc.value)) {
+    return doc.value.every((e) => isRecord(e) && typeof e.name === 'string' && typeof e.url === 'string')
+  }
+  const verbose = doc.d
+  return (
+    isRecord(verbose) &&
+    Array.isArray(verbose.EntitySets) &&
+    verbose.EntitySets.every((name) => typeof name === 'string')
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 export interface SetLabelResult {

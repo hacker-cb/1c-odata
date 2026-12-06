@@ -138,7 +138,7 @@ value inlined or their own secret mechanism):
 ```
 
 **Checking a connection costs one download, not two.** `add` / `add_connection` and `set-credentials` /
-`set_credentials` check the credentials before saving them: a GET of the service root (KB, not the 10–15 MB
+`set_credentials` check the credentials before saving them: a GET of the service root (the list of the base's sets — 0.7 MB on a base of 3 800, not the 10–15 MB
 `$metadata`) checks the password against 1С — a wrong one is refused there, with nothing downloaded — then the
 base's schema is loaded into the data directory's `schemas/`, where the connection's first read takes it from
 (the server's memory, or the file a CLI `add` wrote) instead of downloading it again. Where a schema of that base

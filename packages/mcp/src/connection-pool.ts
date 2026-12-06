@@ -450,6 +450,15 @@ export class ConnectionPool implements ReadPool {
     void this.releaseUnused()
   }
 
+  /**
+   * Forget the schemas in memory no configured connection reads by — after a
+   * {@link loadSchema} whose change was then not saved (#386). Never failing:
+   * it only frees memory.
+   */
+  releaseUnusedSchemas(): Promise<void> {
+    return this.releaseUnused()
+  }
+
   /** {@link releaseSchemas} over the connections the source lists now — never failing: it only frees memory. */
   private async releaseUnused(): Promise<void> {
     try {

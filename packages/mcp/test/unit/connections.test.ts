@@ -38,10 +38,12 @@ vi.mock('@1c-odata/client/internal', async (orig) => {
   const actual = await orig<typeof import('@1c-odata/client/internal')>()
   return {
     ...actual,
-    request: vi.fn().mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{}', durationMs: 1 }),
+    request: vi
+      .fn()
+      .mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{"value":[]}', durationMs: 1 }),
     requestWithRetry: vi
       .fn()
-      .mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{}', durationMs: 1 }),
+      .mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{"value":[]}', durationMs: 1 }),
   }
 })
 
@@ -580,6 +582,27 @@ describe('verifyReachability', () => {
     await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
       /OData document/,
     )
+  })
+
+  it('accepts 1С’s JSON service document and a verbose one', async () => {
+    for (const body of [
+      '{"odata.metadata":"http://host/odata","value":[{"name":"Catalog_Валюты","url":"Catalog_Валюты"}]}',
+      '{"d":{"EntitySets":["Catalog_Валюты"]}}',
+    ]) {
+      vi.mocked(request).mockResolvedValueOnce({ status: 200, statusText: 'OK', headers: {}, body, durationMs: 1 })
+      await expect(
+        verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' }),
+      ).resolves.toBeUndefined()
+    }
+  })
+
+  it('rejects a 2xx JSON that is no service document — a gateway’s error or sign-in object (#386)', async () => {
+    for (const body of ['{"error":"unauthorized"}', '{"value":[{"message":"Login required"}]}', '[]', '{}']) {
+      vi.mocked(request).mockResolvedValueOnce({ status: 200, statusText: 'OK', headers: {}, body, durationMs: 1 })
+      await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
+        /OData document/,
+      )
+    }
   })
 
   it('rejects a 2xx non-JSON/non-XML body (proxy plain-text page) instead of reporting healthy', async () => {

@@ -7,7 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runAdd } from '../../src/commands/add.js'
 import { runSetCredentials } from '../../src/commands/set-credentials.js'
-import { loadConfig, schemaStoreDir } from '../../src/config.js'
+import { loadConfig, saveConfig, schemaStoreDir } from '../../src/config.js'
 import { ConnectionPool } from '../../src/connection-pool.js'
 import { upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
@@ -205,6 +205,27 @@ describe('a connection check costs one $metadata download, shared with the first
     await expect(one).rejects.toBe('cancelled')
     expect((await two).index.schemaNamespace).toBe('StandardODATA')
     expect(downloads()).toBe(2)
+  })
+
+  it('a change refused after its check lets go of the schema the check loaded (#386)', async () => {
+    const pool = serverPool()
+    const { call, close } = await tools(pool)
+    await call('add_connection', { connection: 'c', baseUrl: BASE, login: 'u', password: 'pw', serverTimezone: 'UTC' })
+    const real = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      // Another process re-points `c` while its new login is checked: the write is refused (#273).
+      if (isMetadata(url)) {
+        const config = loadConfig(dir)
+        const c = config.connections.c
+        if (c !== undefined)
+          saveConfig(dir, { ...config, connections: { c: { ...c, baseUrl: 'http://elsewhere.test/odata' } } })
+      }
+      return real(url, init)
+    })
+    const res = await call('set_credentials', { connection: 'c', login: 'u2', password: 'pw' })
+    await close()
+    expect(res.isError).toBe(true)
+    expect(pool.schemas.peek({ baseUrl: BASE, auth: { username: 'u2', password: '' } })).toBeUndefined()
   })
 
   it('the CLI set-credentials of a stored schema’s connection: the probe, no download', async () => {
