@@ -17,7 +17,7 @@ import { ONEC_EMPTY_DATE } from '../types/core.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment, formatKey } from '../url-builder.js'
 import type { EntitySchema } from '../validate.js'
 import { type ReadStreamResult, readStream, type WriteStreamInput, writeStream } from '../value-storage.js'
-import type { MutationOptions, RequestOptions } from './options.js'
+import { callOptions, type MutationOptions, mutationOptions, NO_CALL_OPTIONS, type RequestOptions } from './options.js'
 import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
 
 /**
@@ -53,12 +53,13 @@ export class V3EntitySetHandle<T> {
   }
 
   /** POST a new entity. Returns the full entity (including auto-`Ref_Key` + `DataVersion`). */
-  async create(body: Partial<T>, opts: RequestOptions = {}): Promise<T> {
+  async create(body: Partial<T>, opts?: RequestOptions): Promise<T> {
+    const call = callOptions(opts)
     const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'POST')
     const url = `${this.client.baseUrl}/${encodeSegment(this.entitySet)}`
     const format = entityFormat(at, this.entitySet)
-    const raw = await this.client.transportPost(url, payload, opts, this.entitySet, this.extraHeaders, format)
+    const raw = await this.client.transportPost(url, payload, call, this.entitySet, this.extraHeaders, format)
     // 1С made the entity: an error reading its reply says so, with the key the reply names by the schema's (#370, #375).
     const { value } = await readReply(
       this.client,
@@ -66,7 +67,7 @@ export class V3EntitySetHandle<T> {
       this.entitySet,
       raw.scrub,
       (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
-      { signal: opts.signal, written: { key: (view) => createdKey(raw.body, view, this.entitySet, raw.scrub) } },
+      { signal: call.signal, written: { key: (view) => createdKey(raw.body, view, this.entitySet, raw.scrub) } },
     )
     return value
   }
@@ -135,7 +136,8 @@ export class V3EntityHandle<T> {
     return this
   }
 
-  async get(opts: RequestOptions = {}): Promise<T> {
+  async get(opts?: RequestOptions): Promise<T> {
+    const call = callOptions(opts)
     const key = this.keyNow()
     const at = schemaView(this.client)
     const format = entityFormat(at, this.entitySet)
@@ -147,24 +149,24 @@ export class V3EntityHandle<T> {
       this.keySchema(at),
       format,
     )
-    const raw = await this.client.transportGet(url, opts, format)
+    const raw = await this.client.transportGet(url, call, format)
     const { value } = await readReply(
       this.client,
       at,
       this.entitySet,
       raw.scrub,
       (view) => parseV3Single<T>(raw.body, parseOptsFor(view, this.entitySet, raw.scrub)),
-      { signal: opts.signal },
+      { signal: call.signal },
     )
     return value
   }
 
   /** Partial update via PATCH. Returns the full updated entity. */
-  async patch(body: Partial<T>, opts: MutationOptions = {}): Promise<T> {
+  async patch(body: Partial<T>, opts?: MutationOptions): Promise<T> {
+    const [call, expected] = mutationOptions(opts)
     const key = this.keyNow()
     const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'PATCH')
-    const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     // The URL is built before the check, from the one key and schema of this call: the write goes where the
@@ -180,8 +182,8 @@ export class V3EntityHandle<T> {
     )
     const writeOpts =
       expected === undefined
-        ? opts
-        : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
+        ? call
+        : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
     const raw = await this.client.transportPatch(url, payload, writeOpts, this.entitySet, headers, format)
     // 1С made the change: an error reading its reply says so, with the call's key (#370). The signal is the one
     // the write went with — read once, before the expectVersion check.
@@ -197,11 +199,11 @@ export class V3EntityHandle<T> {
   }
 
   /** Full replacement via PUT. Returns the full updated entity. */
-  async put(body: T, opts: MutationOptions = {}): Promise<T> {
+  async put(body: T, opts?: MutationOptions): Promise<T> {
+    const [call, expected] = mutationOptions(opts)
     const key = this.keyNow()
     const at = schemaView(this.client)
     const payload = this.client.prepareWrite(this.entitySet, body, 'PUT')
-    const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     // The URL is built before the check, from the one key and schema of this call: the write goes where the
@@ -217,8 +219,8 @@ export class V3EntityHandle<T> {
     )
     const writeOpts =
       expected === undefined
-        ? opts
-        : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
+        ? call
+        : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
     const raw = await this.client.transportPut(url, payload, writeOpts, this.entitySet, headers, format)
     // 1С made the change: an error reading its reply says so, with the call's key (#370). The signal is the one
     // the write went with — read once, before the expectVersion check.
@@ -234,42 +236,44 @@ export class V3EntityHandle<T> {
   }
 
   /** Physical DELETE. Returns void on 204. */
-  async delete(opts: MutationOptions = {}): Promise<void> {
+  async delete(opts?: MutationOptions): Promise<void> {
+    const [call, expected] = mutationOptions(opts)
     const at = schemaView(this.client)
     requireSetSchema(at.metadataIndex, this.entitySet, at.loadedAt)
     const key = this.keyNow()
-    const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, this.keySchema(at))
     const writeOpts =
       expected === undefined
-        ? opts
-        : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
+        ? call
+        : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
     const raw = await this.client.transportDelete(url, writeOpts, this.entitySet, headers)
     refuseErrorBody(raw.body, 'Expected a successful delete', raw.scrub)
   }
 
   /** PATCH `DeletionMark: true`. NOT cascading (one-record flag flip). */
-  async markForDeletion(opts: MutationOptions = {}): Promise<T> {
+  async markForDeletion(opts?: MutationOptions): Promise<T> {
     return this.patch({ DeletionMark: true } as unknown as Partial<T>, opts)
   }
 
   /** PATCH `DeletionMark: false`. */
-  async unmarkForDeletion(opts: MutationOptions = {}): Promise<T> {
+  async unmarkForDeletion(opts?: MutationOptions): Promise<T> {
     return this.patch({ DeletionMark: false } as unknown as Partial<T>, opts)
   }
 
   /** Read `ХранилищеЗначения` content via GET `<entity>/<prop>/$value`. */
-  async readStream(prop: string, opts: RequestOptions = {}): Promise<ReadStreamResult> {
+  async readStream(prop: string, opts?: RequestOptions): Promise<ReadStreamResult> {
+    const call = callOptions(opts)
     // An entity of a set: a virtual table has no entities to read a stream of.
     requireSetSchema(this.client.metadataIndex, this.entitySet)
     const key = this.keyNow()
-    return readStream(this.client, this.entitySet, key, prop, opts)
+    return readStream(this.client, this.entitySet, key, prop, call)
   }
 
   /** Write `ХранилищеЗначения` content via PATCH (sets `<prop>_Type` and `<prop>_Base64Data`). */
-  async writeStream(prop: string, input: WriteStreamInput, opts: MutationOptions = {}): Promise<void> {
+  async writeStream(prop: string, input: WriteStreamInput, opts?: MutationOptions): Promise<void> {
+    const [call, expected] = mutationOptions(opts)
     // The storage is checked before any request — the `expectVersion` read included.
     const at = schemaView(this.client)
     const { schema } = requireSetSchema(at.metadataIndex, this.entitySet, at.loadedAt)
@@ -284,13 +288,12 @@ export class V3EntityHandle<T> {
     const key = this.keyNow()
     // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
     const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
-    const expected = opts.expectVersion
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     const writeOpts =
       expected === undefined
-        ? opts
-        : await guardWrite(this.client, this.entitySet, key, expected, opts, headers, at.metadataIndex)
+        ? call
+        : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
     return writeStream(this.client, this.entitySet, key, prop, content, writeOpts, headers)
   }
 }
@@ -318,7 +321,7 @@ export class V3DocumentHandle {
       args,
       this.client.serverTimezone,
     )
-    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, NO_CALL_OPTIONS, this.entitySet)
     refuseErrorBody(raw.body, 'Expected a successful Post()', raw.scrub)
   }
 
@@ -333,7 +336,7 @@ export class V3DocumentHandle {
       {},
       this.client.serverTimezone,
     )
-    const raw = await this.client.transportPost(url, undefined, {}, this.entitySet)
+    const raw = await this.client.transportPost(url, undefined, NO_CALL_OPTIONS, this.entitySet)
     refuseErrorBody(raw.body, 'Expected a successful Unpost()', raw.scrub)
   }
 }

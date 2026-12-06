@@ -128,6 +128,12 @@ export interface ClientOptions {
 
 /**
  * Per-call overrides. All fields optional — fall back to client defaults.
+ *
+ * Read once, by name — an accessor of a class's prototype included — and
+ * checked at the entry of every call that takes them, before any request
+ * (#388): an invalid one fails the call with an `InvalidArgumentError` naming
+ * it, and so does anything else than an object or `undefined` given as the
+ * options (`argument: 'opts'`), or an option whose getter throws.
  * @public
  */
 export interface RequestOptions {
@@ -148,9 +154,9 @@ export interface RequestOptions {
   timeout?: number
   /**
    * Override retry policy. `false` = disable retries for this call;
-   * `undefined` = the client's. On a call that retries, an invalid policy
-   * fails it with an `InvalidArgumentError` before any request; `.raw()` and
-   * `readStream` make a single attempt and ignore it.
+   * `undefined` = the client's. An invalid policy fails the call with an
+   * `InvalidArgumentError` before any request — on `.raw()` and `readStream`
+   * too, which make a single attempt and otherwise ignore it.
    */
   retry?: RetryPolicy | false
 }
@@ -321,6 +327,133 @@ export function assertSignal(value: unknown, argument: string): asserts value is
     }
   }
   throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
+}
+
+/**
+ * The retry setting a call goes with, checked and copied — each field read
+ * once, an array's own items only: the caller's object may change while the
+ * call runs (or answer through a getter), and a `maxRetries` turned `NaN`
+ * after the check must not unbound the retry loop. `undefined` and `false`
+ * stay as they are. Throws `InvalidArgumentError` as {@link assertRetryPolicy}.
+ *
+ * @internal
+ */
+export function snapshotRetryPolicy(value: unknown, argument: string): RetryPolicy | false | undefined {
+  if (value === undefined || value === false) return value
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) assertRetryPolicy(value, argument) // throws
+  const r = value as Record<string, unknown>
+  const copy = (v: unknown): unknown => (Array.isArray(v) ? ownItems(v) : v)
+  const snapshot = {
+    maxRetries: r.maxRetries,
+    retryableStatuses: copy(r.retryableStatuses),
+    retryableMethods: copy(r.retryableMethods),
+    initialDelayMs: r.initialDelayMs,
+    maxDelayMs: r.maxDelayMs,
+    backoffMultiplier: r.backoffMultiplier,
+    jitter: r.jitter,
+  }
+  assertRetryPolicy(snapshot, argument)
+  return snapshot
+}
+
+/**
+ * A copy of `arr` with its own items only: a hole stays a hole for the check to
+ * refuse (`Array.from` or `slice` would fill it from `Array.prototype`).
+ */
+function ownItems(arr: unknown[]): unknown[] {
+  const out: unknown[] = new Array(arr.length)
+  for (let i = 0; i < arr.length; i++) if (Object.hasOwn(arr, i)) out[i] = arr[i]
+  return out
+}
+
+/** The mark of {@link CallOptions} — a type only: no value carries it but what {@link callOptions} returns. */
+declare const checkedCall: unique symbol
+
+/**
+ * A call's {@link RequestOptions} as {@link callOptions} gives them: read once
+ * by name, checked, frozen — own data fields only, so a spread or a rest keeps
+ * every one. Every path under a public call takes this type, never the
+ * caller's object: a path that would combine the caller's signal before the
+ * transport (`AbortSignal.any`), or read its fields by a spread, cannot be
+ * handed one unchecked (#388).
+ *
+ * @internal
+ */
+export type CallOptions = Readonly<RequestOptions> & { readonly [checkedCall]: true }
+
+/** The options of a call that takes none — a function import's, `Post()` / `Unpost()`. @internal */
+export const NO_CALL_OPTIONS: CallOptions = Object.freeze({}) as CallOptions
+
+/**
+ * The one check of a call's options, at the entry of every public call that
+ * takes {@link RequestOptions} (#388): `signal`, `timeout` and `retry` read
+ * once each, by name — an accessor of a class's prototype included, which a
+ * spread or an object rest would drop — and checked as {@link assertSignal},
+ * {@link assertTimeout} and {@link assertRetryPolicy} check them, the policy
+ * copied ({@link snapshotRetryPolicy}). `undefined` is no options. Anything
+ * else that is no object (`null`, a string, a function), an option that
+ * cannot be read (a getter throwing — its error the `cause`), or an invalid
+ * value is an `InvalidArgumentError` before any request; fields beside these
+ * three — a method's own (`expectVersion`, `pageSize`, …) — are left to it.
+ *
+ * @internal
+ */
+export function callOptions(opts: unknown): CallOptions {
+  if (opts === undefined) return NO_CALL_OPTIONS
+  if (opts === null || typeof opts !== 'object') {
+    throw new InvalidArgumentError('The call options must be an object ({ signal, timeout, retry, … }), or left out', {
+      argument: 'opts',
+      received: opts,
+    })
+  }
+  const signal = readCallOption(opts, 'signal')
+  assertSignal(signal, 'signal')
+  const timeout = readCallOption(opts, 'timeout')
+  assertTimeout(timeout, 'timeout')
+  const retry = snapshotRetryPolicy(readCallOption(opts, 'retry'), 'retry')
+  return Object.freeze({
+    ...(signal !== undefined ? { signal } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
+    ...(retry !== undefined ? { retry } : {}),
+  }) as CallOptions
+}
+
+/** `opts[name]`, read once — a getter that throws an `InvalidArgumentError` naming the option, its error the cause. */
+function readCallOption(opts: object, name: keyof MutationOptions): unknown {
+  try {
+    return (opts as Record<string, unknown>)[name]
+  } catch (cause) {
+    throw new InvalidArgumentError(`The call option "${name}" cannot be read`, { argument: name, cause })
+  }
+}
+
+/**
+ * A mutation's options at its entry: {@link callOptions}, and its
+ * `expectVersion` read once by name, as the other fields are.
+ *
+ * @internal
+ */
+export function mutationOptions(opts: unknown): [CallOptions, string | undefined] {
+  const call = callOptions(opts)
+  const expected = opts === undefined ? undefined : readCallOption(opts as object, 'expectVersion')
+  return [call, expected as string | undefined]
+}
+
+/**
+ * `call` with its `signal` and / or `retry` replaced — a path's own on top of
+ * the caller's checked ones: `register(…, { count: true })`'s signal joining
+ * the caller's with its sibling request's, the write of an `expectVersion`
+ * check going with `retry: false`. The signal given is checked as any is.
+ *
+ * @internal
+ */
+export function withCallOptions(call: CallOptions, over: { signal?: AbortSignal; retry?: false }): CallOptions {
+  assertSignal(over.signal, 'signal')
+  return Object.freeze({
+    ...call,
+    ...(over.signal !== undefined ? { signal: over.signal } : {}),
+    ...(over.retry !== undefined ? { retry: over.retry } : {}),
+  }) as CallOptions
 }
 
 /**

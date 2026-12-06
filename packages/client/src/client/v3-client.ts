@@ -22,9 +22,9 @@ import {
   assertRetryPolicy,
   assertSignal,
   assertTimeout,
+  type CallOptions,
   type ClientOptions,
   type FetchLike,
-  type RequestOptions,
 } from './options.js'
 import { createFunctionsProxy } from './v3-functions-proxy.js'
 import { V3DocumentHandle, V3EntityHandle, V3EntitySetHandle } from './v3-handles.js'
@@ -750,7 +750,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    */
   async transportGet(
     url: string,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     accept = NOMETADATA_JSON,
     extraHeaders: Record<string, string> = {},
   ) {
@@ -777,7 +777,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
     method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     url: string,
     body: unknown,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
@@ -831,7 +831,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   async transportPost(
     url: string,
     body: unknown,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
@@ -843,7 +843,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   async transportPatch(
     url: string,
     body: unknown,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
@@ -855,7 +855,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   async transportPut(
     url: string,
     body: unknown,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders: Record<string, string> = {},
     accept = NOMETADATA_JSON,
@@ -866,7 +866,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
   /** DELETE without body — explicit `Content-Length: 0` for IIS. @internal */
   async transportDelete(
     url: string,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders: Record<string, string> = {},
   ) {
@@ -881,7 +881,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    *
    * @internal
    */
-  async transportFetch(url: string, callOpts: RequestOptions): Promise<Response> {
+  async transportFetch(url: string, callOpts: CallOptions): Promise<Response> {
     const raw = await request(
       {
         method: 'GET',
@@ -915,7 +915,7 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
    *
    * @internal
    */
-  async transportStream(url: string, callOpts: RequestOptions): Promise<Response> {
+  async transportStream(url: string, callOpts: CallOptions): Promise<Response> {
     const result = await requestStream(
       {
         method: 'GET',
@@ -959,23 +959,17 @@ export class ODataV3Client<TFunctions = ODataV3FunctionsBase> {
 
   /**
    * The transport options of one call: the client's defaults, overridden by
-   * the call's own — except the signal. The call's `signal` travels with the
-   * request itself and the client's stays here, so the transport combines both
-   * (`AbortSignal.any`): either one aborts the call. A `timeout` or `retry`
-   * the call holds as `undefined` (untyped code: `{ timeout: opts.timeout }`)
-   * leaves the client's in place — a spread would put `undefined` over it,
-   * and the call would run with no timeout and no retries (#352). The
-   * client's `fetch` is never overridden by a call: `RequestOptions` has no
-   * `fetch`, and one an untyped call carries (`undefined` among them) would
-   * send the request past the client's proxy or TLS.
+   * the call's own `timeout` and `retry` — checked at the call's entry
+   * (`callOptions`, #388), which holds no other field. The call's `signal`
+   * travels with the request itself and the client's stays here, so the
+   * transport combines both (`AbortSignal.any`): either one aborts the call.
+   * A `timeout` or `retry` the call left out leaves the client's in place
+   * (#352); the client's `fetch` and `hooks` are never a call's.
    */
-  private callTransportOpts(callOpts: RequestOptions) {
-    // Own fields only, as the spread always took them: the rest pick from that copy.
-    const { signal: _callSignal, fetch: _callFetch, ...own } = callOpts as RequestOptions & { fetch?: unknown }
-    const { timeout, retry, ...overrides } = own
+  private callTransportOpts(callOpts: CallOptions) {
+    const { timeout, retry } = callOpts
     return {
       ...this.transportOpts(),
-      ...overrides,
       ...(timeout !== undefined ? { timeout } : {}),
       ...(retry !== undefined ? { retry } : {}),
     }

@@ -1,5 +1,5 @@
 // packages/client/src/register.ts
-import { assertSignal, type RequestOptions } from './client/options.js'
+import { type CallOptions, callOptions, type RequestOptions, withCallOptions } from './client/options.js'
 import { type ODataV3Client, readReply, schemaView } from './client/v3-client.js'
 import { V3QueryBuilder } from './client/v3-query.js'
 import { InvalidArgumentError } from './errors.js'
@@ -509,17 +509,11 @@ export class RegisterHelper<T> {
     args: Record<string, unknown>,
     opts: ReadFiOptions | ReadFiCountOptions,
   ): Promise<R[] | ReadFiPage<R>> {
-    // The options read once, by name as ever — a getter of a class's prototype among them — and each `orderBy`
-    // entry's `field` / `dir` once: what is checked against the schema is what the request sends.
-    const { top, skip, orderBy: given, count, select, filter, ...rest } = opts
-    // The request options by name too: an object rest takes own properties only, and drops a `signal` (or
-    // `timeout`, `retry`) getter of a class's prototype — the caller's cancellation with it.
-    const reqOpts: RequestOptions = {
-      ...rest,
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
-      ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
-    }
+    // `signal` / `timeout` / `retry` read by name and checked first, as at every call's entry (#388).
+    const reqOpts = callOptions(opts)
+    // The table's own options read once, by name as ever — a getter of a class's prototype among them — and each
+    // `orderBy` entry's `field` / `dir` once: what is checked against the schema is what the request sends.
+    const { top, skip, orderBy: given, count, select, filter } = opts
     type OrderBy = NonNullable<ReadFiOptions['orderBy']>
     const orderBy: OrderBy | undefined = Array.isArray(given)
       ? (given as unknown[]).map((o) =>
@@ -545,7 +539,7 @@ export class RegisterHelper<T> {
     const format = readFormat(index, schema, { select: params.select })
     // The format goes in the URL as well as in `Accept`, as a query's does: 1С reads `$format` (#289).
     if (format !== NOMETADATA_JSON) params.page.unshift(qp('$format', format))
-    const rows = async (call: RequestOptions): Promise<R[]> => {
+    const rows = async (call: CallOptions): Promise<R[]> => {
       const raw = await this.client.transportGet(withParams(fiUrl, params.page), call, format)
       // By the snapshot the request was built with, a refresh landing meanwhile notwithstanding — save one this
       // reply asks for (a field the schema does not declare), read again by it (#370).
@@ -560,16 +554,15 @@ export class RegisterHelper<T> {
       return value.value
     }
     if (count !== true) return rows(reqOpts)
-    const total = async (call: RequestOptions): Promise<number> => {
+    const total = async (call: CallOptions): Promise<number> => {
       const raw = await this.client.transportGet(withParams(countUrl(fiUrl), params.count), call)
       return parseV3Count(raw.body, raw.scrub)
     }
     // One failing aborts the other rather than leave it loading a page no one reads.
     const sibling = new AbortController()
-    // Checked here, before `AbortSignal.any` meets it: a non-signal from untyped code is the caller's error (#356).
-    assertSignal(reqOpts.signal, 'signal')
+    // The caller's signal was checked at the entry, before `AbortSignal.any` meets it (#356, #388).
     const signal = reqOpts.signal !== undefined ? AbortSignal.any([reqOpts.signal, sibling.signal]) : sibling.signal
-    const call = { ...reqOpts, signal }
+    const call = withCallOptions(reqOpts, { signal })
     try {
       const [value, n] = await Promise.all([rows(call), total(call)])
       return { value, count: n }

@@ -1,7 +1,7 @@
 // packages/client/src/concurrency.ts
 
 import type { TransportClient } from './client/contract.js'
-import type { MutationOptions, RequestOptions } from './client/options.js'
+import { type CallOptions, withCallOptions } from './client/options.js'
 import { ConcurrencyError, ParseError, SchemaGapError, SchemaMismatchError } from './errors.js'
 import { noScrub } from './http/secrets.js'
 import { parseOptsFor, parseV3Single } from './parser.js'
@@ -41,7 +41,7 @@ export async function assertExpectedVersion(
   entitySet: string,
   key: EntityKey,
   expected: string,
-  opts: RequestOptions,
+  opts: CallOptions,
   extraHeaders: Record<string, string> = {},
   index: MetadataIndex = client.metadataIndex,
 ): Promise<void> {
@@ -97,9 +97,8 @@ export async function assertExpectedVersion(
  * out with (#319): one attempt, `retry: false` over whatever policy the client
  * or the call carries, as `MutationOptions.expectVersion` requires (its JSDoc
  * says why). The check's own GET goes with `opts` as they are and the write's
- * `extraHeaders`, and retries like any read. The write
- * goes with what it took before: the call's own fields, and its `signal` read
- * by name as the transport reads it (an accessor on a prototype included).
+ * `extraHeaders`, and retries like any read. The write goes with the call's
+ * options as its entry checked them (`callOptions`, #388), less its retry.
  *
  * Only for a call with `expectVersion` set; one without sends its write with
  * `opts` as they are, and never awaits this — the write's headers and body are
@@ -113,15 +112,12 @@ export async function guardWrite(
   entitySet: string,
   key: EntityKey,
   expected: string,
-  opts: MutationOptions,
+  opts: CallOptions,
   extraHeaders: Record<string, string> = {},
   index: MetadataIndex = client.metadataIndex,
-): Promise<RequestOptions> {
-  // What the write took before, less its retry: the call's own fields, and its signal read by name as the
-  // transport reads it (an accessor on a prototype included) — read before the check, so an options object the
-  // caller reuses for another call while it runs cannot hand this write that call's signal.
-  const { expectVersion: _expected, ...own } = opts
-  const signal = opts.signal
+): Promise<CallOptions> {
+  // `opts` were read and checked at the call's entry (#388): an options object the caller reuses for another call
+  // while the check runs cannot hand this write that call's signal.
   await assertExpectedVersion(client, entitySet, key, expected, opts, extraHeaders, index)
-  return { ...own, ...(signal !== undefined ? { signal } : {}), retry: false }
+  return withCallOptions(opts, { retry: false })
 }

@@ -1,5 +1,5 @@
 import type { TransportClient } from './client/contract.js'
-import type { RequestOptions } from './client/options.js'
+import { type CallOptions, NO_CALL_OPTIONS } from './client/options.js'
 import { refuseErrorBody } from './parser.js'
 import { requireSetSchema } from './query/schema-check.js'
 import { buildV3KeyUrl, type EntityKey, encodeName, encodeSegment, formatKey } from './url-builder.js'
@@ -51,7 +51,7 @@ export async function readStream(
   entitySet: string,
   key: EntityKey,
   prop: string,
-  opts: RequestOptions = {},
+  opts: CallOptions = NO_CALL_OPTIONS,
 ): Promise<ReadStreamResult> {
   const url = buildValueUrl(
     client.baseUrl,
@@ -94,7 +94,7 @@ export async function writeStream(
   key: EntityKey,
   prop: string,
   input: WriteStreamInput,
-  opts: RequestOptions = {},
+  opts: CallOptions = NO_CALL_OPTIONS,
   extraHeaders: Record<string, string> = {},
 ): Promise<void> {
   const url = buildV3KeyUrl(
