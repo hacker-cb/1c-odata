@@ -1,7 +1,7 @@
 import type { DataShape } from '../connection.js'
 import type { Scrub } from '../http/secrets.js'
 import type { MetadataIndex } from '../validate.js'
-import type { RequestOptions } from './options.js'
+import type { CallOptions } from './options.js'
 
 /**
  * Narrow capability surface of an OData client used by helpers like
@@ -24,16 +24,16 @@ export interface TransportClient {
   readonly shape?: DataShape | undefined
   transportGet(
     url: string,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     accept?: string,
     extraHeaders?: Record<string, string>,
   ): Promise<{ body: string; status: number; scrub?: Scrub | undefined }>
   transportPatch(
     url: string,
     body: unknown,
-    callOpts: RequestOptions,
+    callOpts: CallOptions,
     entitySet: string,
     extraHeaders?: Record<string, string>,
   ): Promise<{ body: string; status: number; scrub?: Scrub | undefined }>
-  transportStream(url: string, callOpts: RequestOptions): Promise<Response>
+  transportStream(url: string, callOpts: CallOptions): Promise<Response>
 }

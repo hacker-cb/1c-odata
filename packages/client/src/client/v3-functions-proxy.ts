@@ -5,6 +5,7 @@ import { parseOptsFor, parseV3Collection, refuseErrorBody } from '../parser.js'
 import { requirePathSchema, requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { NOMETADATA_JSON, qp } from '../url-builder.js'
+import { NO_CALL_OPTIONS } from './options.js'
 import { type ODataV3Client, readReply, schemaView } from './v3-client.js'
 
 /**
@@ -58,7 +59,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 if (ref !== undefined) {
                   // A write function of an entity: its set must be one the schema holds, as for every write.
                   requireSetSchema(at.metadataIndex, entitySet, at.loadedAt)
-                  const raw = await client.transportPost(url, undefined, {}, entitySet)
+                  const raw = await client.transportPost(url, undefined, NO_CALL_OPTIONS, entitySet)
                   refuseErrorBody(raw.body, `Expected a successful ${funcName}()`, raw.scrub)
                   return undefined
                 }
@@ -70,7 +71,7 @@ export function createFunctionsProxy(client: ODataV3Client<unknown>): unknown {
                 const format = readFormat(index, requirePathSchema(index, path, at.loadedAt).schema)
                 const read =
                   format === NOMETADATA_JSON ? url : `${url}${url.includes('?') ? '&' : '?'}${qp('$format', format)}`
-                const raw = await client.transportGet(read, {}, format)
+                const raw = await client.transportGet(read, NO_CALL_OPTIONS, format)
                 // Route through `parseV3Collection` so Edm.DateTime strings
                 // become `Date` instances and the 1С `0001-01-01T00:00:00`
                 // empty-date sentinel becomes `null`. All 12 canonical read

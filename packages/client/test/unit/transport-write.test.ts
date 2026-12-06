@@ -3,6 +3,7 @@ import { BasicAuth, InvalidArgumentError, ODataV3Client, OneCDateTime } from '@1
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { NO_CALL_OPTIONS } from '../../src/client/options.js'
 import { testIndex, withCommonSets } from '../fixtures/schema.js'
 
 const server = setupServer()
@@ -33,7 +34,7 @@ describe('transport write methods', () => {
       }),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
-    const r = await c.transportPost(`${baseUrl}/Catalog_X`, { Code: 'X' }, {}, 'Catalog_X')
+    const r = await c.transportPost(`${baseUrl}/Catalog_X`, { Code: 'X' }, NO_CALL_OPTIONS, 'Catalog_X')
     expect(r.status).toBe(201)
     expect(received.current?.method).toBe('POST')
     expect(received.current?.ct).toBe('application/json')
@@ -58,7 +59,7 @@ describe('transport write methods', () => {
     const r = await c.transportPatch(
       `${baseUrl}/Catalog_X(guid'00000000-0000-0000-0000-00000000000a')`,
       { Code: 'Y' },
-      {},
+      NO_CALL_OPTIONS,
       'Catalog_X',
     )
     expect(r.status).toBe(200)
@@ -74,7 +75,7 @@ describe('transport write methods', () => {
     const r = await c.transportPut(
       `${baseUrl}/Catalog_X(guid'00000000-0000-0000-0000-00000000000a')`,
       { Code: 'Z' },
-      {},
+      NO_CALL_OPTIONS,
       'Catalog_X',
     )
     expect(r.status).toBe(200)
@@ -91,7 +92,7 @@ describe('transport write methods', () => {
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.transportDelete(
       `${baseUrl}/Catalog_X(guid'00000000-0000-0000-0000-00000000000a')`,
-      {},
+      NO_CALL_OPTIONS,
       'Catalog_X',
     )
     expect(r.status).toBe(204)
@@ -121,7 +122,7 @@ describe('transport write methods', () => {
         },
       },
     })
-    await c.transportPost(`${baseUrl}/Catalog_X`, { Code: 'X' }, {}, 'Catalog_X')
+    await c.transportPost(`${baseUrl}/Catalog_X`, { Code: 'X' }, NO_CALL_OPTIONS, 'Catalog_X')
     const keys = Object.keys(outgoing ?? {}).map((k) => k.toLowerCase())
     expect(keys).not.toContain('content-length')
     expect(keys).toContain('content-type')

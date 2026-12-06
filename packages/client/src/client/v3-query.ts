@@ -6,7 +6,7 @@ import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
-import type { RequestOptions } from './options.js'
+import { type CallOptions, callOptions, type RequestOptions } from './options.js'
 import { type ODataV3Client, readReply, type SchemaView, schemaView } from './v3-client.js'
 
 /**
@@ -35,8 +35,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   }
 
   /** Execute the query and return parsed `{ value, count?, odataMetadata }`. */
-  async get(opts: RequestOptions = {}): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
-    return this._getAt(schemaView(this.client), opts)
+  async get(opts?: RequestOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
+    const call = callOptions(opts)
+    return this._getAt(schemaView(this.client), call)
   }
 
   /**
@@ -45,7 +46,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *
    * @internal
    */
-  async _getAt(at: SchemaView, opts: RequestOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
+  async _getAt(at: SchemaView, opts: CallOptions): Promise<{ odataMetadata: string; value: T[]; count?: number }> {
     return (await this._readAt(at, opts)).value
   }
 
@@ -59,7 +60,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    */
   async _readAt(
     at: SchemaView,
-    opts: RequestOptions,
+    opts: CallOptions,
     offset?: number,
   ): Promise<{ value: { odataMetadata: string; value: T[]; count?: number }; at: SchemaView }> {
     const { select, format } = queryWire(at, this)
@@ -76,11 +77,12 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   }
 
   /** Escape hatch — return native `Response` without parsing. */
-  async raw(opts: RequestOptions = {}): Promise<Response> {
+  async raw(opts?: RequestOptions): Promise<Response> {
+    const call = callOptions(opts)
     // Its reply is not read, but its path and names are checked as every query's are.
     checkedRoot(schemaView(this.client), this, true)
     const url = buildV3CollectionUrl(this.client.baseUrl, this)
-    return this.client.transportFetch(url, opts)
+    return this.client.transportFetch(url, call)
   }
 
   /**
@@ -94,8 +96,9 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    * `$select` 1С rejects fails the count as it fails `get()` — a navigation
    * path in it needs its `expand()`.
    */
-  async count(opts: RequestOptions = {}): Promise<number> {
-    return this._countAt(schemaView(this.client), opts, true)
+  async count(opts?: RequestOptions): Promise<number> {
+    const call = callOptions(opts)
+    return this._countAt(schemaView(this.client), call, true)
   }
 
   /**
@@ -105,7 +108,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
    *
    * @internal
    */
-  async _countAt(at: SchemaView, opts: RequestOptions, selected: boolean): Promise<number> {
+  async _countAt(at: SchemaView, opts: CallOptions, selected: boolean): Promise<number> {
     const q = selected ? this : new V3QueryBuilder<T>(this.entitySet, this.client)
     if (!selected && this.state.filter !== undefined) q.state.filter = this.state.filter
     const { schema } = checkedRoot(at, q, false)
@@ -164,12 +167,16 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   }
 
   async *#pages(opts: PageOptions, method: 'stream' | 'pages'): AsyncGenerator<T[]> {
-    const pageSize = opts.pageSize ?? 100
+    // `signal` / `timeout` / `retry` read by name and checked once, at the first `.next()`, before anything else (#388).
+    const callOpts = callOptions(opts)
+    // The read's own options, each read once as well: what is checked is what the read goes by.
+    const { pageSize: givenSize, consistency } = opts
+    const pageSize = givenSize ?? 100
     assertPositiveInt(pageSize, `${method}({ pageSize })`)
-    if (opts.consistency !== undefined && opts.consistency !== 'checked') {
+    if (consistency !== undefined && consistency !== 'checked') {
       throw new InvalidArgumentError(`${method}({ consistency }) takes 'checked' or nothing`, {
         argument: 'consistency',
-        received: opts.consistency,
+        received: consistency,
       })
     }
     if (this.state.inlineCount === true) {
@@ -187,18 +194,13 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const userTop = st.top
     const userSkip = st.skip ?? 0
     // An unchecked read of no rows asks nothing, the schema included; a checked one is refused or not first.
-    if (userTop === 0 && opts.consistency === undefined) return
+    if (userTop === 0 && consistency === undefined) return
     // One snapshot of the schema for the read: every page is built and read by it, so a refresh landing
     // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
-    const checked = opts.consistency === 'checked' ? consistencyPlan(at, query) : undefined
+    const checked = consistency === 'checked' ? consistencyPlan(at, query) : undefined
     if (userTop === 0) return
-    const callOpts: RequestOptions = {
-      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
-      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
-      ...(opts.retry !== undefined ? { retry: opts.retry } : {}),
-    }
     const tally =
       checked === undefined
         ? undefined
