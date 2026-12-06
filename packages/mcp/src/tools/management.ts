@@ -76,8 +76,7 @@ async function addConnection(
       baseUrl,
       login,
       password: password as string,
-      schemas: pool.schemas,
-      fetch: pool.downloadFetch(signal),
+      schemas: pool,
       signal,
     })
   }
@@ -150,8 +149,7 @@ async function verifyCredentialChange(
     baseUrl: existing.baseUrl,
     login: change.login ?? existing.login,
     password: effectivePassword,
-    schemas: pool.schemas,
-    fetch: pool.downloadFetch(signal),
+    schemas: pool,
     signal,
   })
   return { verified: true, storedPassword }

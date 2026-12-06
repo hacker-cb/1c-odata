@@ -4,6 +4,7 @@ import {
   type DataShape,
   InvalidArgumentError,
   type ODataV3Client,
+  type Schema,
   SchemaSource,
   type SchemaSourceOptions,
   validateConnection,
@@ -212,15 +213,27 @@ export class ConnectionPool implements ReadPool {
   }
 
   /**
-   * The `fetch` of a schema load a caller of {@link schemas} starts itself —
-   * `verifyConnectivity` checking a connection before it is saved (#386): the
-   * pool's `fetch`, each request ended by `signal` (the call's cancel, #236)
-   * or by {@link abortDownloads}. A load the caller joins instead goes by its
-   * own starter's.
+   * The schema of `connection` — one not saved yet: `verifyConnectivity`
+   * checking it before an add or a credential change (#386). From the source
+   * (memory, store), or downloaded through the pool's `fetch` — a download
+   * `signal` (the call's cancel, #236) or {@link abortDownloads} ends. A read
+   * of another connection that joined that download and sees it end so loads
+   * once more, as for {@link abortDownloads}. The schema is released as the
+   * pool's own are: once no configured connection of its root and login is
+   * left ({@link forget}, {@link list}).
    */
-  downloadFetch(signal?: AbortSignal): FetchLike {
+  async loadSchema(connection: Connection, signal?: AbortSignal): Promise<Schema> {
+    const ended = signal === undefined ? undefined : endedAsAbort(signal)
     const downloads = this.downloads.signal
-    return this.loadFetch(signal === undefined ? downloads : AbortSignal.any([signal, downloads]))
+    const schema = await this.schemas.get(connection, {
+      ...(signal !== undefined ? { signal } : {}),
+      fetch: this.loadFetch(ended === undefined ? downloads : AbortSignal.any([ended, downloads])),
+    })
+    this.schemaKeys.set(schemaKey(connection), {
+      baseUrl: connection.baseUrl,
+      auth: { username: connection.auth.username, password: '' },
+    })
+    return schema
   }
 
   /** A `$metadata` request, ended by `signal` too. */
@@ -469,4 +482,17 @@ export class ConnectionPool implements ReadPool {
     this.downloads = new AbortController()
     for (const [name, slot] of this.cache) if (this.building.has(slot.entry)) this.cache.delete(name)
   }
+}
+
+/**
+ * A signal that aborts with an `AbortError` when `signal` does, whatever its
+ * reason — an MCP cancel's is a string: a read that joined the download it
+ * ends then tells it from its own failure, and loads once more.
+ */
+function endedAsAbort(signal: AbortSignal): AbortSignal {
+  const controller = new AbortController()
+  const abort = (): void => controller.abort(new DOMException('The connection check was cancelled', 'AbortError'))
+  if (signal.aborted) abort()
+  else signal.addEventListener('abort', abort, { once: true })
+  return controller.signal
 }

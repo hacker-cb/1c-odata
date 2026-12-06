@@ -1,15 +1,18 @@
 import {
+  type Connection,
   connectionAuth,
   type DataShape,
+  DEFAULT_METADATA_RETRY_POLICY,
   InvalidArgumentError,
   MetadataError,
+  type RetryPolicy,
   type SchemaSource,
   type SchemaSourceOptions,
   validateConnection,
 } from '@1c-odata/client'
-import { assertBasicUsername, request } from '@1c-odata/client/internal'
+import { assertBasicUsername, type RequestConfig, request, requestWithRetry } from '@1c-odata/client/internal'
 import { assertValidConnectionName, loadConfig, type StoredConnection, saveConfig, targetBaseUrl } from './config.js'
-import { DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
+import { DEFAULT_METADATA_TIMEOUT_MS, DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
 import { type DataDirLock, withDataDirLock } from './data-dir-lock.js'
 import { connectionEnvPassword, envPassword, passwordEnvVar, SecretStore, secretKey } from './secret-store.js'
 
@@ -615,53 +618,77 @@ export async function verifyConnectivity(input: {
   baseUrl: string
   login: string
   password: string
-  /** Where the schema is loaded and kept — the one the connection's reads use. */
-  schemas: SchemaSource
   /**
-   * The `fetch` of the download where this call starts one — the pool's
-   * `downloadFetch(signal)`, so a cancel ends it; `schemas`' own where left
-   * out. A download this call joins goes by its starter's.
+   * Where the schema is loaded and kept — the one the connection's reads use:
+   * a `SchemaSource`, or a {@link SchemaLoader} (the server's `ConnectionPool`)
+   * that loads through its own.
+   */
+  schemas: SchemaSource | SchemaLoader
+  /**
+   * The `fetch` of the probe, and of the download where this call starts one
+   * through a `SchemaSource` — one this call's `signal` ends too, so a cancel
+   * stops it; `schemas`' own where left out. A download this call joins goes
+   * by its starter's. A `SchemaLoader` downloads through its own.
    */
   fetch?: FetchLike
-  /** The service-root probe's timeout (ms); the download goes by `schemas`' own. */
+  /** The service-root probe's timeout (ms), per attempt; default 120 000. The download goes by `schemas`' own. */
   timeout?: number
   /**
-   * Aborts the probe, and this call's wait for the schema (#236); the
-   * download itself where `fetch` ends it too.
+   * Aborts the probe, and this call's wait for the schema (#236) — the
+   * download itself where `fetch` ends it too, as a `SchemaLoader`'s does.
    */
   signal?: AbortSignal
 }): Promise<void> {
+  // Read once: the probe and the load go with the same values.
+  const { password, schemas, fetch, signal } = input
   const baseUrl = targetBaseUrl(input.baseUrl)
   const login = input.login.trim()
   await verifyReachability({
     baseUrl,
     login,
-    password: input.password,
-    ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
-    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    password,
+    timeout: input.timeout ?? DEFAULT_METADATA_TIMEOUT_MS,
+    // A gateway's passing 502 / 503 is retried, as the `$metadata` download is.
+    retry: DEFAULT_METADATA_RETRY_POLICY,
+    ...(fetch !== undefined ? { fetch } : {}),
+    ...(signal !== undefined ? { signal } : {}),
   })
-  await input.schemas.get(
-    // The source reads no time zone: `serverTimezone` is a client's (`SchemaSource.get`).
-    { baseUrl, auth: { username: login, password: input.password }, serverTimezone: 'UTC' },
-    {
-      ...(input.signal !== undefined ? { signal: input.signal } : {}),
-      ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
-    },
-  )
+  // The source reads no time zone: `serverTimezone` is a client's (`SchemaSource.get`).
+  const conn: Connection = { baseUrl, auth: { username: login, password }, serverTimezone: 'UTC' }
+  if ('loadSchema' in schemas) {
+    await schemas.loadSchema(conn, signal)
+    return
+  }
+  await schemas.get(conn, {
+    ...(signal !== undefined ? { signal } : {}),
+    ...(fetch !== undefined ? { fetch } : {}),
+  })
+}
+
+/**
+ * What loads a connection's schema for {@link verifyConnectivity} through a
+ * source of its own — the server's `ConnectionPool`: its `fetch`, a download
+ * the call's `signal` ends, and the schema released once no configured
+ * connection reads by it.
+ */
+export interface SchemaLoader {
+  loadSchema(conn: Connection, signal?: AbortSignal): Promise<unknown>
 }
 
 /**
  * Lightweight reachability + auth probe: GET the OData service ROOT (a small
  * service document) instead of the full multi-MB `$metadata`. A 2xx means the base
  * is reachable AND the credentials are valid; a non-2xx surfaces as a typed
- * HTTPError (401 → `PermissionError`) from the same transport pipeline as
- * {@link verifyConnectivity}, so callers classify auth-vs-network identically.
+ * `HTTPError` (a 401 — `PermissionError` where 1С answers it with its own error
+ * body) from the same transport pipeline the client reads with, so callers
+ * classify auth-vs-network identically.
  *
  * Use this for periodic / on-demand HEALTH checks — on real bases the service root
  * is ~20× smaller than `$metadata` (KB–hundreds of KB vs 10–15 MB), so the probe is
  * far cheaper on the 1С server and stays well under a short timeout even on a slow
- * link. Use {@link verifyConnectivity} when you must also confirm the `$metadata`
- * itself is fetchable/parseable (adding or re-verifying a base).
+ * link. {@link verifyConnectivity} — before a base is saved — runs it, then loads
+ * the schema where its source holds none; a schema it holds is not downloaded
+ * again, so it is no check of `$metadata` for a base already loaded.
  */
 export async function verifyReachability(input: {
   baseUrl: string
@@ -670,24 +697,33 @@ export async function verifyReachability(input: {
   timeout?: number
   /** Aborts the request — an MCP call's own signal (#236). */
   signal?: AbortSignal
+  /** Retry policy — none by default: a health check reports what it met. */
+  retry?: RetryPolicy
+  /** The `fetch` to send with — `globalThis.fetch`, read at the request, where left out. */
+  fetch?: FetchLike
 }): Promise<void> {
   // targetBaseUrl strips a trailing slash; the OData service document lives at
   // the root WITH the slash, so re-append it.
   const root = `${targetBaseUrl(input.baseUrl)}/`
-  const raw = await request(
-    {
-      method: 'GET',
-      url: root,
-      headers: {
-        Authorization: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }).header,
-        // Prefer JSON but accept the Atom service document too (some servers only
-        // serve XML) so the probe doesn't 406 a healthy base.
-        Accept: 'application/json, application/xml;q=0.9, */*;q=0.1',
-      },
-      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+  const config: RequestConfig = {
+    method: 'GET',
+    url: root,
+    headers: {
+      Authorization: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }).header,
+      // Prefer JSON but accept the Atom service document too (some servers only
+      // serve XML) so the probe doesn't 406 a healthy base.
+      Accept: 'application/json, application/xml;q=0.9, */*;q=0.1',
     },
-    { timeout: input.timeout ?? DEFAULT_REACHABILITY_TIMEOUT_MS },
-  )
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+  }
+  const callOpts = {
+    timeout: input.timeout ?? DEFAULT_REACHABILITY_TIMEOUT_MS,
+    ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+  }
+  const raw =
+    input.retry === undefined
+      ? await request(config, callOpts)
+      : await requestWithRetry(config, { ...callOpts, retry: input.retry })
   // A 2xx that is NOT an OData service document must not read as healthy (the health
   // job would record `ok` for an invalid URL/credentials). The OData root is either a
   // JSON object/array (`{…}` / `[…]`) or an Atom service document (`<service>` /
@@ -704,7 +740,8 @@ export async function verifyReachability(input: {
     .slice(0, 8192)
     .toLowerCase()
   const looksJson = head.startsWith('{') || head.startsWith('[')
-  const looksXmlServiceDoc = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:service|app:service)\b/.test(head)
+  const looksXmlServiceDoc =
+    /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:service|app:service)\b/.test(head)
   if (!looksJson && !looksXmlServiceDoc) {
     throw new MetadataError(
       `The service root at ${root} did not return an OData document — the response is neither a JSON nor an XML service document (wrong base URL, or a sign-in portal)`,

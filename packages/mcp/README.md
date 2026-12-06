@@ -142,7 +142,8 @@ value inlined or their own secret mechanism):
 `$metadata`) checks the password against 1С — a wrong one is refused there, with nothing downloaded — then the
 base's schema is loaded into the data directory's `schemas/`, where the connection's first read takes it from
 (the server's memory, or the file a CLI `add` wrote) instead of downloading it again. Where a schema of that base
-URL and login is already kept, nothing is downloaded: a new password keeps it. `--no-verify` skips both.
+URL and login is already kept and fresh (24 h, below), nothing is downloaded: a new password keeps it. The service
+root is retried on a gateway's passing 502 / 503, as the download is. `--no-verify` skips both.
 
 Connections load lazily — `serve` starts instantly and loads a base's schema only on first use, so a
 predefined `config.json` plus `ONEC_<NAME>_PASSWORD` env vars is enough; nothing connects at boot. A schema

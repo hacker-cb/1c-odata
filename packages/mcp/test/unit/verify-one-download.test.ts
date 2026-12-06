@@ -9,6 +9,7 @@ import { runAdd } from '../../src/commands/add.js'
 import { runSetCredentials } from '../../src/commands/set-credentials.js'
 import { loadConfig, schemaStoreDir } from '../../src/config.js'
 import { ConnectionPool } from '../../src/connection-pool.js'
+import { upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { dataDirSchemaOptions } from '../../src/schema-store.js'
 import { SecretStore } from '../../src/secret-store.js'
@@ -59,6 +60,18 @@ afterEach(() => {
 })
 
 const downloads = () => hits.filter((h) => h.kind === 'metadata').length
+
+/** `name` saved as a person's `add` saves it: `BASE`, login `u`, password `pw`. */
+const upsertConnectionFor = (name: string) =>
+  upsertConnection({
+    dataDir: dir,
+    name,
+    baseUrl: BASE,
+    login: 'u',
+    serverTimezone: 'UTC',
+    password: 'pw',
+    insecure: true,
+  })
 
 /** The server's pool over the data directory, as `serve` builds it. */
 const serverPool = () =>
@@ -128,6 +141,40 @@ describe('a connection check costs one $metadata download, shared with the first
     expect(downloads()).toBe(1)
     const stored = loadConfig(dir).connections.c
     expect((await new SecretStore({ dataDir: dir, insecure: true }).read('c', stored))?.password).toBe('pw')
+  })
+
+  it('a cancelled check ends the download it started; a read that joined it loads once more (#236)', async () => {
+    const pool = serverPool()
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let first = true
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      if (isMetadata(url) && first) {
+        first = false
+        hits.push({ kind: 'metadata', password: 'pw' })
+        // The first download hangs until its signal aborts.
+        await new Promise<void>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          void held
+        })
+      }
+      hits.push({ kind: isMetadata(url) ? 'metadata' : 'root', password: 'pw' })
+      return oneCResponse(url)
+    })
+    const controller = new AbortController()
+    const conn = { baseUrl: BASE, auth: { username: 'u', password: 'pw' }, serverTimezone: 'UTC' }
+    const check = pool.loadSchema(conn, controller.signal)
+    await vi.waitFor(() => expect(downloads()).toBe(1))
+    // A read of a configured connection of the same root, login and password joins that download.
+    await upsertConnectionFor('c')
+    const read = pool.get('c')
+    controller.abort('cancelled')
+    await expect(check).rejects.toBe('cancelled')
+    const { client } = await read
+    expect(client.metadataIndex.schemaNamespace).toBe('StandardODATA')
+    release()
   })
 
   it('the CLI set-credentials of a stored schema’s connection: the probe, no download', async () => {
