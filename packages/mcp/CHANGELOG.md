@@ -1,5 +1,34 @@
 # @1c-odata/mcp
 
+## 0.15.0
+
+### Minor Changes
+
+- [#396](https://github.com/hacker-cb/1c-odata/pull/396) [`7ea7bdf`](https://github.com/hacker-cb/1c-odata/commit/7ea7bdf555aed036e8784e63a383f2197bb6d03f) Thanks [@hacker-cb](https://github.com/hacker-cb)! - Checking a connection no longer downloads `$metadata` twice ([#386](https://github.com/hacker-cb/1c-odata/issues/386)). `add` / `add_connection` and `set-credentials` / `set_credentials` checked the credentials by downloading the base's whole `$metadata` (10–15 MB) and throwing it away; the connection's first read then downloaded it again. Now the check is a GET of the service root — the password checked against 1С, a wrong one refused with nothing downloaded — then the schema is loaded through the connections' own schema source into `<dataDir>/schemas`: the server's first read takes it from memory, or from the file a CLI `add` wrote. Where a schema of that base URL and login is already kept, nothing is downloaded — a new password keeps it. A cancelled `add_connection` / `set_credentials` still aborts the download it started.
+
+  `@1c-odata/mcp/internal`: `verifyConnectivity` takes a required `schemas` — a `SchemaSource` the schema is loaded into and kept by, or a `SchemaLoader` (`ConnectionPool.loadSchema(conn, signal)`, which downloads through the pool's `fetch` and releases the schema with the pool's own) — and an optional `fetch` for the probe and for a download it starts through a `SchemaSource`. Given that `fetch`, its `signal` ends such a download too; without one it ends the wait, and the download goes on for the source. The probe goes by `fetch`, else `globalThis.fetch` — not by the source's transport. Its `timeout` is now the service-root probe's, per attempt (default 120 s), and the probe retries a 502 / 503 as the download does. `verifyReachability` takes `signal`, `fetch` and `retry`.
+
+  ```ts
+  // 0.14
+  await verifyConnectivity({ baseUrl, login, password });
+  // 0.15
+  await verifyConnectivity({
+    baseUrl,
+    login,
+    password,
+    schemas: mySchemaSource,
+  });
+  ```
+
+### Patch Changes
+
+- [#396](https://github.com/hacker-cb/1c-odata/pull/396) [`7ea7bdf`](https://github.com/hacker-cb/1c-odata/commit/7ea7bdf555aed036e8784e63a383f2197bb6d03f) Thanks [@hacker-cb](https://github.com/hacker-cb)! - The service-root check (`verifyReachability`, and now every `add` / `set-credentials` check) no longer stalls on a reply opening with many XML comments and no service document: the pattern reading the reply's head tried every way of splitting the comments — 28 empty comments took 4.5 s, and the event loop of the server was held meanwhile. Each comment and declaration now ends at its own close, read in linear time.
+
+  A JSON reply passes that check only where it is an OData service document — 1С's `{"odata.metadata": …, "value": [{"name": …, "url": …}]}` or a verbose `{"d": {"EntitySets": […]}}`: a gateway's 200 with any other JSON object (an error, a sign-in form) no longer reads as a healthy base or a checked password.
+
+- Updated dependencies [[`526b025`](https://github.com/hacker-cb/1c-odata/commit/526b025c3ead3061f914d1ed0208d677d8061043), [`5092108`](https://github.com/hacker-cb/1c-odata/commit/5092108940abf7cc1aaad467f040da8eb0f9f850), [`d11dac3`](https://github.com/hacker-cb/1c-odata/commit/d11dac384234a2231404b149ebac55252372b305)]:
+  - @1c-odata/client@0.15.0
+
 ## 0.14.0
 
 ### Minor Changes
