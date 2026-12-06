@@ -169,12 +169,42 @@ describe('a connection check costs one $metadata download, shared with the first
     await vi.waitFor(() => expect(downloads()).toBe(1))
     // A read of a configured connection of the same root, login and password joins that download.
     await upsertConnectionFor('c')
+    const gets = vi.spyOn(pool.schemas, 'get')
     const read = pool.get('c')
+    // The read has reached the source while the download hangs: it joins it.
+    await vi.waitFor(() => expect(gets).toHaveBeenCalledTimes(1))
     controller.abort('cancelled')
     await expect(check).rejects.toBe('cancelled')
     const { client } = await read
     expect(client.metadataIndex.schemaNamespace).toBe('StandardODATA')
+    expect(downloads()).toBe(2)
     release()
+  })
+
+  it('a check that joined another’s download goes on when that one is cancelled', async () => {
+    const pool = serverPool()
+    let first = true
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+      hits.push({ kind: isMetadata(url) ? 'metadata' : 'root', password: 'pw' })
+      if (isMetadata(url) && first) {
+        first = false
+        await new Promise<void>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+        })
+      }
+      return oneCResponse(url)
+    })
+    const conn = { baseUrl: BASE, auth: { username: 'u', password: 'pw' }, serverTimezone: 'UTC' }
+    const cancelled = new AbortController()
+    const gets = vi.spyOn(pool.schemas, 'get')
+    const one = pool.loadSchema(conn, cancelled.signal)
+    await vi.waitFor(() => expect(downloads()).toBe(1))
+    const two = pool.loadSchema(conn, new AbortController().signal)
+    await vi.waitFor(() => expect(gets).toHaveBeenCalledTimes(2))
+    cancelled.abort('cancelled')
+    await expect(one).rejects.toBe('cancelled')
+    expect((await two).index.schemaNamespace).toBe('StandardODATA')
+    expect(downloads()).toBe(2)
   })
 
   it('the CLI set-credentials of a stored schema’s connection: the probe, no download', async () => {

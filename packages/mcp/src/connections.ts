@@ -625,10 +625,12 @@ export async function verifyConnectivity(input: {
    */
   schemas: SchemaSource | SchemaLoader
   /**
-   * The `fetch` of the probe, and of the download where this call starts one
-   * through a `SchemaSource` — one this call's `signal` ends too, so a cancel
-   * stops it; `schemas`' own where left out. A download this call joins goes
-   * by its starter's. A `SchemaLoader` downloads through its own.
+   * The `fetch` of the probe — `globalThis.fetch` where left out, whatever
+   * `schemas` downloads with: pass your transport here where it is not the
+   * global one — and of the download where this call starts one through a
+   * `SchemaSource`, each request ended by this call's `signal` too;
+   * `schemas`' own where left out. A download this call joins goes by its
+   * starter's. A `SchemaLoader` downloads through its own.
    */
   fetch?: FetchLike
   /** The service-root probe's timeout (ms), per attempt; default 120 000. The download goes by `schemas`' own. */
@@ -661,15 +663,21 @@ export async function verifyConnectivity(input: {
   }
   await schemas.get(conn, {
     ...(signal !== undefined ? { signal } : {}),
-    ...(fetch !== undefined ? { fetch } : {}),
+    ...(fetch !== undefined ? { fetch: signal === undefined ? fetch : endedBy(fetch, signal) } : {}),
   })
+}
+
+/** `fetch`, each request ended by `signal` too — the download a cancelled check started stops with it (#236). */
+function endedBy(fetch: FetchLike, signal: AbortSignal): FetchLike {
+  return (url, init) => fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
 }
 
 /**
  * What loads a connection's schema for {@link verifyConnectivity} through a
  * source of its own — the server's `ConnectionPool`: its `fetch`, a download
  * the call's `signal` ends, and the schema released once no configured
- * connection reads by it.
+ * connection reads by it. The connection's `serverTimezone` is a placeholder
+ * (`UTC`): load the schema by it, never read data.
  */
 export interface SchemaLoader {
   loadSchema(conn: Connection, signal?: AbortSignal): Promise<unknown>

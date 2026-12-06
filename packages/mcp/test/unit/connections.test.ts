@@ -480,7 +480,8 @@ describe('verifyConnectivity (#386)', () => {
   it('probes the service root with the password, then gets the schema of the root and login from the source', async () => {
     vi.mocked(requestWithRetry).mockClear()
     const { schemas, get } = source()
-    const signal = new AbortController().signal
+    const controller = new AbortController()
+    const signal = controller.signal
     const fetch = vi.fn()
     await verifyConnectivity({
       baseUrl: 'http://user:secret@HOST/odata/',
@@ -501,7 +502,14 @@ describe('verifyConnectivity (#386)', () => {
     // The key the stored connection's reads go by: the root as stored, the login trimmed.
     expect(conn?.baseUrl).toBe('http://host/odata')
     expect(conn?.auth).toEqual({ username: 'u', password: 'pw' })
-    expect(getOpts).toEqual({ signal, fetch })
+    expect(getOpts?.signal).toBe(signal)
+    // The download this call starts goes by the caller's fetch, ended by the call's signal too (#236).
+    await getOpts?.fetch?.('http://host/odata/$metadata', { signal: new AbortController().signal })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const sent = fetch.mock.calls[0]?.[1] as RequestInit
+    expect(sent.signal?.aborted).toBe(false)
+    controller.abort()
+    expect(sent.signal?.aborted).toBe(true)
   })
 
   it('a wrong password fails at the probe: no schema is loaded', async () => {
@@ -631,19 +639,20 @@ describe('verifyReachability', () => {
   })
 
   it('reads many leading comments with no <service> in linear time — refused, the event loop not held', async () => {
-    // Each comment stops at its own `-->`: a match running across several had to try every split of them.
+    // Each comment stops at its own `-->`: a match running across several had to try every split of them —
+    // 27 comments took the old pattern seconds (28: 4.5 s), few enough that a regression fails here, not hangs.
     vi.mocked(request).mockResolvedValueOnce({
       status: 200,
       statusText: 'OK',
       headers: {},
-      body: `${'<!---->'.repeat(1100)}<body/>`,
+      body: `${'<!---->'.repeat(27)}<body/>`,
       durationMs: 1,
     })
     const started = performance.now()
     await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
       /OData document/,
     )
-    expect(performance.now() - started).toBeLessThan(1_000)
+    expect(performance.now() - started).toBeLessThan(250)
   })
 })
 
