@@ -335,7 +335,9 @@ export interface PageOptions extends RequestOptions {
    *   and the rows are told apart by the whole row, not the key: a key that
    *   leaves a dimension out never makes two rows pass for one. Where the set
    *   changes meanwhile, such a key — not a total order — fails the read with
-   *   a `ConsistencyError` rather than lose a row unseen.
+   *   a `ConsistencyError` rather than lose a row unseen — and so does a
+   *   resource of the row a page opens with changing between two pages (the
+   *   whole row is its identity), the set unchanged otherwise: read again.
    * - A `select()` on a virtual table changes what 1С groups the rows by;
    *   the counts are taken without it — a narrower `select()` fails the read
    *   with `reason: 'rows'`.
@@ -364,17 +366,22 @@ function keyOption(given: unknown, consistency: unknown, method: string): readon
       received: given,
     })
   }
-  // Every index read, a hole included (`every` / `map` skip one): a sparse array is no list of names.
-  const items = Array.isArray(given)
-    ? Array.from({ length: given.length }, (_, i) => (Object.hasOwn(given, i) ? (given as unknown[])[i] : undefined))
-    : []
-  if (!Array.isArray(given) || items.length === 0 || !items.every((k) => typeof k === 'string' && k.trim() !== '')) {
+  // Every index read, up to the first that is no name — a hole included (`every` / `map` skip one).
+  const items: string[] = []
+  if (Array.isArray(given)) {
+    for (let i = 0; i < given.length; i++) {
+      const k: unknown = Object.hasOwn(given, i) ? given[i] : undefined
+      if (typeof k !== 'string' || k.trim() === '') break
+      items.push(k)
+    }
+  }
+  if (!Array.isArray(given) || items.length === 0 || items.length !== given.length) {
     throw new InvalidArgumentError(`${method}({ key }) must be a non-empty array of the rows' field names`, {
       argument: 'key',
       received: given,
     })
   }
-  const key = items.map((k) => (k as string).trim())
+  const key = items.map((k) => k.trim())
   if (new Set(key).size !== key.length) {
     throw new InvalidArgumentError(`${method}({ key }) names a field twice`, { argument: 'key', received: given })
   }
@@ -550,7 +557,13 @@ function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknow
     )
   }
   const types = keyTypes(schema, key)
-  if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i] && types[i] === plan.types[i])) return
+  const identity = rowKey(q.entitySet, schema, plan.given).identity
+  if (
+    identity === plan.identity &&
+    key.length === plan.key.length &&
+    key.every((k, i) => k === plan.key[i] && types[i] === plan.types[i])
+  )
+    return
   throw new InvalidArgumentError(
     `The schema refreshed during the checked read of ${JSON.stringify(q.entitySet)} (page at $skip ${skip}) gives its rows another key — ${key.map((k, i) => `${k} ${types[i]}`).join(', ') || 'none'} for ${plan.key.map((k, i) => `${k} ${plan.types[i]}`).join(', ')}: the read was ordered and deduplicated by the old one — read again`,
     { argument: 'consistency', received: q.entitySet },
@@ -568,6 +581,11 @@ class Tally {
   #distinct = 0
   #duplicates = 0
   #before = new Set<string>()
+  /**
+   * Every row handed out, by its identity — kept only where rows are told apart whole (a caller's key, #390): an
+   * order by such a key is not total, so a row may come again from any page before, not the last one only.
+   */
+  #handed: Set<string> | undefined
   /** The key of the last row read — the anchor the next page must open with; none before the first page. */
   #last: string | undefined
 
@@ -607,6 +625,12 @@ class Tally {
       // Past a matched anchor no row of the page before comes again where the set stood still: one that does is a
       // boundary that moved — or a server that ignores `$skip`, which would otherwise read on forever.
       if (this.#last !== undefined && this.#before.has(k)) throw this.#error('shift', undefined, offset + i)
+      if (plan.identity === 'row') {
+        this.#handed ??= new Set()
+        // A row handed out on any page before, come again: rows of an incomplete key reordered between requests —
+        // another row may have been passed over for it.
+        if (!keys.has(k) && this.#handed.has(k)) throw this.#error('shift', undefined, offset + i)
+      }
       const seen = keys.has(k)
       keys.add(k)
       if (seen) {
@@ -616,6 +640,7 @@ class Tally {
       kept.push(row)
     }
     this.#before = keys
+    if (this.#handed !== undefined) for (const k of keys) this.#handed.add(k)
     if (last !== undefined) this.#last = last
     this.#distinct += kept.length
     if (this.#distinct > this.#expected) throw this.#error('rows', undefined)
@@ -671,11 +696,20 @@ function identityOf(row: unknown, plan: RowIdentity, entitySet: string, at: numb
   const key = keyOfRow(row, plan.key, entitySet, at)
   if (plan.identity === 'key') return key
   const r = row as Record<string, unknown>
-  return JSON.stringify(
-    Object.keys(r)
-      .sort()
-      .map((k) => [k, plainValue(r[k])]),
-  )
+  try {
+    // Every field as JSON writes it — a nested value whole, a `OneCDateTime` by its `toJSON`, a `bigint` as its text.
+    return JSON.stringify(
+      Object.keys(r)
+        .sort()
+        .map((k) => [k, r[k]]),
+      (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v),
+    )
+  } catch (cause) {
+    throw new ParseError(
+      `The row at $skip ${at} of the checked read of ${JSON.stringify(entitySet)} does not serialize: no row is told apart by it`,
+      { cause },
+    )
+  }
 }
 
 /** A value as one key text takes it: a `bigint` or an object (a `OneCDateTime`) by its text. */

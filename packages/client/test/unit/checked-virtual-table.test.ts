@@ -296,6 +296,46 @@ describe('review r-e84f47fd (#390)', () => {
   })
 })
 
+describe('review r-88198910 (#390)', () => {
+  const B = 'AccumulationRegister_X/Balance()'
+  const A = { Номенклатура_Key: g(1), Склад_Key: g(1) }
+  const Bb = { Номенклатура_Key: g(1), Склад_Key: g(2) }
+  const C = { Номенклатура_Key: g(1), Склад_Key: g(3) }
+
+  it('a row of a page two back come again under an incomplete key is caught — the row passed over is never lost unseen', async () => {
+    // Pages of one (two with the anchor) answered [A], [A, B], [B, A], [A]: every anchor matches, and C is never read.
+    const answers = [[A], [A, Bb], [Bb, A], [A]]
+    let call = 0
+    const { client } = base1C([A, Bb, C], () => answers[call++] ?? [])
+    const e = await failure(() =>
+      all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key'], pageSize: 1 })),
+    )
+    expect(e).toBeInstanceOf(ConsistencyError)
+    expect((e as ConsistencyError).reason).toBe('shift')
+  })
+
+  it('a resource of the anchor row changing between pages fails the read — the whole row is its identity', async () => {
+    let call = 0
+    const { client } = base1C([A, Bb], (_all, skip, top) => {
+      const now = call++ === 0 ? [{ ...A, КоличествоBalance: 10 }, Bb] : [{ ...A, КоличествоBalance: 11 }, Bb]
+      return now.slice(skip, skip + top)
+    })
+    const e = await failure(() =>
+      all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key', 'Склад_Key'], pageSize: 1 })),
+    )
+    expect((e as ConsistencyError).reason).toBe('shift')
+  })
+
+  it('rows told apart whole keep nested values apart, and a field that is no plain value never breaks the read', async () => {
+    const rows = [
+      { ...A, 'odata.x': { toString: null, Код: 'A' } },
+      { ...A, 'odata.x': { toString: null, Код: 'B' } },
+    ]
+    const { client } = base1C(rows)
+    expect(await all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key'] }))).toHaveLength(2)
+  })
+})
+
 describe('checked read keyed by the schema (#390)', () => {
   it('a set’s key given must be the schema’s', async () => {
     const { client } = base1C([{ Ref_Key: g(1), Code: '1' }])
