@@ -1,15 +1,16 @@
+import type { ODataV3Client } from '@1c-odata/client'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { activeFixtures, makeClient } from '../helpers.js'
+import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient } from '../helpers.js'
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 for (const { fixture, profile } of activeFixtures()) {
   describe(`live smoke: ${fixture.id}`, () => {
-    let client: ReturnType<typeof makeClient>
+    let client: ODataV3Client
 
-    beforeAll(() => {
-      client = makeClient(fixture)
-    })
+    beforeAll(async () => {
+      client = await liveClient(fixture)
+    }, LIVE_SCHEMA_TIMEOUT)
 
     it(`top(1) on ${profile.smoke.catalogName} returns a row with GUID Ref_Key`, async () => {
       const result = await client

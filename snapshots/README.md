@@ -48,4 +48,6 @@ The test setup installs an undici `ProxyAgent` directly from `HTTP_PROXY` / `HTT
 
 Then `pnpm test` exercises every gate (unit + offline + live + write + e2e). Without `.env.local`, the live and write categories are silently skipped — setting any single `ONEC_<ID>_URL` activates only that fixture; missing URLs skip cleanly.
 
+Live and write tests read by the base's **live** `$metadata`, not by its snapshot: a field the stand gained since the snapshot was taken is in their schema, so the stand changing never turns them red (#392). The snapshots stay the offline tests' input. The schema is downloaded **once a base per run** (`liveSchema` in `packages/client/test/integration/helpers.ts`): `test:integration:live` and `test:integration:write` run their files one after another in one worker (`vitest run --no-isolate --no-file-parallelism`), so every file shares that one download — the shared stand gives way under a stream of ~15 MB requests. A plain `vitest run` of several live files downloads once a file.
+
 `.env.local` is git-ignored. Values never leave the developer machine and are not part of the published package.

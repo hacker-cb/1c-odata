@@ -1,5 +1,6 @@
+import type { ODataV3Client } from '@1c-odata/client'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { activeFixtures, makeClient } from '../helpers.js'
+import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient } from '../helpers.js'
 
 // Read-only live coverage for register virtual-table function imports across
 // Accumulation / Information / Accounting registers. A wrong parameter name or
@@ -22,7 +23,7 @@ import { activeFixtures, makeClient } from '../helpers.js'
 // URL shape under test (StartPeriod / EndPeriod, a point Period) is the same.
 // April 2026: every call that returned rows over 2020–2035 still returns rows
 // here (the one movement of bp's AccumulationRegister_ВозвратыТоваров falls
-// in it). Bounds in the server's time (`makeClient`: Europe/Moscow).
+// in it). Bounds in the server's time (`connectionOf`: Europe/Moscow).
 const from = new Date('2026-04-01T00:00:00+03:00')
 const to = new Date('2026-04-30T23:59:59+03:00')
 const TOP = { top: 50 }
@@ -56,10 +57,10 @@ for (const { fixture, profile } of activeFixtures()) {
   if (!reg) continue
 
   describe(`live register virtual tables: ${fixture.id}`, () => {
-    let client: ReturnType<typeof makeClient>
-    beforeAll(() => {
-      client = makeClient(fixture)
-    })
+    let client: ODataV3Client
+    beforeAll(async () => {
+      client = await liveClient(fixture)
+    }, LIVE_SCHEMA_TIMEOUT)
 
     // ── AccumulationRegister ──────────────────────────────────────────────
     it(`balance({ Period }) on ${reg.balanceSet} resolves to an array (point Period)`, async () => {

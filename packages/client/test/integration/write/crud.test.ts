@@ -1,15 +1,16 @@
+import type { ODataV3Client } from '@1c-odata/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { activeFixtures, makeClient, testPrefix, writesAllowed } from '../helpers.js'
+import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient, testPrefix, writesAllowed } from '../helpers.js'
 
 for (const { fixture, profile } of activeFixtures()) {
   describe.skipIf(!writesAllowed() || !profile.crud)(`live write CRUD: ${fixture.id}`, () => {
     const crud = profile.crud!
-    let client: ReturnType<typeof makeClient>
+    let client: ODataV3Client
     const created: string[] = []
 
-    beforeAll(() => {
-      client = makeClient(fixture)
-    })
+    beforeAll(async () => {
+      client = await liveClient(fixture)
+    }, LIVE_SCHEMA_TIMEOUT)
 
     afterAll(async () => {
       // Defensive cleanup — drop anything we created if the test exited mid-flow.

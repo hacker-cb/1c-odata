@@ -1,9 +1,9 @@
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BusinessError } from '@1c-odata/client'
+import { BusinessError, type ODataV3Client } from '@1c-odata/client'
 import { and } from '@1c-odata/client/filter'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { activeFixtures, type FixtureProfile, makeClient, writesAllowed } from '../helpers.js'
+import { activeFixtures, type FixtureProfile, LIVE_SCHEMA_TIMEOUT, liveClient, writesAllowed } from '../helpers.js'
 
 /**
  * The `Description` of the record this test writes to — its own, found by
@@ -21,11 +21,11 @@ type ValueStorage = NonNullable<FixtureProfile['valueStorage']>
 for (const { fixture, profile } of activeFixtures()) {
   describe.skipIf(!writesAllowed() || !profile.valueStorage)(`live write ValueStorage: ${fixture.id}`, () => {
     const vs = profile.valueStorage as ValueStorage
-    let client: ReturnType<typeof makeClient>
+    let client: ODataV3Client
 
-    beforeAll(() => {
-      client = makeClient(fixture)
-    })
+    beforeAll(async () => {
+      client = await liveClient(fixture)
+    }, LIVE_SCHEMA_TIMEOUT)
 
     it('round-trips a payload through writeStream + readStream on its own record', async (ctx) => {
       // What the stand itself refuses — 1С's business logic (`ПередЗаписью`
@@ -82,7 +82,7 @@ function annotate(fixtureId: string, what: string): string {
  * or 1С's business logic refusing the record.
  */
 async function ensureOwnRecord(
-  client: ReturnType<typeof makeClient>,
+  client: ODataV3Client,
   vs: ValueStorage,
   fixtureId: string,
 ): Promise<{ refKey: string } | { refused: string }> {
@@ -109,7 +109,7 @@ async function ensureOwnRecord(
 }
 
 /** The record of `vs.catalogName` marked {@link MARKER} and not marked for deletion, if there is one. */
-async function findOwnRecord(client: ReturnType<typeof makeClient>, vs: ValueStorage): Promise<string | undefined> {
+async function findOwnRecord(client: ODataV3Client, vs: ValueStorage): Promise<string | undefined> {
   const found = await client
     .query<{ Ref_Key: string; Description: string; DeletionMark: boolean }>(vs.catalogName)
     .filter((f) => and(f.Description.eq(MARKER), f.DeletionMark.eq(false)))
@@ -120,7 +120,7 @@ async function findOwnRecord(client: ReturnType<typeof makeClient>, vs: ValueSto
 }
 
 /** The first record of `vs.owner.catalogName` not marked for deletion — the owner of a record created here. */
-async function findOwner(client: ReturnType<typeof makeClient>, vs: ValueStorage): Promise<string | undefined> {
+async function findOwner(client: ODataV3Client, vs: ValueStorage): Promise<string | undefined> {
   const owners = await client
     .query<{ Ref_Key: string; DeletionMark: boolean }>(vs.owner.catalogName)
     .filter((f) => f.DeletionMark.eq(false))
@@ -131,11 +131,7 @@ async function findOwner(client: ReturnType<typeof makeClient>, vs: ValueStorage
 }
 
 /** Create the test's own record under `owner`, kept for the next run. */
-async function createOwnRecord(
-  client: ReturnType<typeof makeClient>,
-  vs: ValueStorage,
-  owner: string,
-): Promise<string> {
+async function createOwnRecord(client: ODataV3Client, vs: ValueStorage, owner: string): Promise<string> {
   const created = await client.entity<Record<string, unknown> & { Ref_Key: string }>(vs.catalogName).create(
     {
       Description: MARKER,
