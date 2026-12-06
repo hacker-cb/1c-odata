@@ -22,8 +22,28 @@ const index = testIndex(
         Серия: 'Edm.String',
         Объект: 'Edm.String',
         Объект_Type: 'Edm.String',
+        Партия: 'Edm.String',
+        Партия_Key: 'Edm.String',
         КоличествоBalance: 'Edm.Double',
       },
+      AccountingRegister_Y_Balance: {
+        Account_Key: 'Edm.Guid',
+        Организация_Key: 'Edm.Guid',
+        ExtDimension1: 'Edm.String',
+        ExtDimension1_Type: 'Edm.String',
+        СуммаBalance: 'Edm.Double',
+      },
+      AccumulationRegister_X_Нечто: { Номенклатура_Key: 'Edm.Guid' },
+    },
+    sets: { AccountingRegister_Y: { Recorder: 'Edm.String', Recorder_Type: 'Edm.String', Period: 'Edm.DateTime' } },
+    functions: {
+      AccumulationRegister_X: {
+        Balance: 'AccumulationRegister_X_Balance',
+        Turnovers: 'AccumulationRegister_X_Turnover',
+        BalanceAndTurnovers: 'AccumulationRegister_X_BalanceAndTurnover',
+        Нечто: 'AccumulationRegister_X_Нечто',
+      },
+      AccountingRegister_Y: { Balance: 'AccountingRegister_Y_Balance' },
     },
   }),
 )
@@ -150,24 +170,26 @@ describe('checked read of a virtual table without Dimensions= — the caller’s
     expect((e as InvalidArgumentError).argument).toBe('key')
   })
 
-  it('an incomplete key, two rows sharing it on one page: loud — a ConsistencyError, never a row lost unseen', async () => {
-    const rows = [
-      { Номенклатура_Key: g(1), Склад_Key: g(1) },
-      { Номенклатура_Key: g(1), Склад_Key: g(2) },
-    ]
-    const { client } = base1C(rows)
-    const e = await failure(() => all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key'] })))
-    expect(e).toBeInstanceOf(ConsistencyError)
-    expect((e as ConsistencyError).reason).toBe('rows')
-  })
-
-  it('an incomplete key, two rows sharing it across a page boundary: the anchor matches the other row — still loud', async () => {
+  it('an incomplete key, two rows sharing it across a page boundary: read whole where the set holds still', async () => {
     const rows = [
       { Номенклатура_Key: g(1), Склад_Key: g(1) },
       { Номенклатура_Key: g(1), Склад_Key: g(2) },
       { Номенклатура_Key: g(2), Склад_Key: g(1) },
     ]
     const { client } = base1C(rows)
+    const got = await all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key'], pageSize: 1 }))
+    expect(got).toEqual(rows)
+  })
+
+  it('…and loud where 1С orders the rows sharing it otherwise between pages: the anchor is not taken for the other row', async () => {
+    const A = { Номенклатура_Key: g(1), Склад_Key: g(1) }
+    const Bb = { Номенклатура_Key: g(1), Склад_Key: g(2) }
+    const C = { Номенклатура_Key: g(2), Склад_Key: g(1) }
+    let call = 0
+    // An order by an incomplete key is not total: a server may give the tied rows in another order on each request.
+    const { client } = base1C([A, Bb, C], (_all, skip, top) =>
+      (call++ % 2 === 0 ? [A, Bb, C] : [Bb, A, C]).slice(skip, skip + top),
+    )
     const got: Row[] = []
     const e = await failure(async () => {
       for await (const page of client
@@ -176,8 +198,7 @@ describe('checked read of a virtual table without Dimensions= — the caller’s
         got.push(...page)
     })
     expect(e).toBeInstanceOf(ConsistencyError)
-    // The second row of the shared key is never handed out as if read whole.
-    expect(got.length).toBeLessThan(rows.length)
+    expect(got.length).toBeLessThan(3)
   })
 
   it('a key without consistency: checked is refused', async () => {
@@ -190,6 +211,88 @@ describe('checked read of a virtual table without Dimensions= — the caller’s
     const { client } = base1C([])
     const e = await failure(() => all(client.query(B).pages({ consistency: 'checked', key: key as never })))
     expect((e as InvalidArgumentError).argument).toBe('key')
+  })
+})
+
+describe('review r-e84f47fd (#390)', () => {
+  const B = 'AccumulationRegister_X/Balance()'
+
+  it('an incomplete key, a row removed before the cursor and one written past it: the anchor is never taken for another row', async () => {
+    // A, B share Номенклатура; C differs. After the first page A leaves the set and D joins at its end — the counts
+    // stay equal. Told apart by the key alone, B would pass for the anchor A and be dropped unseen.
+    const A = { Номенклатура_Key: g(1), Склад_Key: g(1) }
+    const Bb = { Номенклатура_Key: g(1), Склад_Key: g(2) }
+    const C = { Номенклатура_Key: g(2), Склад_Key: g(1) }
+    const D = { Номенклатура_Key: g(3), Склад_Key: g(1) }
+    let call = 0
+    const { client } = base1C([A, Bb, C], (_all, skip, top) => {
+      const now = call++ === 0 ? [A, Bb, C] : [Bb, C, D]
+      return now.slice(skip, skip + top)
+    })
+    const got: Row[] = []
+    const e = await failure(async () => {
+      for await (const page of client
+        .query(B)
+        .pages({ consistency: 'checked', key: ['Номенклатура_Key'], pageSize: 1 }))
+        got.push(...page)
+    })
+    expect(e).toBeInstanceOf(ConsistencyError)
+    expect((e as ConsistencyError).reason).toBe('shift')
+  })
+
+  it('an incomplete key with the set unchanged: rows sharing it are all handed out', async () => {
+    const rows = [
+      { Номенклатура_Key: g(1), Склад_Key: g(1) },
+      { Номенклатура_Key: g(1), Склад_Key: g(2) },
+      { Номенклатура_Key: g(2), Склад_Key: g(1) },
+    ]
+    const { client } = base1C(rows)
+    expect(await all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key'] }))).toHaveLength(3)
+  })
+
+  it('an accounting register’s Dimensions= gives no key — its rows group by account and subconto too', async () => {
+    const { client, fetch } = base1C([])
+    const e = await failure(() =>
+      all(client.query("AccountingRegister_Y/Balance(Dimensions='Организация')").pages({ consistency: 'checked' })),
+    )
+    expect((e as InvalidArgumentError).argument).toBe('key')
+    expect((e as Error).message).toContain('account')
+    expect(fetch).not.toHaveBeenCalled()
+    const rows = [{ Account_Key: g(1), Организация_Key: g(1), ExtDimension1: 'a', ExtDimension1_Type: 'Edm.String' }]
+    const ok = base1C(rows)
+    const key = ['Account_Key', 'Организация_Key', 'ExtDimension1', 'ExtDimension1_Type']
+    expect(
+      await all(
+        ok.client
+          .query("AccountingRegister_Y/Balance(Dimensions='Организация')")
+          .pages({ consistency: 'checked', key }),
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('a sparse key array is refused before any request', async () => {
+    const { client, fetch } = base1C([])
+    const key = ['Номенклатура_Key']
+    key.length = 2
+    const e = await failure(() => all(client.query(B).pages({ consistency: 'checked', key })))
+    expect((e as InvalidArgumentError).argument).toBe('key')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('a D_Key that is no reference does not stand for the dimension D', async () => {
+    const { client, urls } = base1C([{ Партия: 'p', Партия_Key: 'x' }])
+    await all(client.query("AccumulationRegister_X/Balance(Dimensions='Партия')").pages({ consistency: 'checked' }))
+    expect(reads(urls)[0]?.searchParams.get('$orderby')).toBe('Партия asc')
+  })
+
+  it('Dimensions named in another case, and a dimension named twice', async () => {
+    const { client, urls } = base1C([{ Номенклатура_Key: g(1) }])
+    await all(
+      client
+        .query("AccumulationRegister_X/Balance(dimensions='Номенклатура, Номенклатура')")
+        .pages({ consistency: 'checked' }),
+    )
+    expect(reads(urls)[0]?.searchParams.get('$orderby')).toBe('Номенклатура_Key asc')
   })
 })
 
@@ -206,7 +309,10 @@ describe('checked read keyed by the schema (#390)', () => {
     const e = await failure(() =>
       all(client.query('AccumulationRegister_X/Нечто()').pages({ consistency: 'checked', key: ['Номенклатура_Key'] })),
     )
+    // A virtual table the schema holds (no UnknownSchemaNameError), refused for taking no Dimensions.
     expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('consistency')
+    expect((e as Error).message).toContain('have none in the schema')
   })
 })
 

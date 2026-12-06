@@ -229,13 +229,13 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
       let rows = read.value.value
       // A page of its anchor alone is the end — a page asked without one would read past a boundary no row checks:
       // a server that answers short pages fails a checked read with `reason: 'rows'`, never skips a row unseen.
-      if (anchored && checked !== undefined && tally !== undefined) rows = tally.anchor(rows, checked.key, skip)
+      if (anchored && checked !== undefined && tally !== undefined) rows = tally.anchor(rows, checked, skip)
       if (rows.length === 0) break
       // Defensive cap: a server that ignores $top must not take the read past `.top()`.
       let page = remaining !== undefined && rows.length > remaining ? rows.slice(0, remaining) : rows
       received += page.length
       offset += page.length
-      if (checked !== undefined && tally !== undefined) page = tally.take(page, checked.key, offset - page.length)
+      if (checked !== undefined && tally !== undefined) page = tally.take(page, checked, offset - page.length)
       if (page.length > 0) yield page
     }
     if (tally !== undefined) tally.settle(await query._countAt(at, callOpts, false))
@@ -300,8 +300,8 @@ export interface PageOptions extends RequestOptions {
    *
    * A path whose rows have no key in the schema — a register's virtual table,
    * a path into a tabular part — is an `InvalidArgumentError` before any
-   * request; save a `Balance` / `Turnovers` / `BalanceAndTurnovers` with its
-   * key from `Dimensions=` or {@link PageOptions.key} (#390).
+   * request; save a register's `Balance` / `Turnovers` / `BalanceAndTurnovers`
+   * with its key from `Dimensions=` or {@link PageOptions.key} (#390).
    *
    * **Cost.** Two `$count` requests and a row more per page, and each page ordered by the
    * key: 1С sorts the whole set for every page. Measured on УТ 11.5 (a test
@@ -318,22 +318,27 @@ export interface PageOptions extends RequestOptions {
    * the row, each one its schema declares. Only beside `consistency: 'checked'`
    * (an `InvalidArgumentError` otherwise).
    *
-   * - **`Balance` / `Turnovers` / `BalanceAndTurnovers` with `Dimensions=`**
+   * - **An accumulation register's `Balance` / `Turnovers` /
+   *   `BalanceAndTurnovers` with `Dimensions=`**
    *   (`AccumulationRegister_X/Balance(Dimensions='Номенклатура,Склад')`): a row
    *   aggregates one combination of the dimensions named, so those are its key
    *   — the client takes it from the path itself: each dimension `D` as the
-   *   row's field `D_Key` (a reference), `D` (a primitive), or `D` with
-   *   `D_Type` (a composite type), by the row's schema; a dimension the row's
-   *   schema does not hold is an `InvalidArgumentError`. A `key` given there
-   *   must name the same fields (in any order — the order of the `$orderby`).
-   * - **Without `Dimensions=`** the row carries every dimension of the
-   *   register, which the EDMX does not tell from its resources and
-   *   attributes: the key is the caller's to name — every dimension field of
-   *   the row. Only that each field is in the row's schema is checked; a key
-   *   that leaves a dimension out makes rows share a key — a duplicate dropped
-   *   on a page, or a row of the page before met again past the anchor — and
-   *   the read fails with a `ConsistencyError` (`'rows'`, `'shift'`) rather
-   *   than lose a row unseen.
+   *   row's field `D_Key` (a reference), `D` with `D_Type` (a composite type),
+   *   or `D` (a primitive), by the row's schema; a dimension the row's schema
+   *   does not hold is an `InvalidArgumentError`. A `key` given there must name
+   *   the same fields (in any order — the order of the `$orderby`).
+   * - **Without `Dimensions=`, or on an accounting register** (whose rows
+   *   aggregate the account and subconto too, which `Dimensions=` does not
+   *   name), the row's dimensions are not told by the EDMX from its resources
+   *   and attributes: the key is the caller's to name — every field the rows
+   *   are grouped by. Only that each field is in the row's schema is checked,
+   *   and the rows are told apart by the whole row, not the key: a key that
+   *   leaves a dimension out never makes two rows pass for one. Where the set
+   *   changes meanwhile, such a key — not a total order — fails the read with
+   *   a `ConsistencyError` rather than lose a row unseen.
+   * - A `select()` on a virtual table changes what 1С groups the rows by;
+   *   the counts are taken without it — a narrower `select()` fails the read
+   *   with `reason: 'rows'`.
    * - 1С takes no `Periodicity` (501, checked live on УТ 11.5): `Turnovers`
    *   rows carry no period, which so never is part of the key.
    *
@@ -359,21 +364,25 @@ function keyOption(given: unknown, consistency: unknown, method: string): readon
       received: given,
     })
   }
-  if (!Array.isArray(given) || given.length === 0 || !given.every((k) => typeof k === 'string' && k.trim() !== '')) {
+  // Every index read, a hole included (`every` / `map` skip one): a sparse array is no list of names.
+  const items = Array.isArray(given)
+    ? Array.from({ length: given.length }, (_, i) => (Object.hasOwn(given, i) ? (given as unknown[])[i] : undefined))
+    : []
+  if (!Array.isArray(given) || items.length === 0 || !items.every((k) => typeof k === 'string' && k.trim() !== '')) {
     throw new InvalidArgumentError(`${method}({ key }) must be a non-empty array of the rows' field names`, {
       argument: 'key',
       received: given,
     })
   }
-  const key = given.map((k: string) => k.trim())
+  const key = items.map((k) => (k as string).trim())
   if (new Set(key).size !== key.length) {
     throw new InvalidArgumentError(`${method}({ key }) names a field twice`, { argument: 'key', received: given })
   }
   return key
 }
 
-/** How a checked read goes: the key of its rows and the `$orderby` it sends. */
-interface ConsistencyPlan {
+/** How a checked read goes: the key of its rows, how they are told apart, and the `$orderby` it sends. */
+interface ConsistencyPlan extends RowIdentity {
   key: readonly string[]
   /** The `key` the caller gave — the plan of a page a refresh read is made again with it. */
   given: readonly string[] | undefined
@@ -393,7 +402,7 @@ function consistencyPlan(
   given: readonly string[] | undefined,
 ): ConsistencyPlan {
   const { schema } = checkedRoot(at, q, true)
-  const key = rowKey(q.entitySet, schema, given)
+  const { key, identity } = rowKey(q.entitySet, schema, given)
   const own = q.state.orderBy ?? []
   const ordered = new Set(own.map((o) => o.field.trim()))
   const unordered = key.filter((k) => !ordered.has(k))
@@ -418,6 +427,7 @@ function consistencyPlan(
   }
   return {
     key,
+    identity,
     given,
     types: keyTypes(schema, key),
     orderBy: own.length > 0 ? own.map((o) => ({ ...o })) : key.map((field) => ({ field, dir: 'asc' as const })),
@@ -430,10 +440,17 @@ function consistencyPlan(
  * dimensions named — a `given` one naming the same; for one without, the `given` one, each field the row's schema
  * declares. Anything else is an `InvalidArgumentError` saying what would make it.
  */
-function rowKey(path: string, schema: EntitySchema, given: readonly string[] | undefined): readonly string[] {
+function rowKey(
+  path: string,
+  schema: EntitySchema,
+  given: readonly string[] | undefined,
+): { key: readonly string[]; identity: 'key' | 'row' } {
   const own = schema.key
-  if (own !== undefined && own.length > 0) return sameFields(own, given, `the key of ${JSON.stringify(path)}`)
+  if (own !== undefined && own.length > 0) {
+    return { key: sameFields(own, given, `the key of ${JSON.stringify(path)}`), identity: 'key' }
+  }
   const slash = path.indexOf('/')
+  const set = slash < 0 ? path : path.slice(0, slash)
   const rest = slash < 0 ? '' : path.slice(slash + 1)
   const fn = functionOfPath(rest)
   if (fn === undefined || !DIMENSIONED.has(fn)) {
@@ -442,36 +459,47 @@ function rowKey(path: string, schema: EntitySchema, given: readonly string[] | u
       { argument: 'consistency', received: path },
     )
   }
-  const dimensions = functionArgsOfPath(rest)?.Dimensions
-  if (dimensions === undefined) {
-    if (given === undefined) {
-      throw new InvalidArgumentError(
-        `consistency 'checked' needs the key of the rows of ${JSON.stringify(path)}: name the dimensions in the path (${fn}(Dimensions='…')) — they are the rows' key — or give key: [the row's dimension fields]`,
-        { argument: 'key', received: path },
-      )
-    }
-    const unknown = given.filter((k) => !Object.hasOwn(schema.properties, k))
-    if (unknown.length > 0) {
-      throw new InvalidArgumentError(
-        `key of the checked read of ${JSON.stringify(path)}: ${unknown.join(', ')} ${unknown.length > 1 ? 'are no fields' : 'is no field'} of its rows in the schema`,
-        { argument: 'key', received: given },
-      )
-    }
-    return given
+  const args = functionArgsOfPath(rest) ?? {}
+  const named = Object.keys(args).find((n) => n.toLowerCase() === 'dimensions')
+  const dimensions = named !== undefined ? args[named] : undefined
+  // An accumulation register's rows aggregate the dimensions named alone; an accounting register's also its account
+  // and subconto, which `Dimensions=` does not name — its key is the caller's.
+  if (dimensions !== undefined && set.startsWith('AccumulationRegister_')) {
+    const derived = dimensionFields(path, schema, dimensions)
+    return { key: sameFields(derived, given, `the dimensions of ${JSON.stringify(path)}`), identity: 'key' }
   }
-  return sameFields(dimensionFields(path, schema, dimensions), given, `the dimensions of ${JSON.stringify(path)}`)
+  if (given === undefined) {
+    throw new InvalidArgumentError(
+      set.startsWith('AccumulationRegister_')
+        ? `consistency 'checked' needs the key of the rows of ${JSON.stringify(path)}: name the dimensions in the path (${fn}(Dimensions='…')) — they are the rows' key — or give key: [the row's dimension fields]`
+        : `consistency 'checked' needs the key of the rows of ${JSON.stringify(path)}: give key: [the row's dimension fields — its account and subconto among them]`,
+      { argument: 'key', received: path },
+    )
+  }
+  const unknown = given.filter((k) => !Object.hasOwn(schema.properties, k))
+  if (unknown.length > 0) {
+    throw new InvalidArgumentError(
+      `key of the checked read of ${JSON.stringify(path)}: ${unknown.join(', ')} ${unknown.length > 1 ? 'are no fields' : 'is no field'} of its rows in the schema`,
+      { argument: 'key', received: given },
+    )
+  }
+  return { key: given, identity: 'row' }
 }
 
 /**
- * The row's fields of the dimensions a `Dimensions=` argument names, in its order — `D_Key` for a reference, `D` for
- * a primitive, `D` and `D_Type` for a composite type, by the row's schema; a dimension it holds none of is an
- * `InvalidArgumentError`.
+ * The row's fields of the dimensions a `Dimensions=` argument names, in its order, each once — `D_Key` for a
+ * reference (an `Edm.Guid`), `D` and `D_Type` for a composite type, `D` for a primitive, by the row's schema; a
+ * dimension it holds none of is an `InvalidArgumentError`.
  */
 function dimensionFields(path: string, schema: EntitySchema, dimensions: string): string[] {
-  const names = dimensions
-    .split(',')
-    .map((d) => d.trim())
-    .filter((d) => d !== '')
+  const names = [
+    ...new Set(
+      dimensions
+        .split(',')
+        .map((d) => d.trim())
+        .filter((d) => d !== ''),
+    ),
+  ]
   if (names.length === 0) {
     throw new InvalidArgumentError(`The Dimensions of ${JSON.stringify(path)} name none: no key to read it by`, {
       argument: 'consistency',
@@ -480,7 +508,7 @@ function dimensionFields(path: string, schema: EntitySchema, dimensions: string)
   }
   const has = (n: string): boolean => Object.hasOwn(schema.properties, n)
   return names.flatMap((d) => {
-    if (has(`${d}_Key`)) return [`${d}_Key`]
+    if (has(`${d}_Key`) && schema.properties[`${d}_Key`]?.type === 'Edm.Guid') return [`${d}_Key`]
     if (isCompositeReference(schema, d)) return [d, `${d}_Type`]
     if (has(d)) return [d]
     throw new InvalidArgumentError(
@@ -513,9 +541,13 @@ function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknow
   const schema = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema
   let key: readonly string[]
   try {
-    key = rowKey(q.entitySet, schema, plan.given)
-  } catch {
-    key = []
+    key = rowKey(q.entitySet, schema, plan.given).key
+  } catch (e) {
+    if (!(e instanceof InvalidArgumentError)) throw e
+    throw new InvalidArgumentError(
+      `The schema refreshed during the checked read of ${JSON.stringify(q.entitySet)} (page at $skip ${skip}) gives its rows no key it was read by: ${e.message} — read again`,
+      { argument: 'consistency', received: q.entitySet, cause: e },
+    )
   }
   const types = keyTypes(schema, key)
   if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i] && types[i] === plan.types[i])) return
@@ -555,8 +587,8 @@ class Tally {
    * last row read, by its key, or the page boundary moved — a row removed, written or moved across the cursor
    * since the page before (a `ConsistencyError`, `reason: 'shift'`).
    */
-  anchor<R>(rows: R[], key: readonly string[], skip: number): R[] {
-    const first = rows.length > 0 ? keyOfRow(rows[0], key, this.#entitySet, skip) : undefined
+  anchor<R>(rows: R[], plan: RowIdentity, skip: number): R[] {
+    const first = rows.length > 0 ? identityOf(rows[0], plan, this.#entitySet, skip) : undefined
     if (first !== this.#last) throw this.#error('shift', undefined, skip)
     return rows.slice(1)
   }
@@ -565,12 +597,12 @@ class Tally {
    * `page` — its rows from `offset` — without a row whose key came before on it; a row of the page before past a
    * matched anchor, or the rows past the window — a `ConsistencyError`.
    */
-  take<R>(page: R[], key: readonly string[], offset: number): R[] {
+  take<R>(page: R[], plan: RowIdentity, offset: number): R[] {
     const keys = new Set<string>()
     const kept: R[] = []
     let last: string | undefined
     for (const [i, row] of page.entries()) {
-      const k = keyOfRow(row, key, this.#entitySet, offset + i)
+      const k = identityOf(row, plan, this.#entitySet, offset + i)
       last = k
       // Past a matched anchor no row of the page before comes again where the set stood still: one that does is a
       // boundary that moved — or a server that ignores `$skip`, which would otherwise read on forever.
@@ -623,6 +655,34 @@ class Tally {
  * text; the empty date, read as `null`, as `null`). A row without a key field is a reply no checked read can stand
  * on — a `ParseError`.
  */
+/**
+ * How a checked read tells its rows apart: by the key — the schema's, or a virtual table's from its `Dimensions=`,
+ * whole by construction — or, under a key the caller named (#390), by the whole row: such a key may leave a dimension
+ * out, and two rows sharing it must never pass for one — not dropped as a duplicate, not taken for the anchor — so a
+ * row is lost loudly, never unseen. Its key fields must still be there.
+ */
+interface RowIdentity {
+  readonly key: readonly string[]
+  readonly identity: 'key' | 'row'
+}
+
+/** A row's identity under `plan` — its key ({@link keyOfRow}), or, by `'row'`, every field of it as one text. */
+function identityOf(row: unknown, plan: RowIdentity, entitySet: string, at: number): string {
+  const key = keyOfRow(row, plan.key, entitySet, at)
+  if (plan.identity === 'key') return key
+  const r = row as Record<string, unknown>
+  return JSON.stringify(
+    Object.keys(r)
+      .sort()
+      .map((k) => [k, plainValue(r[k])]),
+  )
+}
+
+/** A value as one key text takes it: a `bigint` or an object (a `OneCDateTime`) by its text. */
+function plainValue(v: unknown): unknown {
+  return typeof v === 'bigint' || (typeof v === 'object' && v !== null) ? String(v) : v
+}
+
 function keyOfRow(row: unknown, key: readonly string[], entitySet: string, at: number): string {
   const r = (typeof row === 'object' && row !== null ? row : {}) as Record<string, unknown>
   return JSON.stringify(
@@ -633,7 +693,7 @@ function keyOfRow(row: unknown, key: readonly string[], entitySet: string, at: n
           `The row at $skip ${at} of the checked read of ${JSON.stringify(entitySet)} has no key field ${k}: no duplicate is told by it`,
         )
       }
-      return typeof v === 'bigint' || (typeof v === 'object' && v !== null) ? String(v) : v
+      return plainValue(v)
     }),
   )
 }

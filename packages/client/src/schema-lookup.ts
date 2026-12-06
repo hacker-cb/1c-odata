@@ -1,5 +1,6 @@
 // packages/client/src/schema-lookup.ts
 
+import { setOwn } from './own-key.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
 
 /**
@@ -133,7 +134,7 @@ export function functionArgsOfPath(rest: string): Record<string, string> | undef
   let depth = 0
   const flush = (): void => {
     const n = name.trim()
-    if (n !== '') out[n] = literal ? value : value.trim()
+    if (n !== '') setOwn(out, n, literal ? value : value.trim())
     name = ''
     value = ''
     inValue = false
