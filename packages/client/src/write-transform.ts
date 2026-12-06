@@ -2,8 +2,8 @@ import { isRawJson, writeCompositeScalar, writeScalar } from './edm.js'
 import { InvalidArgumentError } from './errors.js'
 import { OneCDateTime } from './one-c-datetime.js'
 import { setOwn } from './own-key.js'
-import { isDate } from './scalars.js'
-import { isCompositeReference, isEnumType, schemaOfRef } from './schema-lookup.js'
+import { GUID_RE, isDate } from './scalars.js'
+import { isCompositeReference, isEnumType, schemaOfRef, typeNameOfRef } from './schema-lookup.js'
 import { type EntitySchema, type MetadataIndex, numberObjectValue } from './validate.js'
 
 /**
@@ -290,21 +290,50 @@ function objectToWire(
       if (given !== undefined) setOwn(out, name, given)
       continue
     }
+    // A composite-type field: its value as a string, by the type the same body names in `<P>_Type` (#389).
+    if (isCompositeReference(schema, name)) {
+      const composite = compositeToWire(body as Record<string, unknown>, name, given, tz, metadataIndex, path)
+      if (composite !== undefined) setOwn(out, name, composite)
+      continue
+    }
     // A field a `toJSON` resolves to `undefined` is left out, as `JSON.stringify` leaves it.
     const v = resolveField(given, propType, name)
     if (v === undefined) continue
-    // A composite-type field: its value as a string, by the type the same body names in `<P>_Type` (#389).
-    if (isCompositeReference(schema, name)) {
-      const typeKey = `${name}_Type`
-      const named = Object.hasOwn(body, typeKey)
-        ? viaToJSON((body as Record<string, unknown>)[typeKey], typeKey)
-        : undefined
-      setOwn(out, name, writeCompositeScalar(v, named, tz, path, typeKey))
-      continue
-    }
     setOwn(out, name, valueToWire(v, propType, tz, metadataIndex, path))
   }
   return out
+}
+
+/**
+ * The wire form of the composite-type field `name` of `body` (#389): its
+ * value — a `OneCDateTime` or `Date` as itself, anything else through its
+ * `toJSON` as the serialization would see it — as a string, by the type the
+ * body names in `<name>_Type` (`edm.ts` `writeCompositeScalar`). Only a
+ * `<name>_Type` the body sends counts — its own enumerable field, a string —
+ * read as it stands, so the type the value is written by is the type sent. A
+ * reference of an entity type the index holds takes its GUID. `undefined`
+ * where the value resolves to none — left out.
+ */
+function compositeToWire(
+  body: Record<string, unknown>,
+  name: string,
+  given: unknown,
+  tz: string,
+  index: MetadataIndex,
+  at: string,
+): string | null | undefined {
+  const typeKey = `${name}_Type`
+  const sent = Object.prototype.propertyIsEnumerable.call(body, typeKey) ? body[typeKey] : undefined
+  const named = typeof sent === 'string' ? sent : undefined
+  const v = OneCDateTime.isOneCDateTime(given) || isDate(given) ? given : viaToJSON(given, name)
+  if (v === undefined) return undefined
+  if (named !== undefined && typeof v === 'string' && typeNameOfRef(index, named) !== undefined && !GUID_RE.test(v)) {
+    throw new InvalidArgumentError(
+      `Cannot write field ${JSON.stringify(at)}: ${typeKey} names the reference type ${named}, which takes a GUID in the 8-4-4-4-12 form`,
+      { argument: at, received: v },
+    )
+  }
+  return writeCompositeScalar(v, named, tz, at, typeKey)
 }
 
 /**

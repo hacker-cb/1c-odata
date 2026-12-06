@@ -285,18 +285,18 @@ export function formatKey(key: EntityKey, serverTimezone: string, keySchema: Ent
           },
         )
       }
-      // A composite-type key field (`Recorder`, a composite dimension) is a string on the wire: a typed value (a
-      // read's boolean, number, OneCDateTime) is written as its text by the type the key names in `<P>_Type` (#389).
-      const value =
-        typeof v !== 'string' && isCompositeReference(keySchema, k)
-          ? writeCompositeScalar(
-              v,
-              Object.hasOwn(key, `${k}_Type`) ? (key as Record<string, unknown>)[`${k}_Type`] : undefined,
-              serverTimezone,
-              'key',
-              `${k}_Type`,
-            )
-          : v
+      // A composite-type key field (`Recorder`, a composite dimension) is a string on the wire: its value — a read's
+      // boolean, number, OneCDateTime, or its text — checked and written as text by the type the key names in
+      // `<P>_Type` (#389); the empty date and `Undefined`, which a read gives as `null`, as 1С sent them.
+      const value = isCompositeReference(keySchema, k)
+        ? writeCompositeScalar(
+            v,
+            Object.hasOwn(key, `${k}_Type`) ? (key as Record<string, unknown>)[`${k}_Type`] : undefined,
+            serverTimezone,
+            'key',
+            `${k}_Type`,
+          )
+        : v
       return `${k}=${formatKeyValue(k, value, serverTimezone, keySchema)}`
     })
     .join(',')

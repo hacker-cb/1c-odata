@@ -206,6 +206,9 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
   throw new ParseError(`Field ${at}: type ${type} is not supported by the client`)
 }
 
+/** The local name of the type 1С names for a composite value that is `Неопределено` (docs 17.4 "Type"). @internal */
+export const UNDEFINED_TYPE = 'Undefined'
+
 /** The `Edm.*` types a composite value may name in `<P>_Type` (docs 17.4, the type table) — the contract's, less binary. */
 function isCompositeEdm(type: string): boolean {
   return isSupportedEdm(type) && type !== 'Edm.Binary' && type !== 'Edm.Stream'
@@ -243,14 +246,18 @@ export function readCompositeScalar(
   typeKey: string,
 ): unknown {
   if (!isCompositeEdm(type)) {
-    throw new ParseError(`Field ${at}: type ${type} named in ${typeKey} is not supported by the client`)
+    throw new ParseError(
+      `Field ${at}: type ${type} named in ${typeKey} is not supported by the client (the value: ${describe(v)})`,
+    )
   }
   try {
     return readScalar(asWireForm(v, type), type, ctx, at)
   } catch (e) {
     if (!(e instanceof ParseError)) throw e
     // The rule's own account, rid of the gap's kind: a value of another form than its row's type is corrupt data.
-    throw new ParseError(`Field ${at} (${type}, named in ${typeKey}): ${e.message}`, { cause: e })
+    // The value as 1С sent it, the field named once.
+    const detail = e.message.replace(`Field ${at}: `, '').replace(` field ${at}: `, ': ')
+    throw new ParseError(`Field ${at} (${type}, named in ${typeKey}; sent ${describe(v)}): ${detail}`, { cause: e })
   }
 }
 
@@ -299,7 +306,13 @@ export function writeCompositeScalar(
   typeKey: string,
 ): string | null {
   const value = scalarOf(v)
-  if (value === null) return null
+  if (value === null) {
+    // What a read gave `null` for goes back as 1С sent it: the empty date of an `Edm.DateTime`, the empty value of a
+    // composite that is `Неопределено` (docs 17.4: `<d:РеквизитСоставной/>`).
+    if (typeName === 'Edm.DateTime') return ONEC_EMPTY_DATE
+    if (typeof typeName === 'string' && typeName.endsWith(`.${UNDEFINED_TYPE}`)) return ''
+    return null
+  }
   if (typeof typeName !== 'string' || !typeName.startsWith('Edm.')) {
     if (typeof value === 'string') return value
     const named = typeof typeName === 'string' ? `${typeKey} names ${typeName}` : `${typeKey} names none`
@@ -320,7 +333,8 @@ export function writeCompositeScalar(
   if (FRACTIONAL.has(typeName)) {
     const text = decimalTextOf(value, at)
     if (text === undefined) throw cannotWrite(at, typeName, v, 'a finite number or a decimal string')
-    return text
+    // One form whatever the value came as: `1e5` and `100000` both go as `100000`, which 1С reads as a number.
+    return plainDecimal(text)
   }
   const wire = writeScalar(value, typeName, serverTimezone, at)
   return typeof wire === 'string' ? wire : String(wire)

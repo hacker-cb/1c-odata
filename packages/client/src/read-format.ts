@@ -207,6 +207,8 @@ export function wireSelect(
       add(`${at}${last}_Type`)
     } else {
       add(`${at}${last}`)
+      // A field of composite type is read by the type its row names in `<P>_Type` (#389): selected, it brings it.
+      if (isCompositeReference(schema, last)) add(`${at}${last}_Type`)
     }
   }
   // A root `*` / `**` keeps every field of the row, a reference's `_Type` among them: nothing to add.

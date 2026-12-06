@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DataShape } from '../../src/connection.js'
 import { SchemaGapError } from '../../src/errors.js'
 import { parseV3Collection } from '../../src/parser.js'
+import { wireSelect } from '../../src/read-format.js'
 import { formatKey } from '../../src/url-builder.js'
 import { transformToWire } from '../../src/write-transform.js'
 import { testIndex } from '../fixtures/schema.js'
@@ -136,7 +137,7 @@ describe('reading a composite value by <P>_Type (#389)', () => {
     const e = readError('Ссылка', 'StandardODATA.Catalog_X')
     expect(e).toBeInstanceOf(ParseError)
     expect(e).not.toBeInstanceOf(SchemaGapError)
-    expect((e as Error).message).toContain('GUID')
+    expect((e as Error).message).toContain('Edm.Guid')
   })
 
   it('a reference to a type the index does not hold: as the EDMX declares the field, unconverted', () => {
@@ -157,6 +158,17 @@ describe('reading a composite value by <P>_Type (#389)', () => {
   it('no <P>_Type in the row: read as the EDMX declares it, Edm.String', () => {
     expect(read('true')).toBe('true')
     expect(read('true', null as never)).toBe('true')
+  })
+
+  it('a collection named in <P>_Type is no single value’s type: the string as declared', () => {
+    expect(read('текст', 'Collection(StandardODATA.Catalog_X)')).toBe('текст')
+  })
+
+  it('a $select naming <P> brings its <P>_Type (#389)', () => {
+    expect(wireSelect(index, index.schemas.Catalog_X_Реквизиты as never, ['Значение'])).toEqual([
+      'Значение',
+      'Значение_Type',
+    ])
   })
 
   it('null is null whatever the type', () => {
@@ -207,6 +219,7 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
     [9007199254740993n, 'Edm.Int64', '9007199254740993'],
     [123.45, 'Edm.Double', '123.45'],
     [1e-7, 'Edm.Double', '0.0000001'],
+    ['1e5', 'Edm.Double', '100000'],
     ['1.50', 'Edm.Decimal', '1.50'],
     [OneCDateTime.parse('2026-01-15T10:30:00'), 'Edm.DateTime', '2026-01-15T10:30:00'],
     ['2026-01-15T10:30:00', 'Edm.DateTime', '2026-01-15T10:30:00'],
@@ -214,6 +227,9 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
     [G, 'StandardODATA.Catalog_X', G],
     ['Красный', 'StandardODATA.Enum_Цвета', 'Красный'],
     [null, 'Edm.Boolean', null],
+    [null, 'Edm.DateTime', '0001-01-01T00:00:00'],
+    [null, 'StandardODATA.Undefined', ''],
+    [new Date(2026, 0, 15, 10, 30), 'Edm.DateTime', '2026-01-15T10:30:00'],
   ])('%s under %s → %s', (value, type, expected) => {
     expect(write({ Значение: value, Значение_Type: type })).toStrictEqual(expected)
   })
@@ -235,13 +251,12 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
 
   it('no <P>_Type in the body: a string goes as it is, anything else is refused', () => {
     expect(write({ Значение: 'как есть' })).toBe('как есть')
-    const e = (() => {
-      try {
-        write({ Значение: true })
-      } catch (err) {
-        return err
-      }
-    })()
+    let e: unknown
+    try {
+      write({ Значение: true })
+    } catch (err) {
+      e = err
+    }
     expect(e).toBeInstanceOf(InvalidArgumentError)
     expect((e as InvalidArgumentError).argument).toBe('Значение')
     expect((e as Error).message).toContain('Значение_Type')
@@ -254,6 +269,23 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
 
   it.each(['Edm.Binary', 'Edm.Foo'])('%s is refused', (type) => {
     expect(() => write({ Значение: 'x', Значение_Type: type })).toThrow(/not supported/)
+  })
+
+  it('a reference of an entity type the index holds takes a GUID', () => {
+    expect(() => write({ Значение: 'не GUID', Значение_Type: 'StandardODATA.Catalog_X' })).toThrow(InvalidArgumentError)
+    expect(write({ Значение: 'любая', Значение_Type: 'StandardODATA.Catalog_НеОпубликован' })).toBe('любая')
+  })
+
+  it('only a <P>_Type the body sends counts: a non-enumerable one does not', () => {
+    const body = Object.defineProperty({ Значение: true }, 'Значение_Type', { value: 'Edm.Boolean', enumerable: false })
+    expect(() => write(body)).toThrow(InvalidArgumentError)
+  })
+
+  it('the empty date and Undefined read as null go back as 1С sent them', () => {
+    const empty = read('0001-01-01T00:00:00', 'Edm.DateTime')
+    expect(write({ Значение: empty, Значение_Type: 'Edm.DateTime' })).toBe('0001-01-01T00:00:00')
+    const undef = read('', 'StandardODATA.Undefined')
+    expect(write({ Значение: undef, Значение_Type: 'StandardODATA.Undefined' })).toBe('')
   })
 
   it('a row read back is written as it was read', () => {
@@ -277,6 +309,21 @@ describe('a composite field of an entity key (#389)', () => {
   it('a string goes as before', () => {
     expect(formatKey({ Измерение: G, Измерение_Type: 'StandardODATA.Catalog_X' }, TZ, keySchema)).toBe(
       `Измерение='${G}',Измерение_Type='StandardODATA.Catalog_X'`,
+    )
+  })
+
+  it('a string its <P>_Type does not take is refused', () => {
+    expect(() => formatKey({ Измерение: 'abc', Измерение_Type: 'Edm.Boolean' }, TZ, keySchema)).toThrow(
+      InvalidArgumentError,
+    )
+  })
+
+  it('Undefined and the empty date, read as null, key as 1С sent them', () => {
+    expect(formatKey({ Измерение: null as never, Измерение_Type: 'StandardODATA.Undefined' }, TZ, keySchema)).toBe(
+      "Измерение='',Измерение_Type='StandardODATA.Undefined'",
+    )
+    expect(formatKey({ Измерение: null as never, Измерение_Type: 'Edm.DateTime' }, TZ, keySchema)).toBe(
+      "Измерение='0001-01-01T00%3A00%3A00',Измерение_Type='Edm.DateTime'",
     )
   })
 

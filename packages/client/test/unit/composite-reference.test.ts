@@ -157,8 +157,9 @@ describe('read-format — select and format through a composite reference', () =
       ),
     ).toEqual([
       'Контрагент',
-      'Контрагент/Catalog_Контрагенты/Код',
+      // Named, a composite field brings its `<P>_Type` at once (#389).
       'Контрагент_Type',
+      'Контрагент/Catalog_Контрагенты/Код',
       'Контрагент/Catalog_Контрагенты/Основание_Type',
     ])
     // A navigation, not a composite reference: nothing added.

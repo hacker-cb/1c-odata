@@ -9,7 +9,8 @@
 | `<P>_Type` | 0.14 | 0.15 |
 |---|---|---|
 | `Edm.Boolean` | `"true"` | `true` |
-| `Edm.Int16` / `Int32` / `Int64`, `Edm.Double` / `Decimal` | `"123.45"` | `123.45` — strictly, by `int64Mode` / `decimalMode` |
+| `Edm.Int16` / `Int32` / `Int64` | `"123"` | `123` — in the type's range, by `int64Mode` |
+| `Edm.Double` / `Decimal` | `"123.45"` | `123.45` — strictly, by `decimalMode` |
 | `Edm.DateTime` | `"2026-01-15T00:00:00"` | a `OneCDateTime` (the empty date `null`) |
 | `Edm.String`, `Edm.Guid` | a string | a string |
 | an entity type of the schema (`StandardODATA.Catalog_X`) | the GUID string | the GUID string, its form checked |
@@ -26,9 +27,10 @@ const flag = row.Значение === true // Значение_Type: 'Edm.Boolea
 
 - **Types of your own:** a composite field is `string | boolean | number | bigint | OneCDateTime | null` now; narrow it by its `<P>_Type`.
 - **A value that does not read by its `<P>_Type`** (`"abc"` beside `Edm.Boolean`, a fraction a `number` does not hold) is a `ParseError` naming the field, the type and the value. A fractional value that must stay exact takes `decimalMode: 'string'`, as any fractional field does.
+- **A `$select` naming `<P>`** now brings its `<P>_Type` too, so the value reads typed whatever is selected.
 - **Writes** take the typed value and send it as the string 1С expects, by the `<P>_Type` of the same body: `{ Значение: true, Значение_Type: 'Edm.Boolean' }` goes as `"Значение": "true"`. The string itself is still taken (`"true"`, `"123.45"`). Without `<P>_Type` in the body only a string may be written — anything else is an `InvalidArgumentError`. How 1С takes a written composite value comes from its documentation; it was not checked by writing to a base.
 - **A composite key** (`Recorder`, a composite dimension) takes the typed value a read gave and writes it as its text by the key's `<P>_Type`; a row read back keys itself as before.
-- **Filters are unchanged:** a composite field is compared with a string, quoted (`f.Значение.eq('true')`). A reference is compared with `cast()`: `raw("Договор eq cast(guid'…', 'Document_X')")` — 1С answers a comparison with `guid'…'` with no rows.
+- **Filters are unchanged:** a composite field is compared with a string, quoted (`f.Значение.eq('true')`) — a typed value a read gave (`true`, a `OneCDateTime`) is refused there: pass its text. A reference is compared with `cast()`: `raw("Договор eq cast(guid'…', 'Document_X')")` — 1С answers a comparison with `guid'…'` with no rows.
 - **`@1c-odata/mcp`** shows the typed values (`true`, `123.45`, the date-time's wire text) where it showed strings.
 
 # Migrating from 0.13 to 0.14

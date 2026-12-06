@@ -10,6 +10,7 @@ import {
   sameDecimal,
   scrubActive,
   scrubbed,
+  UNDEFINED_TYPE,
   underScrub,
 } from './edm.js'
 import { InvalidArgumentError, ParseError, SchemaGapError } from './errors.js'
@@ -17,7 +18,6 @@ import { jsonErrorBody } from './http/error-mapping.js'
 import { noScrub, type Scrub } from './http/secrets.js'
 import { setOwn } from './own-key.js'
 import { presentation, requirePathSchema } from './query/schema-check.js'
-import { GUID_RE } from './scalars.js'
 import { isCompositeReference, isEnumType, schemaOfType, typeNameOfRef } from './schema-lookup.js'
 import type { EntitySchema, MetadataIndex, NavigationSchema, PropertySchema } from './validate.js'
 
@@ -580,25 +580,16 @@ function mapCompositeValue(
   if (v === null) return null
   const typeKey = `${base}_Type`
   const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
-  if (typeof named !== 'string') return mapTyped(v, 'Edm.String', ctx, at)
+  // No type named, or a collection's (no single value's type): as the EDMX declares the field.
+  if (typeof named !== 'string' || named.startsWith('Collection(')) return mapTyped(v, 'Edm.String', ctx, at)
   if (named.startsWith('Edm.')) return readCompositeScalar(v, named, ctx, at, typeKey)
   const prefix = `${ctx.index.schemaNamespace}.`
-  if (named === `${prefix}${UNDEFINED}`) return null
+  if (named === `${prefix}${UNDEFINED_TYPE}`) return null
   if (isEnumType(ctx.index, named)) return compositeString(v, named, at, typeKey)
-  if (typeNameOfRef(ctx.index, named) !== undefined) {
-    const guid = compositeString(v, named, at, typeKey)
-    if (!GUID_RE.test(guid)) {
-      throw new ParseError(
-        `Field ${at} (${named}, named in ${typeKey}): expected the reference's GUID, got ${describeJson(v)}`,
-      )
-    }
-    return guid
-  }
+  // A reference: its GUID, by the rule of an `Edm.Guid` field.
+  if (typeNameOfRef(ctx.index, named) !== undefined) return readCompositeScalar(v, 'Edm.Guid', ctx, at, typeKey)
   return mapTyped(v, 'Edm.String', ctx, at)
 }
-
-/** The local name of the type 1С names for a composite value that is `Неопределено` (docs 17.4 "Type"). */
-const UNDEFINED = 'Undefined'
 
 /** A composite value of a reference or an enumeration — a string, else a `ParseError` naming the type its row names. */
 function compositeString(v: unknown, named: string, at: string, typeKey: string): string {
