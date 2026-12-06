@@ -1,4 +1,4 @@
-import type { ODataV3Client } from '@1c-odata/client'
+import { type ODataV3Client, OneCDateTime } from '@1c-odata/client'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient } from '../helpers.js'
 
@@ -31,19 +31,19 @@ for (const { fixture, profile } of activeFixtures()) {
       expect(n).toBeGreaterThanOrEqual(0)
     }, 30_000)
 
-    it(`returns null or Date for ${profile.smoke.countDocument}.ДоверенностьДата (parser invariant)`, async () => {
+    it(`returns null or OneCDateTime for ${profile.smoke.countDocument}.ДоверенностьДата (parser invariant)`, async () => {
       const result = await client
-        .query<{ ДоверенностьДата: Date | null }>(profile.smoke.countDocument)
+        .query<{ ДоверенностьДата: OneCDateTime | null }>(profile.smoke.countDocument)
         .select('ДоверенностьДата')
         .top(3)
         .get({ timeout: 30_000 })
 
       // Parser invariant: ДоверенностьДата is either null (1С empty-date sentinel
-      // 0001-01-01 mapped correctly) or a real Date instance. A regression that
+      // 0001-01-01 mapped correctly) or the OneCDateTime an Edm.DateTime reads as (#368). A regression that
       // emitted the literal sentinel string would fail this for-each.
       for (const row of result.value) {
         const v = row.ДоверенностьДата
-        expect(v === null || v instanceof Date).toBe(true)
+        expect(v === null || v instanceof OneCDateTime).toBe(true)
       }
     }, 30_000)
   })
