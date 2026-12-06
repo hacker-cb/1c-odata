@@ -229,7 +229,7 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
     [null, 'Edm.Boolean', null],
     [null, 'Edm.DateTime', '0001-01-01T00:00:00'],
     [null, 'StandardODATA.Undefined', ''],
-    [new Date(2026, 0, 15, 10, 30), 'Edm.DateTime', '2026-01-15T10:30:00'],
+    [new Date('2026-01-15T07:30:00Z'), 'Edm.DateTime', '2026-01-15T10:30:00'],
   ])('%s under %s → %s', (value, type, expected) => {
     expect(write({ Значение: value, Значение_Type: type })).toStrictEqual(expected)
   })
