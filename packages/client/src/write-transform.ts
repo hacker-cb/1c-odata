@@ -1,9 +1,9 @@
-import { isRawJson, writeScalar } from './edm.js'
+import { isRawJson, writeCompositeScalar, writeScalar } from './edm.js'
 import { InvalidArgumentError } from './errors.js'
 import { OneCDateTime } from './one-c-datetime.js'
 import { setOwn } from './own-key.js'
 import { isDate } from './scalars.js'
-import { isEnumType, schemaOfRef } from './schema-lookup.js'
+import { isCompositeReference, isEnumType, schemaOfRef } from './schema-lookup.js'
 import { type EntitySchema, type MetadataIndex, numberObjectValue } from './validate.js'
 
 /**
@@ -235,8 +235,9 @@ function serializesItself(v: object): boolean {
  * (its clock in `tz`), `null` → the empty date; an `Edm.Int64` from a safe
  * integer, a `bigint` or a decimal string → its decimal string; the other
  * integer types → a JSON number; a fractional value from a number or a decimal
- * string, sent as written; a GUID, a boolean, a string checked as such. A value
- * of another kind is an `InvalidArgumentError` whose `argument` is its path —
+ * string, sent as written; a GUID, a boolean, a string checked as such; a
+ * composite-type field's value as a string, by the type the same body names in
+ * `<P>_Type` (`edm.ts` `writeCompositeScalar`, #389). A value of another kind is an `InvalidArgumentError` whose `argument` is its path —
  * before any request. Recursive into tabular rows (`Collection(<ns>.Row)`),
  * collections of `Edm.*` and complex values.
  *
@@ -292,6 +293,15 @@ function objectToWire(
     // A field a `toJSON` resolves to `undefined` is left out, as `JSON.stringify` leaves it.
     const v = resolveField(given, propType, name)
     if (v === undefined) continue
+    // A composite-type field: its value as a string, by the type the same body names in `<P>_Type` (#389).
+    if (isCompositeReference(schema, name)) {
+      const typeKey = `${name}_Type`
+      const named = Object.hasOwn(body, typeKey)
+        ? viaToJSON((body as Record<string, unknown>)[typeKey], typeKey)
+        : undefined
+      setOwn(out, name, writeCompositeScalar(v, named, tz, path, typeKey))
+      continue
+    }
     setOwn(out, name, valueToWire(v, propType, tz, metadataIndex, path))
   }
   return out

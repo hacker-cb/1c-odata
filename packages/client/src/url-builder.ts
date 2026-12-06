@@ -1,11 +1,12 @@
 // packages/client/src/url-builder.ts
 
-import { literalOfType } from './edm.js'
+import { literalOfType, writeCompositeScalar } from './edm.js'
 import { InvalidArgumentError } from './errors.js'
 import { formatNumberLiteral } from './format-number.js'
 import { OneCDateTime } from './one-c-datetime.js'
 import type { QueryBuilder } from './query/builder.js'
 import { dateTime, GUID_RE, isDate } from './scalars.js'
+import { isCompositeReference } from './schema-lookup.js'
 import { formatInZone } from './timezone.js'
 import type { EntitySchema } from './validate.js'
 
@@ -284,7 +285,19 @@ export function formatKey(key: EntityKey, serverTimezone: string, keySchema: Ent
           },
         )
       }
-      return `${k}=${formatKeyValue(k, v, serverTimezone, keySchema)}`
+      // A composite-type key field (`Recorder`, a composite dimension) is a string on the wire: a typed value (a
+      // read's boolean, number, OneCDateTime) is written as its text by the type the key names in `<P>_Type` (#389).
+      const value =
+        typeof v !== 'string' && isCompositeReference(keySchema, k)
+          ? writeCompositeScalar(
+              v,
+              Object.hasOwn(key, `${k}_Type`) ? (key as Record<string, unknown>)[`${k}_Type`] : undefined,
+              serverTimezone,
+              'key',
+              `${k}_Type`,
+            )
+          : v
+      return `${k}=${formatKeyValue(k, value, serverTimezone, keySchema)}`
     })
     .join(',')
 }

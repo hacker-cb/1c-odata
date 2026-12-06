@@ -56,14 +56,14 @@ describe('client.register(...).recordsets / records', () => {
       http.get(`${baseUrl}/AccumulationRegister_X`, () =>
         HttpResponse.json({
           'odata.metadata': `${baseUrl}/$metadata#AR_X`,
-          value: [{ Recorder: 'g1', Recorder_Type: 'StandardODATA.Document_X' }],
+          value: [{ Recorder: '11111111-0000-0000-0000-000000000001', Recorder_Type: 'StandardODATA.Document_X' }],
         }),
       ),
     )
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
     const r = await c.register('AccumulationRegister_X').recordsets().get()
     expect(r.value).toHaveLength(1)
-    expect((r.value[0] as { Recorder: string }).Recorder).toBe('g1')
+    expect((r.value[0] as { Recorder: string }).Recorder).toBe('11111111-0000-0000-0000-000000000001')
   })
 
   it('records() returns a query against <set>_RecordType', async () => {

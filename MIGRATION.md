@@ -1,3 +1,36 @@
+# Migrating from 0.14 to 0.15
+
+0.15 ([epic #393](https://github.com/hacker-cb/1c-odata/issues/393)) breaks one thing: the value of a field of composite type.
+
+## A field of composite type reads by its `<P>_Type`
+
+1С declares a field of composite type as two `Edm.String` properties — the value `<P>` and `<P>_Type`, the name of the value's actual type (docs 17.4). 0.14 read `<P>` as the string the EDMX declares; 0.15 reads it by the type its row names in `<P>_Type` ([#389](https://github.com/hacker-cb/1c-odata/issues/389)) — 1С's explicit statement of the type, never a guess from the value:
+
+| `<P>_Type` | 0.14 | 0.15 |
+|---|---|---|
+| `Edm.Boolean` | `"true"` | `true` |
+| `Edm.Int16` / `Int32` / `Int64`, `Edm.Double` / `Decimal` | `"123.45"` | `123.45` — strictly, by `int64Mode` / `decimalMode` |
+| `Edm.DateTime` | `"2026-01-15T00:00:00"` | a `OneCDateTime` (the empty date `null`) |
+| `Edm.String`, `Edm.Guid` | a string | a string |
+| an entity type of the schema (`StandardODATA.Catalog_X`) | the GUID string | the GUID string, its form checked |
+| an enumeration of the schema | the member's name | the member's name |
+| `StandardODATA.Undefined` | the string 1С sent (`""`) | `null` |
+| a type the schema does not hold, or no `<P>_Type` in the row | a string | a string, as before |
+
+```ts
+// 0.14
+const flag = row.Значение === 'true'
+// 0.15
+const flag = row.Значение === true // Значение_Type: 'Edm.Boolean'
+```
+
+- **Types of your own:** a composite field is `string | boolean | number | bigint | OneCDateTime | null` now; narrow it by its `<P>_Type`.
+- **A value that does not read by its `<P>_Type`** (`"abc"` beside `Edm.Boolean`, a fraction a `number` does not hold) is a `ParseError` naming the field, the type and the value. A fractional value that must stay exact takes `decimalMode: 'string'`, as any fractional field does.
+- **Writes** take the typed value and send it as the string 1С expects, by the `<P>_Type` of the same body: `{ Значение: true, Значение_Type: 'Edm.Boolean' }` goes as `"Значение": "true"`. The string itself is still taken (`"true"`, `"123.45"`). Without `<P>_Type` in the body only a string may be written — anything else is an `InvalidArgumentError`. How 1С takes a written composite value comes from its documentation; it was not checked by writing to a base.
+- **A composite key** (`Recorder`, a composite dimension) takes the typed value a read gave and writes it as its text by the key's `<P>_Type`; a row read back keys itself as before.
+- **Filters are unchanged:** a composite field is compared with a string, quoted (`f.Значение.eq('true')`). A reference is compared with `cast()`: `raw("Договор eq cast(guid'…', 'Document_X')")` — 1С answers a comparison with `guid'…'` with no rows.
+- **`@1c-odata/mcp`** shows the typed values (`true`, `123.45`, the date-time's wire text) where it showed strings.
+
 # Migrating from 0.13 to 0.14
 
 0.14 rebuilds the data model once ([epic #357](https://github.com/hacker-cb/1c-odata/issues/357)): **the schema is required**, 1С's own types get their own representation, and code generation is gone. This guide gathers every breaking change of the release in one place, with "0.13" / "0.14" examples. The release notes — one entry per change, in the packages' changelogs ([`@1c-odata/client`](https://github.com/hacker-cb/1c-odata/blob/master/packages/client/CHANGELOG.md), [`@1c-odata/mcp`](https://github.com/hacker-cb/1c-odata/blob/master/packages/mcp/CHANGELOG.md)) — carry the details; [STABILITY.md](./STABILITY.md) carries the contract.
