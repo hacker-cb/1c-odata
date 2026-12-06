@@ -283,7 +283,8 @@ describe("consistency: 'checked' (#376)", () => {
     const e = await all(
       client.query('AccumulationRegister_X/Balance()').top(0).stream({ consistency: 'checked' }),
     ).catch((err: unknown) => err)
-    expect((e as InvalidArgumentError).argument).toBe('consistency')
+    // No Dimensions= and no key (#390): the key is the caller's to name.
+    expect((e as InvalidArgumentError).argument).toBe('key')
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -333,14 +334,14 @@ describe("consistency: 'checked' (#376)", () => {
     ).toHaveLength(2)
   })
 
-  it('a virtual table — rows with no key — is refused before any request', async () => {
+  it('a virtual table without Dimensions= or a key is refused before any request, saying what makes one (#390)', async () => {
     const { client, fetch } = base1C(1)
     const e = await all(client.query('AccumulationRegister_X/Balance()').stream({ consistency: 'checked' })).catch(
       (err: unknown) => err,
     )
     expect(e).toBeInstanceOf(InvalidArgumentError)
-    expect((e as InvalidArgumentError).argument).toBe('consistency')
-    expect((e as Error).message).toMatch(/have none in the schema.*_RecordType/)
+    expect((e as InvalidArgumentError).argument).toBe('key')
+    expect((e as Error).message).toMatch(/Dimensions=.*key/)
     expect(fetch).not.toHaveBeenCalled()
   })
 

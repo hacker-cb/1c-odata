@@ -4,6 +4,7 @@ import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
 import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
+import { functionArgsOfPath, functionOfPath, isCompositeReference } from '../schema-lookup.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import { type CallOptions, callOptions, type RequestOptions } from './options.js'
@@ -170,7 +171,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     // `signal` / `timeout` / `retry` read by name and checked once, at the first `.next()`, before anything else (#388).
     const callOpts = callOptions(opts)
     // The read's own options, each read once as well: what is checked is what the read goes by.
-    const { pageSize: givenSize, consistency } = opts
+    const { pageSize: givenSize, consistency, key: givenKey } = opts
     const pageSize = givenSize ?? 100
     assertPositiveInt(pageSize, `${method}({ pageSize })`)
     if (consistency !== undefined && consistency !== 'checked') {
@@ -179,6 +180,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
         received: consistency,
       })
     }
+    const key = keyOption(givenKey, consistency, method)
     if (this.state.inlineCount === true) {
       throw new InvalidArgumentError(
         `${method}() reads by $skip / $top, which 1С ignores beside $inlinecount (withCount()) — and returns no count: the number of rows is count(), or a read with consistency: 'checked'`,
@@ -199,7 +201,7 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
-    const checked = consistency === 'checked' ? consistencyPlan(at, query) : undefined
+    const checked = consistency === 'checked' ? consistencyPlan(at, query, key) : undefined
     if (userTop === 0) return
     const tally =
       checked === undefined
@@ -296,10 +298,10 @@ export interface PageOptions extends RequestOptions {
    * ends the read with an `InvalidArgumentError`; a row without a key field, a
    * `ParseError`.
    *
-   * A path whose rows have no key — a register's virtual table
-   * (`AccumulationRegister_X/Balance()`), a path into a tabular part — is an
-   * `InvalidArgumentError` before any request: read it unchecked, or read the
-   * register's records set (`<Reg>_RecordType`).
+   * A path whose rows have no key in the schema — a register's virtual table,
+   * a path into a tabular part — is an `InvalidArgumentError` before any
+   * request; save a `Balance` / `Turnovers` / `BalanceAndTurnovers` with its
+   * key from `Dimensions=` or {@link PageOptions.key} (#390).
    *
    * **Cost.** Two `$count` requests and a row more per page, and each page ordered by the
    * key: 1С sorts the whole set for every page. Measured on УТ 11.5 (a test
@@ -310,11 +312,71 @@ export interface PageOptions extends RequestOptions {
    * in 0.18 s.
    */
   consistency?: 'checked'
+  /**
+   * The key of the rows of a `consistency: 'checked'` read of a register's
+   * virtual table, whose rows have none in the schema (#390) — field names of
+   * the row, each one its schema declares. Only beside `consistency: 'checked'`
+   * (an `InvalidArgumentError` otherwise).
+   *
+   * - **`Balance` / `Turnovers` / `BalanceAndTurnovers` with `Dimensions=`**
+   *   (`AccumulationRegister_X/Balance(Dimensions='Номенклатура,Склад')`): a row
+   *   aggregates one combination of the dimensions named, so those are its key
+   *   — the client takes it from the path itself: each dimension `D` as the
+   *   row's field `D_Key` (a reference), `D` (a primitive), or `D` with
+   *   `D_Type` (a composite type), by the row's schema; a dimension the row's
+   *   schema does not hold is an `InvalidArgumentError`. A `key` given there
+   *   must name the same fields (in any order — the order of the `$orderby`).
+   * - **Without `Dimensions=`** the row carries every dimension of the
+   *   register, which the EDMX does not tell from its resources and
+   *   attributes: the key is the caller's to name — every dimension field of
+   *   the row. Only that each field is in the row's schema is checked; a key
+   *   that leaves a dimension out makes rows share a key — a duplicate dropped
+   *   on a page, or a row of the page before met again past the anchor — and
+   *   the read fails with a `ConsistencyError` (`'rows'`, `'shift'`) rather
+   *   than lose a row unseen.
+   * - 1С takes no `Periodicity` (501, checked live on УТ 11.5): `Turnovers`
+   *   rows carry no period, which so never is part of the key.
+   *
+   * On a path whose rows have a key in the schema (an entity set) a `key`
+   * given must name that key's fields. Other virtual tables are refused with
+   * or without one, as before.
+   */
+  key?: readonly string[]
+}
+
+/** The virtual tables whose rows a `Dimensions=` argument aggregates — the ones whose key it gives (#390). */
+const DIMENSIONED = new Set(['Balance', 'Turnovers', 'BalanceAndTurnovers'])
+
+/**
+ * `PageOptions.key` read and checked — an array of non-empty strings, given
+ * only beside `consistency: 'checked'` — copied; `undefined` where none.
+ */
+function keyOption(given: unknown, consistency: unknown, method: string): readonly string[] | undefined {
+  if (given === undefined) return undefined
+  if (consistency !== 'checked') {
+    throw new InvalidArgumentError(`${method}({ key }) goes only with consistency: 'checked'`, {
+      argument: 'key',
+      received: given,
+    })
+  }
+  if (!Array.isArray(given) || given.length === 0 || !given.every((k) => typeof k === 'string' && k.trim() !== '')) {
+    throw new InvalidArgumentError(`${method}({ key }) must be a non-empty array of the rows' field names`, {
+      argument: 'key',
+      received: given,
+    })
+  }
+  const key = given.map((k: string) => k.trim())
+  if (new Set(key).size !== key.length) {
+    throw new InvalidArgumentError(`${method}({ key }) names a field twice`, { argument: 'key', received: given })
+  }
+  return key
 }
 
 /** How a checked read goes: the key of its rows and the `$orderby` it sends. */
 interface ConsistencyPlan {
   key: readonly string[]
+  /** The `key` the caller gave — the plan of a page a refresh read is made again with it. */
+  given: readonly string[] | undefined
   /** The key fields' Edm types — a refresh that changes one changes how a key reads. */
   types: readonly string[]
   orderBy: { field: string; dir: 'asc' | 'desc' }[]
@@ -325,15 +387,13 @@ interface ConsistencyPlan {
  * refused before any request where its rows have no key, its `orderBy()`
  * leaves a key field out, or its `select()` does.
  */
-function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): ConsistencyPlan {
+function consistencyPlan(
+  at: SchemaView,
+  q: V3QueryBuilder<unknown>,
+  given: readonly string[] | undefined,
+): ConsistencyPlan {
   const { schema } = checkedRoot(at, q, true)
-  const key = schema.key
-  if (key === undefined || key.length === 0) {
-    throw new InvalidArgumentError(
-      `consistency 'checked' needs the key of the rows, and those of ${JSON.stringify(q.entitySet)} have none in the schema (a virtual table's, a tabular part's) — read it unchecked, or read the register's records set (<Reg>_RecordType)`,
-      { argument: 'consistency', received: q.entitySet },
-    )
-  }
+  const key = rowKey(q.entitySet, schema, given)
   const own = q.state.orderBy ?? []
   const ordered = new Set(own.map((o) => o.field.trim()))
   const unordered = key.filter((k) => !ordered.has(k))
@@ -358,9 +418,86 @@ function consistencyPlan(at: SchemaView, q: V3QueryBuilder<unknown>): Consistenc
   }
   return {
     key,
+    given,
     types: keyTypes(schema, key),
     orderBy: own.length > 0 ? own.map((o) => ({ ...o })) : key.map((field) => ({ field, dir: 'asc' as const })),
   }
+}
+
+/**
+ * The key a checked read of `path` goes by (#390): the schema's (`EntitySchema.key`) — a `given` one naming the
+ * same fields; for a `Balance` / `Turnovers` / `BalanceAndTurnovers` with `Dimensions=`, the row's fields of the
+ * dimensions named — a `given` one naming the same; for one without, the `given` one, each field the row's schema
+ * declares. Anything else is an `InvalidArgumentError` saying what would make it.
+ */
+function rowKey(path: string, schema: EntitySchema, given: readonly string[] | undefined): readonly string[] {
+  const own = schema.key
+  if (own !== undefined && own.length > 0) return sameFields(own, given, `the key of ${JSON.stringify(path)}`)
+  const slash = path.indexOf('/')
+  const rest = slash < 0 ? '' : path.slice(slash + 1)
+  const fn = functionOfPath(rest)
+  if (fn === undefined || !DIMENSIONED.has(fn)) {
+    throw new InvalidArgumentError(
+      `consistency 'checked' needs the key of the rows, and those of ${JSON.stringify(path)} have none in the schema (a tabular part's, a virtual table without dimensions) — read it unchecked, or read the register's records set (<Reg>_RecordType)`,
+      { argument: 'consistency', received: path },
+    )
+  }
+  const dimensions = functionArgsOfPath(rest)?.Dimensions
+  if (dimensions === undefined) {
+    if (given === undefined) {
+      throw new InvalidArgumentError(
+        `consistency 'checked' needs the key of the rows of ${JSON.stringify(path)}: name the dimensions in the path (${fn}(Dimensions='…')) — they are the rows' key — or give key: [the row's dimension fields]`,
+        { argument: 'key', received: path },
+      )
+    }
+    const unknown = given.filter((k) => !Object.hasOwn(schema.properties, k))
+    if (unknown.length > 0) {
+      throw new InvalidArgumentError(
+        `key of the checked read of ${JSON.stringify(path)}: ${unknown.join(', ')} ${unknown.length > 1 ? 'are no fields' : 'is no field'} of its rows in the schema`,
+        { argument: 'key', received: given },
+      )
+    }
+    return given
+  }
+  return sameFields(dimensionFields(path, schema, dimensions), given, `the dimensions of ${JSON.stringify(path)}`)
+}
+
+/**
+ * The row's fields of the dimensions a `Dimensions=` argument names, in its order — `D_Key` for a reference, `D` for
+ * a primitive, `D` and `D_Type` for a composite type, by the row's schema; a dimension it holds none of is an
+ * `InvalidArgumentError`.
+ */
+function dimensionFields(path: string, schema: EntitySchema, dimensions: string): string[] {
+  const names = dimensions
+    .split(',')
+    .map((d) => d.trim())
+    .filter((d) => d !== '')
+  if (names.length === 0) {
+    throw new InvalidArgumentError(`The Dimensions of ${JSON.stringify(path)} name none: no key to read it by`, {
+      argument: 'consistency',
+      received: path,
+    })
+  }
+  const has = (n: string): boolean => Object.hasOwn(schema.properties, n)
+  return names.flatMap((d) => {
+    if (has(`${d}_Key`)) return [`${d}_Key`]
+    if (isCompositeReference(schema, d)) return [d, `${d}_Type`]
+    if (has(d)) return [d]
+    throw new InvalidArgumentError(
+      `The dimension ${JSON.stringify(d)} named in the Dimensions of ${JSON.stringify(path)} is no field of its rows in the schema (neither ${d}_Key nor ${d})`,
+      { argument: 'consistency', received: path },
+    )
+  })
+}
+
+/** `key`, or `given` where it names the same fields — its order then — else an `InvalidArgumentError`. */
+function sameFields(key: readonly string[], given: readonly string[] | undefined, what: string): readonly string[] {
+  if (given === undefined) return key
+  if (given.length === key.length && given.every((k) => key.includes(k))) return given
+  throw new InvalidArgumentError(`key ${given.join(', ')} is not ${what} — ${key.join(', ')}`, {
+    argument: 'key',
+    received: given,
+  })
 }
 
 /** The Edm type of each key field — `''` for one the schema does not hold. */
@@ -374,7 +511,12 @@ function keyTypes(schema: EntitySchema, key: readonly string[]): string[] {
  */
 function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknown>, skip: number): void {
   const schema = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema
-  const key = schema.key ?? []
+  let key: readonly string[]
+  try {
+    key = rowKey(q.entitySet, schema, plan.given)
+  } catch {
+    key = []
+  }
   const types = keyTypes(schema, key)
   if (key.length === plan.key.length && key.every((k, i) => k === plan.key[i] && types[i] === plan.types[i])) return
   throw new InvalidArgumentError(
