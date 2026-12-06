@@ -72,7 +72,14 @@ async function addConnection(
   // Verify before persisting when a password is available. The password is used
   // verbatim here so verify matches exactly what gets stored/used.
   if (hasPassword) {
-    await verifyConnectivity({ baseUrl, login, password: password as string, signal })
+    await verifyConnectivity({
+      baseUrl,
+      login,
+      password: password as string,
+      schemas: pool.schemas,
+      fetch: pool.downloadFetch(signal),
+      signal,
+    })
   }
   const result = await upsertConnection({
     dataDir: opts.dataDir,
@@ -127,6 +134,7 @@ function parseCredentialChange(login: string | undefined, password: string | und
  */
 async function verifyCredentialChange(
   opts: ManagementToolsOptions,
+  pool: ConnectionPool,
   existing: StoredConnection,
   connection: string,
   change: CredentialChange,
@@ -142,6 +150,8 @@ async function verifyCredentialChange(
     baseUrl: existing.baseUrl,
     login: change.login ?? existing.login,
     password: effectivePassword,
+    schemas: pool.schemas,
+    fetch: pool.downloadFetch(signal),
     signal,
   })
   return { verified: true, storedPassword }
@@ -189,7 +199,7 @@ async function applyCredentialChange(
   }
   // Before verifying: the new pair must not be checked, and reported verified, when reads would not use it.
   assertNoEnvPassword(connection, existing)
-  const { verified, storedPassword } = await verifyCredentialChange(opts, existing, connection, change, signal)
+  const { verified, storedPassword } = await verifyCredentialChange(opts, pool, existing, connection, change, signal)
   const result = await updateConnectionCredentials({
     dataDir: opts.dataDir,
     name: connection,

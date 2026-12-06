@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fetchMetadataXml, request } from '@1c-odata/client/internal'
+import { type Schema, SchemaSource } from '@1c-odata/client'
+import { request } from '@1c-odata/client/internal'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { runAdd } from '../../src/commands/add.js'
 import { loadConfig, saveConfig } from '../../src/config.js'
@@ -29,15 +30,15 @@ vi.mock('@napi-rs/keyring', () => ({
   },
 }))
 
-// Two paths touch the network: verifyConnectivity (via fetchMetadataXml) and
-// verifyReachability, which GETs the service root through the client transport
-// `request` — both stubbed in the client's /internal.
+// One path touches the network: verifyReachability (verifyConnectivity's probe),
+// which GETs the service root through the client transport `request` — stubbed
+// in the client's /internal. verifyConnectivity's schema comes from a source
+// these tests stub.
 vi.mock('@1c-odata/client/internal', async (orig) => {
   const actual = await orig<typeof import('@1c-odata/client/internal')>()
   return {
     ...actual,
     request: vi.fn().mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{}', durationMs: 1 }),
-    fetchMetadataXml: vi.fn().mockResolvedValue('<edmx/>'),
   }
 })
 
@@ -465,20 +466,55 @@ describe('a write cancelled while it waits for the config lock writes nothing (#
   })
 })
 
-describe('verifyConnectivity', () => {
-  it('strips userinfo and trims the login before fetching $metadata', async () => {
-    vi.mocked(fetchMetadataXml).mockClear()
-    await verifyConnectivity({ baseUrl: 'http://user:secret@host/odata', login: '  u  ', password: 'pw' })
-    expect(vi.mocked(fetchMetadataXml)).toHaveBeenCalledTimes(1)
-    const arg = vi.mocked(fetchMetadataXml).mock.calls[0]?.[0]
-    expect(arg?.baseUrl).toBe('http://host/odata')
+describe('verifyConnectivity (#386)', () => {
+  /** A source whose `get` is a spy that loads nothing. */
+  function source() {
+    const schemas = new SchemaSource()
+    const get = vi.spyOn(schemas, 'get').mockResolvedValue({} as Schema)
+    return { schemas, get }
+  }
+
+  it('probes the service root with the password, then gets the schema of the root and login from the source', async () => {
+    vi.mocked(request).mockClear()
+    const { schemas, get } = source()
+    const signal = new AbortController().signal
+    const fetch = vi.fn()
+    await verifyConnectivity({
+      baseUrl: 'http://user:secret@HOST/odata/',
+      login: '  u  ',
+      password: 'pw',
+      schemas,
+      fetch,
+      signal,
+    })
+    expect(vi.mocked(request)).toHaveBeenCalledTimes(1)
+    const [req, opts] = vi.mocked(request).mock.calls[0] ?? []
+    expect(req?.url).toBe('http://host/odata/') // the root, not $metadata; userinfo stripped
+    expect(req?.signal).toBe(signal)
+    expect(opts).toMatchObject({ timeout: 15_000 })
+    expect(get).toHaveBeenCalledTimes(1)
+    const [conn, getOpts] = get.mock.calls[0] ?? []
+    // The key the stored connection's reads go by: the root as stored, the login trimmed.
+    expect(conn?.baseUrl).toBe('http://host/odata')
+    expect(conn?.auth).toEqual({ username: 'u', password: 'pw' })
+    expect(getOpts).toEqual({ signal, fetch })
   })
 
-  it('propagates a fetch failure (auth/network error)', async () => {
-    vi.mocked(fetchMetadataXml).mockRejectedValueOnce(new Error('401 Unauthorized'))
-    await expect(verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'bad' })).rejects.toThrow(
-      /401/,
-    )
+  it('a wrong password fails at the probe: no schema is loaded', async () => {
+    vi.mocked(request).mockRejectedValueOnce(new Error('401 Unauthorized'))
+    const { schemas, get } = source()
+    await expect(
+      verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'bad', schemas }),
+    ).rejects.toThrow(/401/)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('a failed load fails the check — $metadata that does not load or parse', async () => {
+    const { schemas, get } = source()
+    get.mockRejectedValueOnce(new Error('not an EDMX document'))
+    await expect(
+      verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'pw', schemas }),
+    ).rejects.toThrow(/EDMX/)
   })
 })
 

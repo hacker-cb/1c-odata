@@ -12,6 +12,7 @@ import {
 } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { keychainServiceName, NAME_KEY_OWNER, SecretStore, secretKey } from '../../src/secret-store.js'
+import { oneCResponse } from '../fixtures/one-c.js'
 
 /** The keychain as the tests set it, and what a failing config save does. */
 const state = vi.hoisted(() => ({
@@ -256,7 +257,7 @@ describe('a connection from before #272 keeps its password', () => {
 
   it('the CLI set-credentials verifies with it, then carries it', async () => {
     legacyProd()
-    vi.stubGlobal('fetch', async () => new Response('<edmx:Edmx/>', { headers: { 'content-type': 'application/xml' } }))
+    vi.stubGlobal('fetch', async (url: string | URL) => oneCResponse(url))
     await runSetCredentials({ dataDir: dir, name: 'prod', login: 'u2' })
     expect(await resolved()).toBe('legacy')
   })

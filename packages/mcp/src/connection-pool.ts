@@ -211,6 +211,18 @@ export class ConnectionPool implements ReadPool {
     return (url, init) => this.download(url, init, signal)
   }
 
+  /**
+   * The `fetch` of a schema load a caller of {@link schemas} starts itself —
+   * `verifyConnectivity` checking a connection before it is saved (#386): the
+   * pool's `fetch`, each request ended by `signal` (the call's cancel, #236)
+   * or by {@link abortDownloads}. A load the caller joins instead goes by its
+   * own starter's.
+   */
+  downloadFetch(signal?: AbortSignal): FetchLike {
+    const downloads = this.downloads.signal
+    return this.loadFetch(signal === undefined ? downloads : AbortSignal.any([signal, downloads]))
+  }
+
   /** A `$metadata` request, ended by `signal` too. */
   private download(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     if (signal.aborted) return Promise.reject(signal.reason)

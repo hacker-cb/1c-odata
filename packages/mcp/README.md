@@ -33,8 +33,9 @@ Works against any 1С base at runtime via the live `$metadata` (dynamic mode) �
 
 A call the MCP client cancels (`notifications/cancelled`) aborts the HTTP requests to 1С it has in flight —
 `query`, `get_entity`, `count` and `register_query` hand the request's abort signal to each of them, the
-parallel `/$count` included; `add_connection` and `set_credentials` abort the `$metadata` download that verifies the
-credentials, and store nothing unless their write had already begun. The first `$metadata` download of a connection is not aborted: every call waiting on
+parallel `/$count` included; `add_connection` and `set_credentials` abort their check of the credentials — the
+service-root request, and the `$metadata` download where the check started one — and store nothing unless their write
+had already begun. The first `$metadata` download of a connection is not aborted: every call waiting on
 that connection shares it.
 
 `serve` exits once the MCP client closes its end of stdin (the MCP stdio shutdown signal): the calls still running are
@@ -135,6 +136,13 @@ value inlined or their own secret mechanism):
   }
 }
 ```
+
+**Checking a connection costs one download, not two.** `add` / `add_connection` and `set-credentials` /
+`set_credentials` check the credentials before saving them: a GET of the service root (KB, not the 10–15 MB
+`$metadata`) checks the password against 1С — a wrong one is refused there, with nothing downloaded — then the
+base's schema is loaded into the data directory's `schemas/`, where the connection's first read takes it from
+(the server's memory, or the file a CLI `add` wrote) instead of downloading it again. Where a schema of that base
+URL and login is already kept, nothing is downloaded: a new password keeps it. `--no-verify` skips both.
 
 Connections load lazily — `serve` starts instantly and loads a base's schema only on first use, so a
 predefined `config.json` plus `ONEC_<NAME>_PASSWORD` env vars is enough; nothing connects at boot. A schema

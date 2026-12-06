@@ -3,14 +3,17 @@ import {
   type DataShape,
   InvalidArgumentError,
   MetadataError,
+  type SchemaSource,
+  type SchemaSourceOptions,
   validateConnection,
 } from '@1c-odata/client'
-import { assertBasicUsername, fetchMetadataXml, request } from '@1c-odata/client/internal'
+import { assertBasicUsername, request } from '@1c-odata/client/internal'
 import { assertValidConnectionName, loadConfig, type StoredConnection, saveConfig, targetBaseUrl } from './config.js'
-import { DEFAULT_METADATA_TIMEOUT_MS, DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
+import { DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
 import { type DataDirLock, withDataDirLock } from './data-dir-lock.js'
-import { stripUrlUserinfo } from './redact.js'
 import { connectionEnvPassword, envPassword, passwordEnvVar, SecretStore, secretKey } from './secret-store.js'
+
+type FetchLike = NonNullable<SchemaSourceOptions['fetch']>
 
 /**
  * Throw if `name`'s password env-var slug collides with a DIFFERENT existing
@@ -587,26 +590,64 @@ export async function removeConnection(input: {
 }
 
 /**
- * Reachability probe: fetch `$metadata` with the given credentials, throwing on
- * an auth/network failure. Kept out of {@link upsertConnection} /
- * {@link updateConnectionCredentials} (which stay pure config + secret I/O) so
- * the add / set-credentials paths can verify a credential pair before — or just
- * after — persisting it, exactly as they choose.
+ * Check a credential pair before it is saved — the add and set-credentials
+ * paths — at the cost of one `$metadata` download a base, never two (#386):
+ *
+ * 1. **The password, always against 1С**: {@link verifyReachability} GETs the
+ *    service root (KB, not the 10–15 MB `$metadata`). A wrong password fails
+ *    here (`PermissionError`) and nothing is downloaded.
+ * 2. **The schema, through `schemas`** — the source the connection's reads
+ *    will use: the server's pool's, or one over the data directory's
+ *    `FileSchemaStore` for the CLI (`dataDirSchemaSource`). Where it holds no
+ *    schema of the root and login, this is the one download: it confirms
+ *    `$metadata` loads and parses, and the first read of the connection takes
+ *    the schema from memory or the store instead of downloading it again. Where
+ *    it holds one, nothing is downloaded: a new password keeps the schema of
+ *    its root and login (#377). A schema in hand answers the source without
+ *    asking 1С, which is why step 1 checks the password on its own.
+ *
+ * Kept out of {@link upsertConnection} / {@link updateConnectionCredentials}
+ * (which stay pure config + secret I/O) so the add / set-credentials paths can
+ * verify a credential pair before — or just after — persisting it, exactly as
+ * they choose.
  */
 export async function verifyConnectivity(input: {
   baseUrl: string
   login: string
   password: string
+  /** Where the schema is loaded and kept — the one the connection's reads use. */
+  schemas: SchemaSource
+  /**
+   * The `fetch` of the download where this call starts one — the pool's
+   * `downloadFetch(signal)`, so a cancel ends it; `schemas`' own where left
+   * out. A download this call joins goes by its starter's.
+   */
+  fetch?: FetchLike
+  /** The service-root probe's timeout (ms); the download goes by `schemas`' own. */
   timeout?: number
-  /** Aborts the `$metadata` download — an MCP call's own signal, so a cancel stops it (#236). */
+  /**
+   * Aborts the probe, and this call's wait for the schema (#236); the
+   * download itself where `fetch` ends it too.
+   */
   signal?: AbortSignal
 }): Promise<void> {
-  await fetchMetadataXml({
-    baseUrl: stripUrlUserinfo(input.baseUrl.trim()),
-    auth: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }),
-    timeout: input.timeout ?? DEFAULT_METADATA_TIMEOUT_MS,
+  const baseUrl = targetBaseUrl(input.baseUrl)
+  const login = input.login.trim()
+  await verifyReachability({
+    baseUrl,
+    login,
+    password: input.password,
+    ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
   })
+  await input.schemas.get(
+    // The source reads no time zone: `serverTimezone` is a client's (`SchemaSource.get`).
+    { baseUrl, auth: { username: login, password: input.password }, serverTimezone: 'UTC' },
+    {
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    },
+  )
 }
 
 /**
@@ -627,6 +668,8 @@ export async function verifyReachability(input: {
   login: string
   password: string
   timeout?: number
+  /** Aborts the request — an MCP call's own signal (#236). */
+  signal?: AbortSignal
 }): Promise<void> {
   // targetBaseUrl strips a trailing slash; the OData service document lives at
   // the root WITH the slash, so re-append it.
@@ -641,6 +684,7 @@ export async function verifyReachability(input: {
         // serve XML) so the probe doesn't 406 a healthy base.
         Accept: 'application/json, application/xml;q=0.9, */*;q=0.1',
       },
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
     },
     { timeout: input.timeout ?? DEFAULT_REACHABILITY_TIMEOUT_MS },
   )

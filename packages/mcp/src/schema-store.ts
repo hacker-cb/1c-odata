@@ -4,6 +4,7 @@ import { chmod, link, mkdir, open, readdir, rename, stat, unlink, writeFile } fr
 import { join } from 'node:path'
 import { type SchemaEvent, SchemaSource, type SchemaSourceOptions, type SchemaStore } from '@1c-odata/client'
 import { schemaStoreDir } from './config.js'
+import { DEFAULT_METADATA_TIMEOUT_MS } from './constants.js'
 
 /** A temp file older than this was left by a write that died before its `rename`. */
 const ABANDONED_TMP_MS = 3_600_000
@@ -175,4 +176,16 @@ export function dataDirSchemaOptions(
       )
     },
   }
+}
+
+/**
+ * A {@link SchemaSource} over a data directory's schemas
+ * ({@link dataDirSchemaOptions}), the `$metadata` download timeout the pool's
+ * ({@link DEFAULT_METADATA_TIMEOUT_MS}) — for a CLI command that checks a
+ * connection without a pool (`add`, `set-credentials`): the schema it loads is
+ * written to `<dataDir>/schemas`, where the server's first read of the
+ * connection finds it instead of downloading it again (#386).
+ */
+export function dataDirSchemaSource(dataDir: string): SchemaSource {
+  return new SchemaSource({ timeout: DEFAULT_METADATA_TIMEOUT_MS, ...dataDirSchemaOptions(dataDir) })
 }
