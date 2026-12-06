@@ -147,7 +147,72 @@ describe('every public call checks its options at the entry, nothing sent (#388)
   )
 })
 
+describe('each option is read once (#388 review)', () => {
+  it('a signal getter is read once for the whole call', async () => {
+    const { client } = client1C()
+    let reads = 0
+    const signal = new AbortController().signal
+    class Opts {
+      get signal(): AbortSignal {
+        reads++
+        return signal
+      }
+    }
+    await client.query('Catalog_X').get(new Opts())
+    expect(reads).toBe(1)
+  })
+
+  it('consistency is read once: a getter cannot turn the checked read off after its check', async () => {
+    const { client, fetch } = client1C()
+    let reads = 0
+    const opts = {
+      get consistency(): 'checked' | undefined {
+        return reads++ === 0 ? 'checked' : undefined
+      },
+    }
+    // The stub answers the count with no number: the read fails there — after asking for it.
+    await failure(() => drain(client.query('Catalog_X').pages(opts as never)))
+    expect(reads).toBe(1)
+    // A checked read counts the set first.
+    expect(String((fetch.mock.calls[0] as unknown[] | undefined)?.[0])).toContain('/$count')
+  })
+
+  it('a retry policy field whose getter throws is an InvalidArgumentError naming it', async () => {
+    const { client, fetch } = client1C()
+    const boom = new Error('boom')
+    const retry = Object.defineProperty({ ...DEFAULT_RETRY_POLICY }, 'maxRetries', {
+      get() {
+        throw boom
+      },
+    })
+    const e = await failure(() => client.query('Catalog_X').get({ retry }))
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('retry.maxRetries')
+    expect((e as Error).cause).toBe(boom)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('a signal whose prototype cannot be read (a Proxy trap throwing) is refused as no signal', () => {
+    const odd = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('trap')
+        },
+      },
+    )
+    expect(() => callOptions({ signal: odd })).toThrow(InvalidArgumentError)
+  })
+})
+
 describe('expectVersion beside the call options (#388)', () => {
+  it('an expectVersion that is no string fails before the version check is sent', async () => {
+    const { client, fetch } = client1C()
+    const e = await failure(() => client.entity('Catalog_X', GUID).patch({ Code: '1' }, { expectVersion: 1n as never }))
+    expect((e as InvalidArgumentError).argument).toBe('expectVersion')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('a signal that is no AbortSignal fails before the version check is sent', async () => {
     const { client, fetch } = client1C()
     const e = await failure(() =>

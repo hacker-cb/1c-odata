@@ -169,12 +169,14 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
   async *#pages(opts: PageOptions, method: 'stream' | 'pages'): AsyncGenerator<T[]> {
     // `signal` / `timeout` / `retry` read by name and checked once, at the first `.next()`, before anything else (#388).
     const callOpts = callOptions(opts)
-    const pageSize = opts.pageSize ?? 100
+    // The read's own options, each read once as well: what is checked is what the read goes by.
+    const { pageSize: givenSize, consistency } = opts
+    const pageSize = givenSize ?? 100
     assertPositiveInt(pageSize, `${method}({ pageSize })`)
-    if (opts.consistency !== undefined && opts.consistency !== 'checked') {
+    if (consistency !== undefined && consistency !== 'checked') {
       throw new InvalidArgumentError(`${method}({ consistency }) takes 'checked' or nothing`, {
         argument: 'consistency',
-        received: opts.consistency,
+        received: consistency,
       })
     }
     if (this.state.inlineCount === true) {
@@ -192,12 +194,12 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const userTop = st.top
     const userSkip = st.skip ?? 0
     // An unchecked read of no rows asks nothing, the schema included; a checked one is refused or not first.
-    if (userTop === 0 && opts.consistency === undefined) return
+    if (userTop === 0 && consistency === undefined) return
     // One snapshot of the schema for the read: every page is built and read by it, so a refresh landing
     // mid-read neither stops it nor reads its pages two ways — save one a page's reply asked for (a field the
     // schema did not declare, #370): the pages after it are built and read by that one.
     let at = schemaView(this.client)
-    const checked = opts.consistency === 'checked' ? consistencyPlan(at, query) : undefined
+    const checked = consistency === 'checked' ? consistencyPlan(at, query) : undefined
     if (userTop === 0) return
     const tally =
       checked === undefined

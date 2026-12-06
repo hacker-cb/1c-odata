@@ -318,13 +318,14 @@ export function assertSignal(value: unknown, argument: string): asserts value is
   // What the transport's `AbortSignal.any` will take: a real signal of this
   // realm — not one that only looks like it (`Object.create(AbortSignal.prototype)`),
   // whose `aborted` getter throws on it.
-  if (value instanceof AbortSignal) {
-    try {
+  // `instanceof` inside the try too: a `Proxy` whose `getPrototypeOf` trap throws is refused like any non-signal.
+  try {
+    if (value instanceof AbortSignal) {
       void value.aborted
       return
-    } catch {
-      // Refused below.
     }
+  } catch {
+    // Refused below.
   }
   throw new InvalidArgumentError(`${argument} must be an AbortSignal, or left out`, { argument, received: value })
 }
@@ -342,15 +343,23 @@ export function snapshotRetryPolicy(value: unknown, argument: string): RetryPoli
   if (value === undefined || value === false) return value
   if (value === null || typeof value !== 'object' || Array.isArray(value)) assertRetryPolicy(value, argument) // throws
   const r = value as Record<string, unknown>
-  const copy = (v: unknown): unknown => (Array.isArray(v) ? ownItems(v) : v)
+  // Each field read once; a getter that throws is an `InvalidArgumentError` naming the field, its error the cause.
+  const read = (field: keyof RetryPolicy): unknown => {
+    try {
+      const v = r[field]
+      return Array.isArray(v) ? ownItems(v) : v
+    } catch (cause) {
+      throw new InvalidArgumentError(`${argument}.${field} cannot be read`, { argument: `${argument}.${field}`, cause })
+    }
+  }
   const snapshot = {
-    maxRetries: r.maxRetries,
-    retryableStatuses: copy(r.retryableStatuses),
-    retryableMethods: copy(r.retryableMethods),
-    initialDelayMs: r.initialDelayMs,
-    maxDelayMs: r.maxDelayMs,
-    backoffMultiplier: r.backoffMultiplier,
-    jitter: r.jitter,
+    maxRetries: read('maxRetries'),
+    retryableStatuses: read('retryableStatuses'),
+    retryableMethods: read('retryableMethods'),
+    initialDelayMs: read('initialDelayMs'),
+    maxDelayMs: read('maxDelayMs'),
+    backoffMultiplier: read('backoffMultiplier'),
+    jitter: read('jitter'),
   }
   assertRetryPolicy(snapshot, argument)
   return snapshot
@@ -429,14 +438,22 @@ function readCallOption(opts: object, name: keyof MutationOptions): unknown {
 
 /**
  * A mutation's options at its entry: {@link callOptions}, and its
- * `expectVersion` read once by name, as the other fields are.
+ * `expectVersion` read once by name, as the other fields are, and checked: a
+ * string or `undefined`, else an `InvalidArgumentError`.
  *
  * @internal
  */
 export function mutationOptions(opts: unknown): [CallOptions, string | undefined] {
   const call = callOptions(opts)
   const expected = opts === undefined ? undefined : readCallOption(opts as object, 'expectVersion')
-  return [call, expected as string | undefined]
+  // A `DataVersion` is a string: anything else could never match it, and is the caller's error before any request.
+  if (expected !== undefined && typeof expected !== 'string') {
+    throw new InvalidArgumentError('expectVersion must be a string (the DataVersion read), or left out', {
+      argument: 'expectVersion',
+      received: expected,
+    })
+  }
+  return [call, expected]
 }
 
 /**
