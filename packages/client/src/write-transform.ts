@@ -280,7 +280,10 @@ function objectToWire(
   // carries it as one; plain assignment would swap the payload's prototype for it and drop the field).
   const out: Record<string, unknown> = {}
   const storages = new Set(schema.valueStorages ?? [])
-  for (const [name, given] of Object.entries(body)) {
+  const entries = Object.entries(body)
+  // The fields as they were read once — a composite's `<P>_Type` dispatched by is the one sent.
+  const sent = new Map<string, unknown>(entries)
+  for (const [name, given] of entries) {
     // No JSON carries a function or a symbol — its own `toJSON`, already called, among them.
     if (typeof given === 'function' || typeof given === 'symbol') continue
     const path = at === '' ? name : `${at}.${name}`
@@ -292,7 +295,7 @@ function objectToWire(
     }
     // A composite-type field: its value as a string, by the type the same body names in `<P>_Type` (#389).
     if (isCompositeReference(schema, name)) {
-      const composite = compositeToWire(body as Record<string, unknown>, name, given, tz, metadataIndex, path)
+      const composite = compositeToWire(sent, name, given, schema, tz, metadataIndex, path)
       if (composite !== undefined) setOwn(out, name, composite)
       continue
     }
@@ -308,23 +311,25 @@ function objectToWire(
  * The wire form of the composite-type field `name` of `body` (#389): its
  * value — a `OneCDateTime` or `Date` as itself, anything else through its
  * `toJSON` as the serialization would see it — as a string, by the type the
- * body names in `<name>_Type` (`edm.ts` `writeCompositeScalar`). Only a
- * `<name>_Type` the body sends counts — its own enumerable field, a string —
- * read as it stands, so the type the value is written by is the type sent. A
- * reference of an entity type the index holds takes its GUID. `undefined`
- * where the value resolves to none — left out.
+ * body names in `<name>_Type` (`edm.ts` `writeCompositeScalar`). Only the
+ * `<name>_Type` the body sends counts — its own enumerable field, a string,
+ * as `sent` captured it once — so the type the value is written by is the
+ * type sent. A reference of an entity type the index holds takes its GUID; the
+ * text must fit the field's `maxLength`. `undefined` where the value resolves
+ * to none — left out.
  */
 function compositeToWire(
-  body: Record<string, unknown>,
+  sent: ReadonlyMap<string, unknown>,
   name: string,
   given: unknown,
+  schema: EntitySchema,
   tz: string,
   index: MetadataIndex,
   at: string,
 ): string | null | undefined {
   const typeKey = `${name}_Type`
-  const sent = Object.prototype.propertyIsEnumerable.call(body, typeKey) ? body[typeKey] : undefined
-  const named = typeof sent === 'string' ? sent : undefined
+  const type = sent.get(typeKey)
+  const named = typeof type === 'string' ? type : undefined
   const v = OneCDateTime.isOneCDateTime(given) || isDate(given) ? given : viaToJSON(given, name)
   if (v === undefined) return undefined
   if (named !== undefined && typeof v === 'string' && typeNameOfRef(index, named) !== undefined && !GUID_RE.test(v)) {
@@ -333,7 +338,16 @@ function compositeToWire(
       { argument: at, received: v },
     )
   }
-  return writeCompositeScalar(v, named, tz, at, typeKey)
+  const text = writeCompositeScalar(v, named, tz, at, typeKey)
+  // The text sent is what the EDMX's length bounds — a typed value's included (`true` is four characters).
+  const max = schema.properties[name]?.maxLength
+  if (typeof text === 'string' && max !== undefined && text.length > max) {
+    throw new InvalidArgumentError(
+      `Cannot write field ${JSON.stringify(at)}: its text ${JSON.stringify(text.slice(0, 50))} is longer than the ${max} characters the schema allows`,
+      { argument: at, received: v },
+    )
+  }
+  return text
 }
 
 /**

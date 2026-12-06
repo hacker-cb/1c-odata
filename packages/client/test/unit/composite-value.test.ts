@@ -294,6 +294,71 @@ describe('writing a composite value by the <P>_Type of the same body (#389)', ()
   })
 })
 
+describe('Copilot review of #398', () => {
+  it('a typed value whose text passes the field’s maxLength is refused', () => {
+    const idx = testIndex({
+      sets: {
+        Catalog_Y: {
+          properties: {
+            Ref_Key: { type: 'Edm.Guid', nullable: false },
+            Значение: { type: 'Edm.String', maxLength: 3 },
+            Значение_Type: 'Edm.String',
+          },
+        },
+      },
+    })
+    expect(() =>
+      transformToWire({ Значение: true, Значение_Type: 'Edm.Boolean' }, idx.schemas.Catalog_Y as never, TZ, idx),
+    ).toThrow(/longer than the 3 characters/)
+  })
+
+  it('the <P>_Type a body is written by is the one it sends — read once', () => {
+    let reads = 0
+    const body = {
+      Значение: true,
+      get Значение_Type(): string {
+        return reads++ === 0 ? 'Edm.Boolean' : 'Edm.Int32'
+      },
+    }
+    const out = transformToWire(body, index.schemas.Catalog_X_Реквизиты as never, TZ, index)
+    expect(out).toEqual({ Значение: 'true', Значение_Type: 'Edm.Boolean' })
+    expect(reads).toBe(1)
+  })
+
+  it('a key is dispatched by the <P>_Type it sends, a non-enumerable one ignored', () => {
+    const keySchema = index.schemas.InformationRegister_R as never
+    const key = Object.defineProperty({ Измерение: true }, 'Измерение_Type', {
+      value: 'Edm.Boolean',
+      enumerable: false,
+    })
+    expect(() => formatKey(key as never, TZ, keySchema)).toThrow(InvalidArgumentError)
+  })
+
+  it('create(): the key of a reply that fails to read is taken by its <P>_Type — written, with its entityKey', async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ Измерение: true, Измерение_Type: 'Edm.Boolean', Ресурс: 'не число' }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const client = new ODataV3Client({
+      baseUrl: 'http://1c.test/odata/standard.odata',
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+      serverTimezone: TZ,
+      metadataIndex: index,
+      fetch,
+    })
+    const e = await client
+      .entity('InformationRegister_R')
+      .create({ Измерение: true, Измерение_Type: 'Edm.Boolean', Ресурс: 1 })
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(ParseError)
+    expect((e as ParseError).written).toBe(true)
+    expect((e as ParseError).entityKey).toEqual({ Измерение: true, Измерение_Type: 'Edm.Boolean' })
+  })
+})
+
 describe('a composite field of an entity key (#389)', () => {
   const keySchema = index.schemas.InformationRegister_R as never
 
@@ -319,10 +384,10 @@ describe('a composite field of an entity key (#389)', () => {
   })
 
   it('Undefined and the empty date, read as null, key as 1С sent them', () => {
-    expect(formatKey({ Измерение: null as never, Измерение_Type: 'StandardODATA.Undefined' }, TZ, keySchema)).toBe(
+    expect(formatKey({ Измерение: null, Измерение_Type: 'StandardODATA.Undefined' }, TZ, keySchema)).toBe(
       "Измерение='',Измерение_Type='StandardODATA.Undefined'",
     )
-    expect(formatKey({ Измерение: null as never, Измерение_Type: 'Edm.DateTime' }, TZ, keySchema)).toBe(
+    expect(formatKey({ Измерение: null, Измерение_Type: 'Edm.DateTime' }, TZ, keySchema)).toBe(
       "Измерение='0001-01-01T00%3A00%3A00',Измерение_Type='Edm.DateTime'",
     )
   })

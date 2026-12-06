@@ -29,12 +29,15 @@ export const MINIMALMETADATA_JSON = 'application/json;odata=minimalmetadata'
  * number bare (`LineNumber=1`), a `boolean` as `true` / `false`, a date-time
  * field's `OneCDateTime` / wire text / `Date` as `datetime'…'`
  * (`Period=datetime'2025-01-01T00:00:00'`) — so a value read back from a
- * record keys it as it came. The one that does not: the empty date, read as
- * `null` (pass `ONEC_EMPTY_DATE`).
+ * record keys it as it came. The one that does not: the empty date of an
+ * `Edm.DateTime` field, read as `null` (pass `ONEC_EMPTY_DATE`). A field of
+ * composite type (`<P>` beside `<P>_Type`) is keyed as the text of its value
+ * by the `<P>_Type` the key carries, `null` included — the empty date or
+ * `Undefined` a read gave (#389); `null` in any other field is refused.
  *
  * @public
  */
-export type EntityKey = string | Record<string, string | number | bigint | boolean | Date | OneCDateTime>
+export type EntityKey = string | Record<string, string | number | bigint | boolean | Date | OneCDateTime | null>
 
 /** A 1С metadata name — an entity set, a function, a key field: letters (Cyrillic included), digits, `_`. @internal */
 export const NAME_RE = /^[\p{L}\p{N}_]+$/u
@@ -274,6 +277,7 @@ export function formatKey(key: EntityKey, serverTimezone: string, keySchema: Ent
       received: key,
     })
   }
+  const sent = new Map<string, unknown>(entries)
   return entries
     .map(([k, v]) => {
       if (!NAME_RE.test(k)) {
@@ -288,14 +292,9 @@ export function formatKey(key: EntityKey, serverTimezone: string, keySchema: Ent
       // A composite-type key field (`Recorder`, a composite dimension) is a string on the wire: its value — a read's
       // boolean, number, OneCDateTime, or its text — checked and written as text by the type the key names in
       // `<P>_Type` (#389); the empty date and `Undefined`, which a read gives as `null`, as 1С sent them.
+      // The `<P>_Type` dispatched by is the one this key sends — its captured entry, read once.
       const value = isCompositeReference(keySchema, k)
-        ? writeCompositeScalar(
-            v,
-            Object.hasOwn(key, `${k}_Type`) ? (key as Record<string, unknown>)[`${k}_Type`] : undefined,
-            serverTimezone,
-            'key',
-            `${k}_Type`,
-          )
+        ? writeCompositeScalar(v, sent.get(`${k}_Type`), serverTimezone, 'key', `${k}_Type`)
         : v
       return `${k}=${formatKeyValue(k, value, serverTimezone, keySchema)}`
     })
