@@ -326,6 +326,20 @@ describe('review r-88198910 (#390)', () => {
     expect((e as ConsistencyError).reason).toBe('shift')
   })
 
+  it('a nested value sent with its fields in another order is the same row — the anchor matches', async () => {
+    let call = 0
+    const { client } = base1C([A, Bb], (_all, skip, top) => {
+      const nested = call++ === 0 ? { 'odata.x': { a: 1, b: 2 } } : { 'odata.x': { b: 2, a: 1 } }
+      return [
+        { ...A, ...nested },
+        { ...Bb, ...nested },
+      ].slice(skip, skip + top)
+    })
+    expect(
+      await all(client.query(B).pages({ consistency: 'checked', key: ['Номенклатура_Key', 'Склад_Key'], pageSize: 1 })),
+    ).toHaveLength(2)
+  })
+
   it('rows told apart whole keep nested values apart, and a field that is no plain value never breaks the read', async () => {
     const rows = [
       { ...A, 'odata.x': { toString: null, Код: 'A' } },

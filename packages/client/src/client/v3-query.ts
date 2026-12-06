@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { ConsistencyError, type ConsistencyReason, InvalidArgumentError, ParseError } from '../errors.js'
+import { setOwn } from '../own-key.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
@@ -707,7 +708,7 @@ function identityOf(row: unknown, plan: RowIdentity, entitySet: string, at: numb
       Object.keys(r)
         .sort()
         .map((k) => [k, r[k]]),
-      (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v),
+      canonical,
     )
     return createHash('sha256').update(text).digest('base64url').slice(0, 22)
   } catch (cause) {
@@ -716,6 +717,19 @@ function identityOf(row: unknown, plan: RowIdentity, entitySet: string, at: numb
       { cause },
     )
   }
+}
+
+/**
+ * `JSON.stringify`'s replacer for a row's identity: a `bigint` as its text, a nested object with its keys in order —
+ * an unchanged value sent with its fields in another order is the same row. Arrays keep their order; a value's own
+ * `toJSON` has run before.
+ */
+function canonical(_k: string, v: unknown): unknown {
+  if (typeof v === 'bigint') return String(v)
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return v
+  const out: Record<string, unknown> = {}
+  for (const k of Object.keys(v).sort()) setOwn(out, k, (v as Record<string, unknown>)[k])
+  return out
 }
 
 /** A value as one key text takes it: a `bigint` or an object (a `OneCDateTime`) by its text. */
