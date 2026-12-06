@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { ConsistencyError, type ConsistencyReason, InvalidArgumentError, ParseError } from '../errors.js'
 import { parseOptsFor, parseV3Collection, parseV3Count } from '../parser.js'
 import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
@@ -338,6 +339,9 @@ export interface PageOptions extends RequestOptions {
    *   a `ConsistencyError` rather than lose a row unseen — and so does a
    *   resource of the row a page opens with changing between two pages (the
    *   whole row is its identity), the set unchanged otherwise: read again.
+   *   Every row handed out is remembered then, by a 128-bit digest: the
+   *   read's memory grows with the rows it reads (some tens of bytes a row) —
+   *   with an accumulation register's `Dimensions=` it does not.
    * - A `select()` on a virtual table changes what 1С groups the rows by;
    *   the counts are taken without it — a narrower `select()` fails the read
    *   with `reason: 'rows'`.
@@ -697,13 +701,15 @@ function identityOf(row: unknown, plan: RowIdentity, entitySet: string, at: numb
   if (plan.identity === 'key') return key
   const r = row as Record<string, unknown>
   try {
-    // Every field as JSON writes it — a nested value whole, a `OneCDateTime` by its `toJSON`, a `bigint` as its text.
-    return JSON.stringify(
+    // Every field as JSON writes it — a nested value whole, a `OneCDateTime` by its `toJSON`, a `bigint` as its text —
+    // kept as 128 bits of its SHA-256: every row handed out is remembered, at a fixed size whatever the row's.
+    const text = JSON.stringify(
       Object.keys(r)
         .sort()
         .map((k) => [k, r[k]]),
       (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v),
     )
+    return createHash('sha256').update(text).digest('base64url').slice(0, 22)
   } catch (cause) {
     throw new ParseError(
       `The row at $skip ${at} of the checked read of ${JSON.stringify(entitySet)} does not serialize: no row is told apart by it`,
