@@ -9,6 +9,7 @@ import { ConnectionPool } from '../../src/connection-pool.js'
 import { removeConnection, upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { registerManagementTools } from '../../src/tools/management.js'
+import { isMetadata, oneCResponse } from '../fixtures/one-c.js'
 
 vi.mock('@napi-rs/keyring', () => ({
   Entry: class {
@@ -25,8 +26,6 @@ vi.mock('@napi-rs/keyring', () => ({
 }))
 
 const BASE = 'http://1c.test/odata/standard.odata'
-const EDMX =
-  '<edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx"><edmx:DataServices><Schema xmlns="http://schemas.microsoft.com/ado/2009/11/edm" Namespace="StandardODATA"><EntityContainer Name="EnterpriseV8" m:IsDefaultEntityContainer="true" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"/></Schema></edmx:DataServices></edmx:Edmx>'
 
 let dir: string
 /** The Basic-auth password of every `$metadata` download. */
@@ -36,11 +35,13 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'mcp-mgmt-pool-'))
   downloads = []
   vi.stubEnv('ONEC_C_PASSWORD', '')
-  vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
-    const auth = new Headers(init?.headers).get('authorization') ?? ''
-    const decoded = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString('utf8')
-    downloads.push(decoded.slice(decoded.indexOf(':') + 1))
-    return new Response(EDMX, { headers: { 'content-type': 'application/xml' } })
+  vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+    if (isMetadata(url)) {
+      const auth = new Headers(init?.headers).get('authorization') ?? ''
+      const decoded = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString('utf8')
+      downloads.push(decoded.slice(decoded.indexOf(':') + 1))
+    }
+    return oneCResponse(url)
   })
   await upsertConnection({
     dataDir: dir,

@@ -13,6 +13,7 @@ import { withDataDirLock } from '../../src/data-dir-lock.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { NAME_KEY_OWNER, SecretStore } from '../../src/secret-store.js'
 import { registerManagementTools } from '../../src/tools/management.js'
+import { oneCResponse } from '../fixtures/one-c.js'
 
 // Isolate from the real OS keychain.
 vi.mock('@napi-rs/keyring', () => ({
@@ -80,7 +81,7 @@ function heldOneC() {
   vi.stubGlobal('fetch', async (url: string | URL) => {
     arrive(String(url))
     await gate
-    return new Response('<edmx:Edmx/>', { headers: { 'content-type': 'application/xml' } })
+    return oneCResponse(url)
   })
   return { arrived, release }
 }

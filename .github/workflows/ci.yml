@@ -247,8 +247,9 @@ jobs:
     needs: [detect-secrets, test-and-build]
     # The live files run one after another, sharing each base's one `$metadata`
     # download (#392), so their stall retries add up instead of overlapping:
-    # room for a stalled download on both bases and a few stalled register calls.
-    timeout-minutes: 15
+    # room for a stalled download on both bases (three 120 s attempts 20 s
+    # apart, 400 s a base) and a few stalled register calls.
+    timeout-minutes: 25
     # The live-stand queue — see test-example.
     concurrency:
       group: live-1c-stand
@@ -271,8 +272,9 @@ jobs:
   test-write:
     runs-on: ubuntu-latest
     needs: [detect-secrets, test-live]
-    # One after another too, as test-live (#392).
-    timeout-minutes: 15
+    # One after another too, as test-live (#392): room for a stalled download
+    # on both bases (400 s a base) and the writes.
+    timeout-minutes: 20
     # The live-stand queue — see test-example.
     concurrency:
       group: live-1c-stand

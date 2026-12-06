@@ -13,6 +13,7 @@ import { updateConnectionCredentials, upsertConnection } from '../../src/connect
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { SecretStore } from '../../src/secret-store.js'
 import { registerManagementTools } from '../../src/tools/management.js'
+import { oneCResponse } from '../fixtures/one-c.js'
 
 // Isolate from the real OS keychain (best-effort keychain deletes on write/remove).
 vi.mock('@napi-rs/keyring', () => ({
@@ -39,7 +40,7 @@ beforeEach(async () => {
   fetched = []
   vi.stubGlobal('fetch', async (url: string | URL) => {
     fetched.push(String(url))
-    return new Response('<edmx:Edmx/>', { headers: { 'content-type': 'application/xml' } })
+    return oneCResponse(url)
   })
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
   vi.stubEnv('ONEC_C_PASSWORD', '')
@@ -248,7 +249,8 @@ describe('a password from ONEC_<NAME>_PASSWORD is never sent to a new target', (
     it('the CLI add still creates one under a set env var (a person chose the target)', async () => {
       vi.stubEnv('ONEC_D_PASSWORD', 'from-env')
       await runAdd({ timezone: 'UTC', dataDir: dir, insecure: true, name: 'd', url: NEW, login: 'u' })
-      expect(fetched).toEqual([`${NEW}/$metadata`])
+      // The service-root probe, then the one download (#386).
+      expect(fetched).toEqual([`${NEW}/`, `${NEW}/$metadata`])
       expect(loadConfig(dir).connections.d?.baseUrl).toBe(NEW)
     })
   })
@@ -331,7 +333,8 @@ describe('a password from ONEC_<NAME>_PASSWORD is never sent to a new target', (
       const res = await call('set_credentials', { connection: 'c', login: 'u2', password: 'new' })
       await close()
       expect(res.isError).toBe(false)
-      expect(fetched).toHaveLength(1)
+      // The probe and the download of the new login's schema (#386).
+      expect(fetched).toHaveLength(2)
       expect(stored().config?.login).toBe('u2')
       expect((await stored().secret.read('c', loadConfig(dir).connections['c']))?.password).toBe('new')
     })

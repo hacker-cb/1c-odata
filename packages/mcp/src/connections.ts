@@ -1,16 +1,22 @@
 import {
+  type Connection,
   connectionAuth,
   type DataShape,
+  DEFAULT_METADATA_RETRY_POLICY,
   InvalidArgumentError,
   MetadataError,
+  type RetryPolicy,
+  type SchemaSource,
+  type SchemaSourceOptions,
   validateConnection,
 } from '@1c-odata/client'
-import { assertBasicUsername, fetchMetadataXml, request } from '@1c-odata/client/internal'
+import { assertBasicUsername, type RequestConfig, request, requestWithRetry } from '@1c-odata/client/internal'
 import { assertValidConnectionName, loadConfig, type StoredConnection, saveConfig, targetBaseUrl } from './config.js'
 import { DEFAULT_METADATA_TIMEOUT_MS, DEFAULT_REACHABILITY_TIMEOUT_MS } from './constants.js'
 import { type DataDirLock, withDataDirLock } from './data-dir-lock.js'
-import { stripUrlUserinfo } from './redact.js'
 import { connectionEnvPassword, envPassword, passwordEnvVar, SecretStore, secretKey } from './secret-store.js'
+
+type FetchLike = NonNullable<SchemaSourceOptions['fetch']>
 
 /**
  * Throw if `name`'s password env-var slug collides with a DIFFERENT existing
@@ -587,71 +593,154 @@ export async function removeConnection(input: {
 }
 
 /**
- * Reachability probe: fetch `$metadata` with the given credentials, throwing on
- * an auth/network failure. Kept out of {@link upsertConnection} /
- * {@link updateConnectionCredentials} (which stay pure config + secret I/O) so
- * the add / set-credentials paths can verify a credential pair before — or just
- * after — persisting it, exactly as they choose.
+ * Check a credential pair before it is saved — the add and set-credentials
+ * paths — at the cost of one `$metadata` download a base, never two (#386):
+ *
+ * 1. **The password, always against 1С**: {@link verifyReachability} GETs the
+ *    service root (0.7 MB on a base of 3 800 sets, not the 10–15 MB
+ *    `$metadata`). A wrong password fails
+ *    here (`PermissionError`) and nothing is downloaded.
+ * 2. **The schema, through `schemas`** — the source the connection's reads
+ *    will use: the server's pool's, or one over the data directory's
+ *    `FileSchemaStore` for the CLI (`dataDirSchemaSource`). Where it holds no
+ *    schema of the root and login, this is the one download: it confirms
+ *    `$metadata` loads and parses, and the first read of the connection takes
+ *    the schema from memory or the store instead of downloading it again. Where
+ *    it holds one, nothing is downloaded: a new password keeps the schema of
+ *    its root and login (#377). A schema in hand answers the source without
+ *    asking 1С, which is why step 1 checks the password on its own.
+ *
+ * Kept out of {@link upsertConnection} / {@link updateConnectionCredentials}
+ * (which stay pure config + secret I/O) so the add / set-credentials paths can
+ * verify a credential pair before — or just after — persisting it, exactly as
+ * they choose.
  */
 export async function verifyConnectivity(input: {
   baseUrl: string
   login: string
   password: string
+  /**
+   * Where the schema is loaded and kept — the one the connection's reads use:
+   * a `SchemaSource`, or a {@link SchemaLoader} (the server's `ConnectionPool`)
+   * that loads through its own.
+   */
+  schemas: SchemaSource | SchemaLoader
+  /**
+   * The `fetch` of the probe — `globalThis.fetch` where left out, whatever
+   * `schemas` downloads with: pass your transport here where it is not the
+   * global one — and of the download where this call starts one through a
+   * `SchemaSource`, each request ended by this call's `signal` too;
+   * `schemas`' own where left out. A download this call joins goes by its
+   * starter's. A `SchemaLoader` downloads through its own.
+   */
+  fetch?: FetchLike
+  /** The service-root probe's timeout (ms), per attempt; default 120 000. The download goes by `schemas`' own. */
   timeout?: number
-  /** Aborts the `$metadata` download — an MCP call's own signal, so a cancel stops it (#236). */
+  /**
+   * Aborts the probe, and this call's wait for the schema (#236) — the
+   * download itself where `fetch` ends it too, as a `SchemaLoader`'s does.
+   */
   signal?: AbortSignal
 }): Promise<void> {
-  await fetchMetadataXml({
-    baseUrl: stripUrlUserinfo(input.baseUrl.trim()),
-    auth: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }),
+  // Read once: the probe and the load go with the same values.
+  const { password, schemas, fetch, signal } = input
+  const baseUrl = targetBaseUrl(input.baseUrl)
+  const login = input.login.trim()
+  await verifyReachability({
+    baseUrl,
+    login,
+    password,
     timeout: input.timeout ?? DEFAULT_METADATA_TIMEOUT_MS,
-    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    // A gateway's passing 502 / 503 is retried, as the `$metadata` download is.
+    retry: DEFAULT_METADATA_RETRY_POLICY,
+    ...(fetch !== undefined ? { fetch } : {}),
+    ...(signal !== undefined ? { signal } : {}),
   })
+  // The source reads no time zone: `serverTimezone` is a client's (`SchemaSource.get`).
+  const conn: Connection = { baseUrl, auth: { username: login, password }, serverTimezone: 'UTC' }
+  if ('loadSchema' in schemas) {
+    await schemas.loadSchema(conn, signal)
+    return
+  }
+  await schemas.get(conn, {
+    ...(signal !== undefined ? { signal } : {}),
+    ...(fetch !== undefined ? { fetch: signal === undefined ? fetch : endedBy(fetch, signal) } : {}),
+  })
+}
+
+/** `fetch`, each request ended by `signal` too — the download a cancelled check started stops with it (#236). */
+function endedBy(fetch: FetchLike, signal: AbortSignal): FetchLike {
+  return (url, init) => fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
+}
+
+/**
+ * What loads a connection's schema for {@link verifyConnectivity} through a
+ * source of its own — the server's `ConnectionPool`: its `fetch`, a download
+ * the call's `signal` ends, and the schema released once no configured
+ * connection reads by it. The connection's `serverTimezone` is a placeholder
+ * (`UTC`): load the schema by it, never read data.
+ */
+export interface SchemaLoader {
+  loadSchema(conn: Connection, signal?: AbortSignal): Promise<unknown>
 }
 
 /**
  * Lightweight reachability + auth probe: GET the OData service ROOT (a small
  * service document) instead of the full multi-MB `$metadata`. A 2xx means the base
  * is reachable AND the credentials are valid; a non-2xx surfaces as a typed
- * HTTPError (401 → `PermissionError`) from the same transport pipeline as
- * {@link verifyConnectivity}, so callers classify auth-vs-network identically.
+ * `HTTPError` (a 401 — `PermissionError` where 1С answers it with its own error
+ * body) from the same transport pipeline the client reads with, so callers
+ * classify auth-vs-network identically.
  *
  * Use this for periodic / on-demand HEALTH checks — on real bases the service root
- * is ~20× smaller than `$metadata` (KB–hundreds of KB vs 10–15 MB), so the probe is
+ * is ~20× smaller than `$metadata` (KB to under 1 MB — 0.7 MB on a base of 3 800 sets — vs 10–15 MB), so the probe is
  * far cheaper on the 1С server and stays well under a short timeout even on a slow
- * link. Use {@link verifyConnectivity} when you must also confirm the `$metadata`
- * itself is fetchable/parseable (adding or re-verifying a base).
+ * link. {@link verifyConnectivity} — before a base is saved — runs it, then loads
+ * the schema where its source holds none; a schema it holds is not downloaded
+ * again, so it is no check of `$metadata` for a base already loaded.
  */
 export async function verifyReachability(input: {
   baseUrl: string
   login: string
   password: string
   timeout?: number
+  /** Aborts the request — an MCP call's own signal (#236). */
+  signal?: AbortSignal
+  /** Retry policy — none by default: a health check reports what it met. */
+  retry?: RetryPolicy
+  /** The `fetch` to send with — `globalThis.fetch`, read at the request, where left out. */
+  fetch?: FetchLike
 }): Promise<void> {
   // targetBaseUrl strips a trailing slash; the OData service document lives at
   // the root WITH the slash, so re-append it.
   const root = `${targetBaseUrl(input.baseUrl)}/`
-  const raw = await request(
-    {
-      method: 'GET',
-      url: root,
-      headers: {
-        Authorization: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }).header,
-        // Prefer JSON but accept the Atom service document too (some servers only
-        // serve XML) so the probe doesn't 406 a healthy base.
-        Accept: 'application/json, application/xml;q=0.9, */*;q=0.1',
-      },
+  const config: RequestConfig = {
+    method: 'GET',
+    url: root,
+    headers: {
+      Authorization: connectionAuth({ auth: { username: input.login.trim(), password: input.password } }).header,
+      // Prefer JSON but accept the Atom service document too (some servers only
+      // serve XML) so the probe doesn't 406 a healthy base.
+      Accept: 'application/json, application/xml;q=0.9, */*;q=0.1',
     },
-    { timeout: input.timeout ?? DEFAULT_REACHABILITY_TIMEOUT_MS },
-  )
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+  }
+  const callOpts = {
+    timeout: input.timeout ?? DEFAULT_REACHABILITY_TIMEOUT_MS,
+    ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+  }
+  const raw =
+    input.retry === undefined
+      ? await request(config, callOpts)
+      : await requestWithRetry(config, { ...callOpts, retry: input.retry })
   // A 2xx that is NOT an OData service document must not read as healthy (the health
-  // job would record `ok` for an invalid URL/credentials). The OData root is either a
-  // JSON object/array (`{…}` / `[…]`) or an Atom service document (`<service>` /
-  // `<app:service>`, optionally behind an XML declaration / comments). Accept ONLY
-  // those shapes — a whitelist, not "reject HTML": an HTML fragment like `<body>…` or
-  // a proxy's plain-text page (which a bare `startsWith('<')` would wave through) is
-  // rejected too. The message carries no auth keyword, so classifyProbe files it as
-  // `unreachable`.
+  // job would record `ok` for an invalid URL/credentials), nor as a password checked —
+  // where a schema is kept, the probe is all that checks it (#386). The OData root is
+  // either a JSON service document ({@link isJsonServiceDocument}) or an Atom one
+  // (`<service>` / `<app:service>`, optionally behind an XML declaration / comments).
+  // Accept ONLY those shapes — a whitelist: a gateway's 200 `{"error":…}`, an HTML
+  // fragment like `<body>…` or a proxy's plain-text page is rejected. The message
+  // carries no auth keyword, so classifyProbe files it as `unreachable`.
   const head = raw.body
     .replace(/^\uFEFF/, '')
     .trimStart()
@@ -659,14 +748,44 @@ export async function verifyReachability(input: {
     // that a long XML prolog / leading comments can't push <service> out of range.
     .slice(0, 8192)
     .toLowerCase()
-  const looksJson = head.startsWith('{') || head.startsWith('[')
-  const looksXmlServiceDoc = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:service|app:service)\b/.test(head)
+  const looksJson = head.startsWith('{') && isJsonServiceDocument(raw.body)
+  const looksXmlServiceDoc =
+    /^(?:<\?xml(?:(?!\?>)[\s\S])*\?>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:service|app:service)\b/.test(head)
   if (!looksJson && !looksXmlServiceDoc) {
     throw new MetadataError(
       `The service root at ${root} did not return an OData document — the response is neither a JSON nor an XML service document (wrong base URL, or a sign-in portal)`,
       { request: { method: 'GET', url: root } },
     )
   }
+}
+
+/**
+ * Whether `body` is an OData JSON service document: 1С's JSON light —
+ * `{"odata.metadata": …, "value": [{"name": …, "url": …}, …]}` (measured on the
+ * stand, 2026-12-06) — or verbose `{"d": {"EntitySets": ["…", …]}}`. Any other
+ * JSON — a gateway's error or sign-in object — is not.
+ */
+function isJsonServiceDocument(body: string): boolean {
+  let doc: unknown
+  try {
+    doc = JSON.parse(body.replace(/^\uFEFF/, ''))
+  } catch {
+    return false
+  }
+  if (!isRecord(doc)) return false
+  if (Array.isArray(doc.value)) {
+    return doc.value.every((e) => isRecord(e) && typeof e.name === 'string' && typeof e.url === 'string')
+  }
+  const verbose = doc.d
+  return (
+    isRecord(verbose) &&
+    Array.isArray(verbose.EntitySets) &&
+    verbose.EntitySets.every((name) => typeof name === 'string')
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 export interface SetLabelResult {

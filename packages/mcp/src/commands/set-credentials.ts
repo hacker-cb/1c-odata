@@ -8,6 +8,7 @@ import {
   verifyConnectivity,
 } from '../connections.js'
 import { errorText } from '../redact.js'
+import { dataDirSchemaSource } from '../schema-store.js'
 import { SecretStore } from '../secret-store.js'
 import { promptConfirm, promptHidden, readPasswordStdin } from './_prompt.js'
 
@@ -47,7 +48,8 @@ async function resolveNewPassword(
 }
 
 /**
- * Verify the effective credentials against `$metadata` before persisting. Skipped
+ * Verify the effective credentials (`verifyConnectivity`: the service root, then the
+ * schema into the data directory, #386) before persisting. Skipped
  * by `--no-verify` or when no password resolves. `proceed: false` aborts the
  * change: a flag-driven failure aborts hard, while an interactively-typed
  * password may be kept after an explicit confirmation (mirrors `add`).
@@ -69,7 +71,12 @@ async function verifyBeforeSave(
   if (effectivePassword === undefined) return verified
   process.stdout.write('Verifying connection… ')
   try {
-    await verifyConnectivity({ baseUrl: existing.baseUrl, login: effectiveLogin, password: effectivePassword })
+    await verifyConnectivity({
+      baseUrl: existing.baseUrl,
+      login: effectiveLogin,
+      password: effectivePassword,
+      schemas: dataDirSchemaSource(opts.dataDir),
+    })
     process.stdout.write('OK\n')
     return verified
   } catch (err) {
@@ -104,7 +111,7 @@ function reportCredentialChange(opts: SetCredentialsOptions, result: UpdateCrede
 
 /**
  * Change a stored connection's login and/or password, preserving its base URL,
- * timezone and label. The new credentials are verified against `$metadata`
+ * timezone and label. The new credentials are verified (`verifyConnectivity`)
  * before being persisted — unless `--no-verify` is passed or no password can be
  * resolved (a login-only change with no stored/env password). The password is
  * stored via {@link SecretStore}, never written to `config.json`.

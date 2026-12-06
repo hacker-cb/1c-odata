@@ -72,21 +72,29 @@ async function addConnection(
   // Verify before persisting when a password is available. The password is used
   // verbatim here so verify matches exactly what gets stored/used.
   if (hasPassword) {
-    await verifyConnectivity({ baseUrl, login, password: password as string, signal })
+    await verifyConnectivity({
+      baseUrl,
+      login,
+      password: password as string,
+      schemas: pool,
+      signal,
+    })
   }
-  const result = await upsertConnection({
-    dataDir: opts.dataDir,
-    name: connection,
-    baseUrl,
-    login,
-    ...(serverTimezone !== undefined ? { serverTimezone } : {}),
-    ...(label !== undefined ? { label } : {}),
-    ...(hasPassword ? { password } : {}),
-    insecure: opts.insecure ?? false,
-    overwrite: overwrite === true,
-    byAgent: true,
-    signal,
-  })
+  const result = await unsavedReleased(pool, () =>
+    upsertConnection({
+      dataDir: opts.dataDir,
+      name: connection,
+      baseUrl,
+      login,
+      ...(serverTimezone !== undefined ? { serverTimezone } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(hasPassword ? { password } : {}),
+      insecure: opts.insecure ?? false,
+      overwrite: overwrite === true,
+      byAgent: true,
+      signal,
+    }),
+  )
   // The pool keeps an entry whose password reads as none (#274): a client built with another password —
   // one stored or cleared here, or a connection of this name another process removed — must go. Only an
   // overwrite that keeps the password (a label, a timezone) leaves it: the pool sees the rest itself.
@@ -101,6 +109,20 @@ async function addConnection(
       ...(result.passwordBackend !== undefined ? { passwordBackend: result.passwordBackend } : {}),
       ...(result.passwordCleared === true ? { passwordCleared: true } : {}),
     },
+  }
+}
+
+/**
+ * `write`, and where it fails — refused, cancelled, a lock not taken — the
+ * schema its check loaded is let go, unless a configured connection reads by
+ * it: no unsaved connection keeps a schema in the server's memory (#386).
+ */
+async function unsavedReleased<T>(pool: ConnectionPool, write: () => Promise<T>): Promise<T> {
+  try {
+    return await write()
+  } catch (err) {
+    await pool.releaseUnusedSchemas()
+    throw err
   }
 }
 
@@ -127,6 +149,7 @@ function parseCredentialChange(login: string | undefined, password: string | und
  */
 async function verifyCredentialChange(
   opts: ManagementToolsOptions,
+  pool: ConnectionPool,
   existing: StoredConnection,
   connection: string,
   change: CredentialChange,
@@ -142,6 +165,7 @@ async function verifyCredentialChange(
     baseUrl: existing.baseUrl,
     login: change.login ?? existing.login,
     password: effectivePassword,
+    schemas: pool,
     signal,
   })
   return { verified: true, storedPassword }
@@ -189,17 +213,19 @@ async function applyCredentialChange(
   }
   // Before verifying: the new pair must not be checked, and reported verified, when reads would not use it.
   assertNoEnvPassword(connection, existing)
-  const { verified, storedPassword } = await verifyCredentialChange(opts, existing, connection, change, signal)
-  const result = await updateConnectionCredentials({
-    dataDir: opts.dataDir,
-    name: connection,
-    ...(change.login !== undefined ? { login: change.login } : {}),
-    ...(change.password !== undefined ? { password: change.password } : {}),
-    insecure: opts.insecure ?? false,
-    // Verified (or decided) against `existing`: refused where another process changed it since (#273).
-    expected: { baseUrl: existing.baseUrl, login: existing.login, password: storedPassword },
-    signal,
-  })
+  const { verified, storedPassword } = await verifyCredentialChange(opts, pool, existing, connection, change, signal)
+  const result = await unsavedReleased(pool, () =>
+    updateConnectionCredentials({
+      dataDir: opts.dataDir,
+      name: connection,
+      ...(change.login !== undefined ? { login: change.login } : {}),
+      ...(change.password !== undefined ? { password: change.password } : {}),
+      insecure: opts.insecure ?? false,
+      // Verified (or decided) against `existing`: refused where another process changed it since (#273).
+      expected: { baseUrl: existing.baseUrl, login: existing.login, password: storedPassword },
+      signal,
+    }),
+  )
   // The client built with the old credentials goes, also where the new password cannot be read back.
   if (result.loginUpdated || result.passwordUpdated) pool.forget(connection)
   return summarizeCredentialChange(connection, result, verified)

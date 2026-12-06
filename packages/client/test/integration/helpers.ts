@@ -136,10 +136,13 @@ export function connectionOf(fixture: FixtureConfig): Connection {
 // At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
 // ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
 // #288, #291, #297 — run 46284157594 among them; each time a rerun passed). So each download attempt carries a
-// client timeout (30 s) and no retries of its own (`retry: false`: a broken-off read retried inside one attempt would
-// eat its 30 s), and `liveSchema` tries again — on a `TimeoutError` or a `NetworkError` alone (a stalled, broken-off
-// or reset read), so an HTTP error page shows at once — after a pause: three attempts 20 s apart, 130 s at most.
-const DOWNLOAD = { timeout: 30_000, retry: false } as const
+// client timeout — the library's default, 120 s: through CI's proxy a download that went through has taken 78 s
+// (2026-12-05), and a shorter one cut slow but live downloads short and started them again, each attempt the stand's
+// whole ~15 MB once more (#395: test-write, run 47680435728, three 30 s attempts on each base) — and no retries of its
+// own (`retry: false`: a broken-off read retried inside one attempt would eat its budget), and `liveSchema` tries
+// again — on a `TimeoutError` or a `NetworkError` alone (a stalled, broken-off or reset read), so an HTTP error page
+// shows at once — after a pause: three attempts 20 s apart, 400 s at most a base.
+const DOWNLOAD = { timeout: 120_000, retry: false } as const
 const ATTEMPTS = 3
 const PAUSE_MS = 20_000
 
@@ -147,7 +150,7 @@ const PAUSE_MS = 20_000
  * How long a hook or test that may be the first to ask for a base's schema waits (ms): every attempt of
  * {@link liveSchema} and the pauses between them, with room to spare.
  */
-export const LIVE_SCHEMA_TIMEOUT = 150_000
+export const LIVE_SCHEMA_TIMEOUT = 420_000
 
 /**
  * The live tests' one schema source: every base's schema as its live `$metadata` gives it (#392). A field the stand

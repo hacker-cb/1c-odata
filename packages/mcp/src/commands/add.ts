@@ -11,6 +11,7 @@ import {
   verifyConnectivity,
 } from '../connections.js'
 import { errorText } from '../redact.js'
+import { dataDirSchemaSource } from '../schema-store.js'
 import { envPassword, passwordEnvVar } from '../secret-store.js'
 import { promptConfirm, promptHidden, promptLine, readPasswordStdin } from './_prompt.js'
 
@@ -193,7 +194,12 @@ async function verifyOrConfirm(fields: ResolvedFields, opts: AddOptions): Promis
   if (fields.password === undefined || fields.password === '' || opts.noVerify === true) return true
   process.stdout.write('Verifying connection… ')
   try {
-    await verifyConnectivity({ baseUrl: fields.baseUrl, login: fields.login, password: fields.password })
+    await verifyConnectivity({
+      baseUrl: fields.baseUrl,
+      login: fields.login,
+      password: fields.password,
+      schemas: dataDirSchemaSource(opts.dataDir),
+    })
     process.stdout.write('OK\n')
     return true
   } catch (err) {

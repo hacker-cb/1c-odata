@@ -4,6 +4,7 @@ import {
   type DataShape,
   InvalidArgumentError,
   type ODataV3Client,
+  type Schema,
   SchemaSource,
   type SchemaSourceOptions,
   validateConnection,
@@ -211,6 +212,42 @@ export class ConnectionPool implements ReadPool {
     return (url, init) => this.download(url, init, signal)
   }
 
+  /**
+   * The schema of `connection` — one not saved yet: `verifyConnectivity`
+   * checking it before an add or a credential change (#386). From the source
+   * (memory, store), or downloaded through the pool's `fetch` — a download
+   * `signal` (the call's cancel, #236) or {@link abortDownloads} ends. A read
+   * of another connection that joined that download and sees it end so loads
+   * once more, as for {@link abortDownloads}. The schema is released as the
+   * pool's own are: once no configured connection of its root and login is
+   * left ({@link forget}, {@link list}).
+   */
+  async loadSchema(connection: Connection, signal?: AbortSignal): Promise<Schema> {
+    // Kept before the wait: a call cancelled while the source still writes its store leaves a schema in memory
+    // that only a key here lets the pool release.
+    this.schemaKeys.set(schemaKey(connection), {
+      baseUrl: connection.baseUrl,
+      auth: { username: connection.auth.username, password: '' },
+    })
+    const ended = signal === undefined ? undefined : endedAsAbort(signal)
+    const load = () => {
+      const downloads = this.downloads.signal
+      return this.schemas.get(connection, {
+        ...(signal !== undefined ? { signal } : {}),
+        fetch: this.loadFetch(ended === undefined ? downloads : AbortSignal.any([ended.signal, downloads])),
+      })
+    }
+    try {
+      return await load()
+    } catch (err) {
+      // A download this call joined, ended by another check's cancel or abortDownloads — not this call's: once more.
+      if (signal?.aborted === true || !(err instanceof Error && err.name === 'AbortError')) throw err
+      return await load()
+    } finally {
+      ended?.dispose()
+    }
+  }
+
   /** A `$metadata` request, ended by `signal` too. */
   private download(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     if (signal.aborted) return Promise.reject(signal.reason)
@@ -413,6 +450,15 @@ export class ConnectionPool implements ReadPool {
     void this.releaseUnused()
   }
 
+  /**
+   * Forget the schemas in memory no configured connection reads by — after a
+   * {@link loadSchema} whose change was then not saved (#386). Never failing:
+   * it only frees memory.
+   */
+  releaseUnusedSchemas(): Promise<void> {
+    return this.releaseUnused()
+  }
+
   /** {@link releaseSchemas} over the connections the source lists now — never failing: it only frees memory. */
   private async releaseUnused(): Promise<void> {
     try {
@@ -457,4 +503,18 @@ export class ConnectionPool implements ReadPool {
     this.downloads = new AbortController()
     for (const [name, slot] of this.cache) if (this.building.has(slot.entry)) this.cache.delete(name)
   }
+}
+
+/**
+ * A signal that aborts with an `AbortError` when `signal` does, whatever its
+ * reason — an MCP cancel's is a string: a read that joined the download it
+ * ends then tells it from its own failure, and loads once more. `dispose`
+ * takes its listener off `signal`, which may outlive the call.
+ */
+function endedAsAbort(signal: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController()
+  const abort = (): void => controller.abort(new DOMException('The connection check was cancelled', 'AbortError'))
+  if (signal.aborted) abort()
+  else signal.addEventListener('abort', abort, { once: true })
+  return { signal: controller.signal, dispose: () => signal.removeEventListener('abort', abort) }
 }

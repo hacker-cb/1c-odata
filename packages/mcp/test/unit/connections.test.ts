@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fetchMetadataXml, request } from '@1c-odata/client/internal'
+import { DEFAULT_METADATA_RETRY_POLICY, type Schema, SchemaSource } from '@1c-odata/client'
+import { request, requestWithRetry } from '@1c-odata/client/internal'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { runAdd } from '../../src/commands/add.js'
 import { loadConfig, saveConfig } from '../../src/config.js'
@@ -29,15 +30,20 @@ vi.mock('@napi-rs/keyring', () => ({
   },
 }))
 
-// Two paths touch the network: verifyConnectivity (via fetchMetadataXml) and
-// verifyReachability, which GETs the service root through the client transport
-// `request` — both stubbed in the client's /internal.
+// One path touches the network: verifyReachability (verifyConnectivity's probe),
+// which GETs the service root through the client transport `request` (or
+// `requestWithRetry`, given a policy) — both stubbed in the client's /internal. verifyConnectivity's schema comes from a source
+// these tests stub.
 vi.mock('@1c-odata/client/internal', async (orig) => {
   const actual = await orig<typeof import('@1c-odata/client/internal')>()
   return {
     ...actual,
-    request: vi.fn().mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{}', durationMs: 1 }),
-    fetchMetadataXml: vi.fn().mockResolvedValue('<edmx/>'),
+    request: vi
+      .fn()
+      .mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{"value":[]}', durationMs: 1 }),
+    requestWithRetry: vi
+      .fn()
+      .mockResolvedValue({ status: 200, statusText: 'OK', headers: {}, body: '{"value":[]}', durationMs: 1 }),
   }
 })
 
@@ -465,20 +471,84 @@ describe('a write cancelled while it waits for the config lock writes nothing (#
   })
 })
 
-describe('verifyConnectivity', () => {
-  it('strips userinfo and trims the login before fetching $metadata', async () => {
-    vi.mocked(fetchMetadataXml).mockClear()
-    await verifyConnectivity({ baseUrl: 'http://user:secret@host/odata', login: '  u  ', password: 'pw' })
-    expect(vi.mocked(fetchMetadataXml)).toHaveBeenCalledTimes(1)
-    const arg = vi.mocked(fetchMetadataXml).mock.calls[0]?.[0]
-    expect(arg?.baseUrl).toBe('http://host/odata')
+describe('verifyConnectivity (#386)', () => {
+  /** A source whose `get` is a spy that loads nothing. */
+  function source() {
+    const schemas = new SchemaSource()
+    const get = vi.spyOn(schemas, 'get').mockResolvedValue({} as Schema)
+    return { schemas, get }
+  }
+
+  it('probes the service root with the password, then gets the schema of the root and login from the source', async () => {
+    vi.mocked(requestWithRetry).mockClear()
+    const { schemas, get } = source()
+    const controller = new AbortController()
+    const signal = controller.signal
+    const fetch = vi.fn()
+    await verifyConnectivity({
+      baseUrl: 'http://user:secret@HOST/odata/',
+      login: '  u  ',
+      password: 'pw',
+      schemas,
+      fetch,
+      signal,
+    })
+    expect(vi.mocked(requestWithRetry)).toHaveBeenCalledTimes(1)
+    const [req, opts] = vi.mocked(requestWithRetry).mock.calls[0] ?? []
+    expect(req?.url).toBe('http://host/odata/') // the root, not $metadata; userinfo stripped
+    expect(req?.signal).toBe(signal)
+    // The download's budget and retry of a passing 502 / 503; the caller's `fetch` for the probe too.
+    expect(opts).toMatchObject({ timeout: 120_000, retry: DEFAULT_METADATA_RETRY_POLICY, fetch })
+    expect(get).toHaveBeenCalledTimes(1)
+    const [conn, getOpts] = get.mock.calls[0] ?? []
+    // The key the stored connection's reads go by: the root as stored, the login trimmed.
+    expect(conn?.baseUrl).toBe('http://host/odata')
+    expect(conn?.auth).toEqual({ username: 'u', password: 'pw' })
+    expect(getOpts?.signal).toBe(signal)
+    // The download this call starts goes by the caller's fetch, ended by the call's signal too (#236).
+    await getOpts?.fetch?.('http://host/odata/$metadata', { signal: new AbortController().signal })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const sent = fetch.mock.calls[0]?.[1] as RequestInit
+    expect(sent.signal?.aborted).toBe(false)
+    controller.abort()
+    expect(sent.signal?.aborted).toBe(true)
   })
 
-  it('propagates a fetch failure (auth/network error)', async () => {
-    vi.mocked(fetchMetadataXml).mockRejectedValueOnce(new Error('401 Unauthorized'))
-    await expect(verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'bad' })).rejects.toThrow(
-      /401/,
-    )
+  it('a wrong password fails at the probe: no schema is loaded', async () => {
+    vi.mocked(requestWithRetry).mockRejectedValueOnce(new Error('401 Unauthorized'))
+    const { schemas, get } = source()
+    await expect(
+      verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'bad', schemas }),
+    ).rejects.toThrow(/401/)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('a failed load fails the check — $metadata that does not load or parse', async () => {
+    const { schemas, get } = source()
+    get.mockRejectedValueOnce(new Error('not an EDMX document'))
+    await expect(
+      verifyConnectivity({ baseUrl: 'http://host/odata', login: 'u', password: 'pw', schemas }),
+    ).rejects.toThrow(/EDMX/)
+  })
+})
+
+describe('verifyConnectivity through a SchemaLoader (the pool)', () => {
+  it('loads by the loader, with the call signal, never by a source of its own', async () => {
+    const loadSchema = vi.fn().mockResolvedValue(undefined)
+    const signal = new AbortController().signal
+    await verifyConnectivity({
+      baseUrl: 'http://host/odata',
+      login: 'u',
+      password: 'pw',
+      schemas: { loadSchema },
+      signal,
+    })
+    expect(loadSchema).toHaveBeenCalledTimes(1)
+    expect(loadSchema.mock.calls[0]?.[0]).toMatchObject({
+      baseUrl: 'http://host/odata',
+      auth: { username: 'u', password: 'pw' },
+    })
+    expect(loadSchema.mock.calls[0]?.[1]).toBe(signal)
   })
 })
 
@@ -512,6 +582,27 @@ describe('verifyReachability', () => {
     await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
       /OData document/,
     )
+  })
+
+  it('accepts 1С’s JSON service document and a verbose one', async () => {
+    for (const body of [
+      '{"odata.metadata":"http://host/odata","value":[{"name":"Catalog_Валюты","url":"Catalog_Валюты"}]}',
+      '{"d":{"EntitySets":["Catalog_Валюты"]}}',
+    ]) {
+      vi.mocked(request).mockResolvedValueOnce({ status: 200, statusText: 'OK', headers: {}, body, durationMs: 1 })
+      await expect(
+        verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' }),
+      ).resolves.toBeUndefined()
+    }
+  })
+
+  it('rejects a 2xx JSON that is no service document — a gateway’s error or sign-in object (#386)', async () => {
+    for (const body of ['{"error":"unauthorized"}', '{"value":[{"message":"Login required"}]}', '[]', '{}']) {
+      vi.mocked(request).mockResolvedValueOnce({ status: 200, statusText: 'OK', headers: {}, body, durationMs: 1 })
+      await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
+        /OData document/,
+      )
+    }
   })
 
   it('rejects a 2xx non-JSON/non-XML body (proxy plain-text page) instead of reporting healthy', async () => {
@@ -568,6 +659,23 @@ describe('verifyReachability', () => {
     await expect(
       verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' }),
     ).resolves.toBeUndefined()
+  })
+
+  it('reads many leading comments with no <service> in linear time — refused, the event loop not held', async () => {
+    // Each comment stops at its own `-->`: a match running across several had to try every split of them —
+    // 27 comments took the old pattern seconds (28: 4.5 s), few enough that a regression fails here, not hangs.
+    vi.mocked(request).mockResolvedValueOnce({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      body: `${'<!---->'.repeat(27)}<body/>`,
+      durationMs: 1,
+    })
+    const started = performance.now()
+    await expect(verifyReachability({ baseUrl: 'http://host/odata/', login: 'u', password: 'pw' })).rejects.toThrow(
+      /OData document/,
+    )
+    expect(performance.now() - started).toBeLessThan(250)
   })
 })
 

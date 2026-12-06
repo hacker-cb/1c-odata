@@ -11,6 +11,7 @@ import { upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { SecretStore } from '../../src/secret-store.js'
 import { registerManagementTools } from '../../src/tools/management.js'
+import { isMetadata, oneCResponse } from '../fixtures/one-c.js'
 
 // Isolate from the real OS keychain (best-effort keychain deletes on write/remove).
 vi.mock('@napi-rs/keyring', () => ({
@@ -32,8 +33,9 @@ interface Hit {
 }
 
 /**
- * Stub `fetch` as a 1С whose `$metadata` never comes: the request hangs until
- * its signal aborts (or 5 s pass). `arrived` resolves at the first request.
+ * Stub `fetch` as a 1С whose `$metadata` never comes: the service root answers
+ * (the probe before the download, #386), the `$metadata` request hangs until
+ * its signal aborts (or 5 s pass). `arrived` resolves at that request.
  */
 function hangingOneC() {
   let arrivedResolve: (hit: Hit) => void = () => {}
@@ -41,6 +43,7 @@ function hangingOneC() {
     arrivedResolve = r
   })
   vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+    if (!isMetadata(url)) return oneCResponse(url)
     const hit: Hit = { url: decodeURIComponent(String(url)), aborted: false }
     arrivedResolve(hit)
     await new Promise<void>((resolve, reject) => {

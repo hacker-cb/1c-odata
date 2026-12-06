@@ -14,6 +14,7 @@ import { upsertConnection } from '../../src/connections.js'
 import { FileConnectionSource } from '../../src/file-connection-source.js'
 import { SecretStore } from '../../src/secret-store.js'
 import { registerManagementTools } from '../../src/tools/management.js'
+import { oneCResponse } from '../fixtures/one-c.js'
 
 // Isolate from the real OS keychain.
 vi.mock('@napi-rs/keyring', () => ({
@@ -50,7 +51,7 @@ beforeEach(async () => {
     const auth = new Headers(init?.headers).get('authorization') ?? ''
     const decoded = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString('utf8')
     sent.push({ url: String(url), password: decoded.slice(decoded.indexOf(':') + 1) })
-    return new Response('<edmx:Edmx/>', { headers: { 'content-type': 'application/xml' } })
+    return oneCResponse(url)
   })
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
   processB()
@@ -250,7 +251,11 @@ describe('an agent in a process without ONEC_<NAME>_PASSWORD cannot route it els
     processA()
     await runAdd({ timezone: 'UTC', dataDir: dir, insecure: true, name: 'new', url: OLD, login: 'u', force: true })
     expect(loadConfig(dir).connections.new).toMatchObject({ baseUrl: OLD })
-    expect(sent).toEqual([{ url: `${OLD}/$metadata`, password: ENV_PASSWORD }])
+    // The service-root probe, then the one download (#386) — both to the target the person chose.
+    expect(sent).toEqual([
+      { url: `${OLD}/`, password: ENV_PASSWORD },
+      { url: `${OLD}/$metadata`, password: ENV_PASSWORD },
+    ])
   })
 
   it('credentials of an agent’s connection change under a set env var: reads would use them, not the env one', async () => {

@@ -39,9 +39,10 @@ export {
 } from './connection-pool.js'
 // The pluggable origin of connections + secrets (the multi-tenancy seam).
 export type { ConnectionSource, ListedConnection } from './connection-source.js'
-// Standalone reachability probe (fetch `$metadata` for a credential pair). No
-// dataDir dependency — a remote host reuses it to verify a base before saving it
-// and in a health job. The connection-MANAGEMENT functions in the same module
+// Standalone checks of a credential pair. No dataDir dependency — a remote host
+// reuses them: `verifyConnectivity` before saving a base (the service-root probe,
+// then the schema through the host's own `SchemaSource`, #386), `verifyReachability`
+// (the probe alone) in a health job. The connection-MANAGEMENT functions in the same module
 // (`upsertConnection`/`removeConnection`/`updateConnectionCredentials`/
 // `setConnectionLabel`) stay private: they are bound to the file-backed config.
 export { verifyConnectivity, verifyReachability } from './connections.js'
