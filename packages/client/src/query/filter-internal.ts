@@ -586,6 +586,12 @@ interface BooleanOps {}
  * also accepts `cast`/`isof` on other composite-typed attrs (e.g. composite-
  * numeric requisites) — those aren't reachable through this typed surface;
  * fall back to `raw(...)` if you need them.
+ *
+ * A composite field compares as the EDMX declares it — with a string, quoted
+ * — whatever type its row names in `<P>_Type` (#389): its value is read by
+ * that type, but a comparison does not know it. A reference is compared with
+ * `raw("<P> eq cast(guid'…', '<Type>')")` — 1С answers `<P> eq guid'…'` with
+ * no rows (docs 17.4).
  */
 interface RefOps {
   isof(typeName: string): FilterExpression

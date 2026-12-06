@@ -206,6 +206,140 @@ export function readScalar(v: unknown, type: string, ctx: ReadScalarContext, at:
   throw new ParseError(`Field ${at}: type ${type} is not supported by the client`)
 }
 
+/** The local name of the type 1С names for a composite value that is `Неопределено` (docs 17.4 "Type"). @internal */
+export const UNDEFINED_TYPE = 'Undefined'
+
+/** The `Edm.*` types a composite value may name in `<P>_Type` (docs 17.4, the type table) — the contract's, less binary. */
+function isCompositeEdm(type: string): boolean {
+  return isSupportedEdm(type) && type !== 'Edm.Binary' && type !== 'Edm.Stream'
+}
+
+/**
+ * The value of a composite-type field (`<P>`, `Edm.String` in the EDMX) whose
+ * row names an `Edm.*` type in `<P>_Type` (#389) — by that type's rule of
+ * {@link readScalar}, as 1С sends it (the value "as a string", docs 17.4:
+ * `"true"`, `"123.45"`, `"2026-01-15T00:00:00"`) or as a JSON value of that
+ * type (`true`, `123.45`):
+ *
+ * - `Edm.Boolean` — `"true"` / `"false"` or a boolean → a boolean;
+ * - an integer type — a decimal integer string or a JSON number → by its rule
+ *   (range, `int64Mode`);
+ * - `Edm.Double` / `Single` / `Decimal` — a decimal string or a JSON number →
+ *   by its rule (`decimalMode`, the text checked);
+ * - `Edm.DateTime` — its text → a `OneCDateTime`, the empty date `null`;
+ * - `Edm.String`, `Edm.Guid` — a string, a GUID checked.
+ *
+ * A value that does not read by the type its row names — `"abc"` for
+ * `Edm.Boolean`, an integer out of range, a fraction a number does not hold
+ * — or a type outside the contract (`Edm.Binary`, an unknown `Edm.*`) is a
+ * `ParseError` naming the field, `typeKey` and the value: never a
+ * `SchemaGapError` — the type is the row's data, which no refresh of the
+ * schema changes.
+ *
+ * @internal
+ */
+export function readCompositeScalar(
+  v: unknown,
+  type: string,
+  ctx: ReadScalarContext,
+  at: string,
+  typeKey: string,
+): unknown {
+  if (!isCompositeEdm(type)) {
+    throw new ParseError(
+      `Field ${at}: type ${type} named in ${typeKey} is not supported by the client (the value: ${describe(v)})`,
+    )
+  }
+  try {
+    return readScalar(asWireForm(v, type), type, ctx, at)
+  } catch (e) {
+    if (!(e instanceof ParseError)) throw e
+    // The rule's own account, rid of the gap's kind: a value of another form than its row's type is corrupt data.
+    // The value as 1С sent it, the field named once.
+    const detail = e.message.replace(`Field ${at}: `, '').replace(` field ${at}: `, ': ')
+    throw new ParseError(`Field ${at} (${type}, named in ${typeKey}; sent ${describe(v)}): ${detail}`, { cause: e })
+  }
+}
+
+/**
+ * A composite value in the JSON form {@link readScalar} takes for `type`: a
+ * string of a boolean, an integer or a fractional type as the value it
+ * writes (a number kept with its text), a JSON number of an `Edm.Decimal` as
+ * its text; anything else as it came — for the rule to refuse.
+ */
+function asWireForm(v: unknown, type: string): unknown {
+  if (typeof v === 'string') {
+    if (type === 'Edm.Boolean') return v === 'true' ? true : v === 'false' ? false : v
+    if (Object.hasOwn(INTEGER_RANGE, type)) return INTEGER_TEXT.test(v) ? new RawNumber(v, Number(v)) : v
+    if (type !== 'Edm.Decimal' && FRACTIONAL.has(type)) {
+      return DECIMAL_TEXT.test(v) ? new RawNumber(v, Number(v)) : v
+    }
+    return v
+  }
+  if (type === 'Edm.Decimal') {
+    if (v instanceof RawNumber) return v.source
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  }
+  return v
+}
+
+/**
+ * A composite-type field's value (`<P>`) in the form 1С takes for it — the
+ * value "as a string" (docs 17.4; how 1С takes a written value is read from
+ * its documentation, not checked by a write) — by the type `typeName` the
+ * same body names in `<P>_Type` (#389): where that is an `Edm.*` type, the
+ * value is checked by {@link writeScalar}'s rule and written as its text
+ * (`true` → `"true"`, a number → its decimal text, a `OneCDateTime` / `Date`
+ * → `YYYY-MM-DDTHH:mm:ss`) — its own text taken too where it reads by the
+ * type (`"true"`, `"1.5"`, `"2026-01-15T00:00:00"`); `null` stays `null`. Any other type — a reference
+ * (`StandardODATA.Catalog_X`: its GUID), an enumeration, `StandardODATA.Undefined`
+ * — or none named takes a string, as the EDMX declares the field: anything
+ * else is an `InvalidArgumentError` naming `at` and `typeKey`.
+ *
+ * @internal
+ */
+export function writeCompositeScalar(
+  v: unknown,
+  typeName: unknown,
+  serverTimezone: string,
+  at: string,
+  typeKey: string,
+): string | null {
+  const value = scalarOf(v)
+  if (value === null) {
+    // What a read gave `null` for goes back as 1С sent it: the empty date of an `Edm.DateTime`, the empty value of a
+    // composite that is `Неопределено` (docs 17.4: `<d:РеквизитСоставной/>`).
+    if (typeName === 'Edm.DateTime') return ONEC_EMPTY_DATE
+    if (typeof typeName === 'string' && typeName.endsWith(`.${UNDEFINED_TYPE}`)) return ''
+    return null
+  }
+  if (typeof typeName !== 'string' || !typeName.startsWith('Edm.')) {
+    if (typeof value === 'string') return value
+    const named = typeof typeName === 'string' ? `${typeKey} names ${typeName}` : `${typeKey} names none`
+    throw new InvalidArgumentError(
+      `Cannot write field ${JSON.stringify(at)}: a composite value is written as a string unless ${typeKey} names its Edm type (${named}), got ${describe(v)}`,
+      { argument: at, received: v },
+    )
+  }
+  if (!isCompositeEdm(typeName)) {
+    throw new InvalidArgumentError(
+      `Cannot write field ${JSON.stringify(at)}: type ${typeName} named in ${typeKey} is not supported by the client`,
+      { argument: at, received: v },
+    )
+  }
+  // The value's own text, as a read under 0.14 gave it, is taken where it reads by the type: `writeScalar` takes an
+  // integer's, a fraction's and a date-time's; a boolean's is `"true"` / `"false"`.
+  if (typeName === 'Edm.Boolean' && (value === 'true' || value === 'false')) return value
+  if (FRACTIONAL.has(typeName)) {
+    const text = decimalTextOf(value, at)
+    if (text === undefined) throw cannotWrite(at, typeName, v, 'a finite number or a decimal string')
+    // One form whatever the value came as: `1e5` and `100000` both go as `100000`, which 1С reads as a number.
+    return plainDecimal(text)
+  }
+  const wire = writeScalar(value, typeName, serverTimezone, at)
+  return typeof wire === 'string' ? wire : String(wire)
+}
+
 function expect(v: unknown, sent: unknown, kind: 'string' | 'boolean', type: string, at: string): unknown {
   if (typeof v !== kind) throw gap(at, type, sent)
   return v

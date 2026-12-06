@@ -1,7 +1,18 @@
 // packages/client/src/parser.ts
 
 import { type DataShape, DEFAULT_SHAPE } from './connection.js'
-import { parseReply, plainJson, RawNumber, readScalar, sameDecimal, scrubActive, scrubbed, underScrub } from './edm.js'
+import {
+  parseReply,
+  plainJson,
+  RawNumber,
+  readCompositeScalar,
+  readScalar,
+  sameDecimal,
+  scrubActive,
+  scrubbed,
+  UNDEFINED_TYPE,
+  underScrub,
+} from './edm.js'
 import { InvalidArgumentError, ParseError, SchemaGapError } from './errors.js'
 import { jsonErrorBody } from './http/error-mapping.js'
 import { noScrub, type Scrub } from './http/secrets.js'
@@ -413,8 +424,11 @@ function mapField(
   at: string,
   row: Record<string, unknown>,
 ): unknown {
-  if (Object.hasOwn(schema.properties, key))
+  if (Object.hasOwn(schema.properties, key)) {
+    // A composite-type field: by the type its row names in `<P>_Type` (#389).
+    if (isCompositeReference(schema, key)) return mapCompositeValue(v, key, ctx, at, row)
     return mapTyped(v, (schema.properties[key] as PropertySchema).type, ctx, at)
+  }
   // A name the schema declares a navigation is one — never a composite's entity.
   if (schema.navigation !== undefined && Object.hasOwn(schema.navigation, key)) {
     return mapNavigation(v, schema.navigation[key] as NavigationSchema, ctx, at)
@@ -534,6 +548,55 @@ function mapComposite(v: unknown, base: string, ctx: ReadContext, at: string, ro
     )
   }
   return mapEntity(v as Record<string, unknown>, localTypeName(ctx.index, named, at), ctx, at)
+}
+
+/**
+ * The value of a composite-type field `base` (`Edm.String` in the EDMX, with
+ * its dispatch property `<base>_Type`, docs 17.4 "Type") by the type its row
+ * names in `<base>_Type` — 1С's explicit statement of the value's type, never
+ * a guess from the value (#389):
+ *
+ * - an `Edm.*` type — by that type's rule, from the string 1С sends or a JSON
+ *   value of the type (`edm.ts` `readCompositeScalar`); one it does not read
+ *   by is a `ParseError`;
+ * - an entity type of the index (`StandardODATA.Catalog_X`) — the reference's
+ *   GUID, a string in the 8-4-4-4-12 form (else a `ParseError`);
+ * - an enumeration of the index — its member's name, a string;
+ * - `<ns>.Undefined` — `null`: 1С says the value is to be ignored;
+ * - a type the index does not hold (an object outside the published set) —
+ *   read as the EDMX declares the field, `Edm.String`, unconverted: no target
+ *   schema is needed for a GUID;
+ * - no type named (`<base>_Type` not selected, `null`) — the same.
+ *
+ * `null` is `null` whatever the type.
+ */
+function mapCompositeValue(
+  v: unknown,
+  base: string,
+  ctx: ReadContext,
+  at: string,
+  row: Record<string, unknown>,
+): unknown {
+  if (v === null) return null
+  const typeKey = `${base}_Type`
+  const named = Object.hasOwn(row, typeKey) ? row[typeKey] : undefined
+  // No type named, or a collection's (no single value's type): as the EDMX declares the field.
+  if (typeof named !== 'string' || named.startsWith('Collection(')) return mapTyped(v, 'Edm.String', ctx, at)
+  if (named.startsWith('Edm.')) return readCompositeScalar(v, named, ctx, at, typeKey)
+  const prefix = `${ctx.index.schemaNamespace}.`
+  if (named === `${prefix}${UNDEFINED_TYPE}`) return null
+  if (isEnumType(ctx.index, named)) return compositeString(v, named, at, typeKey)
+  // A reference: its GUID, by the rule of an `Edm.Guid` field.
+  if (typeNameOfRef(ctx.index, named) !== undefined) return readCompositeScalar(v, 'Edm.Guid', ctx, at, typeKey)
+  return mapTyped(v, 'Edm.String', ctx, at)
+}
+
+/** A composite value of a reference or an enumeration — a string, else a `ParseError` naming the type its row names. */
+function compositeString(v: unknown, named: string, at: string, typeKey: string): string {
+  if (typeof v !== 'string') {
+    throw new ParseError(`Field ${at} (${named}, named in ${typeKey}): expected a string, got ${describeJson(v)}`)
+  }
+  return v
 }
 
 /** The local name of the type `typeRef` names (`<ns>.T`), where the index holds it — else a `ParseError`. */

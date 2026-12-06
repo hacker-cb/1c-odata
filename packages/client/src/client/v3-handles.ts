@@ -2,7 +2,7 @@
 
 import { guardWrite } from '../concurrency.js'
 import { type DataShape, DEFAULT_SHAPE } from '../connection.js'
-import { parseReplyJson, readScalar, scalarOf } from '../edm.js'
+import { parseReplyJson, readCompositeScalar, readScalar, scalarOf } from '../edm.js'
 import { InvalidArgumentError } from '../errors.js'
 import { buildFunctionUrl } from '../functions.js'
 import type { Scrub } from '../http/secrets.js'
@@ -12,7 +12,7 @@ import { parseOptsFor, parseV3Single, refuseErrorBody } from '../parser.js'
 import { requireSetSchema } from '../query/schema-check.js'
 import { readFormat } from '../read-format.js'
 import { dateTime } from '../scalars.js'
-import { schemaOfSet } from '../schema-lookup.js'
+import { isCompositeReference, schemaOfSet } from '../schema-lookup.js'
 import { ONEC_EMPTY_DATE } from '../types/core.js'
 import { buildV3KeyUrl, type EntityKey, encodeSegment, formatKey } from '../url-builder.js'
 import type { EntitySchema } from '../validate.js'
@@ -429,6 +429,19 @@ function keyField(
   const type = Object.hasOwn(schema.properties, name) ? schema.properties[name]?.type : undefined
   if (type === undefined || !Object.hasOwn(reply, name) || reply[name] === null) return undefined
   let value: unknown
+  const ctx = { serverTimezone: at.serverTimezone, shape }
+  // A composite-type key field reads by the `<P>_Type` the reply names, as the reply's own reading reads it (#389);
+  // the key writes it back as its text.
+  const typeKey = `${name}_Type`
+  const named = isCompositeReference(schema, name) && Object.hasOwn(reply, typeKey) ? reply[typeKey] : undefined
+  if (typeof named === 'string' && named.startsWith('Edm.')) {
+    try {
+      value = readCompositeScalar(reply[name], named, ctx, name, typeKey)
+    } catch {
+      return undefined
+    }
+    return value === null ? ONEC_EMPTY_DATE : isKeyValue(value) ? value : undefined
+  }
   try {
     // An enumeration's member is its name, a string — as the reply's own reading reads it.
     value = readScalar(
