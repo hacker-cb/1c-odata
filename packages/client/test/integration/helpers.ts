@@ -1,10 +1,13 @@
 import {
   type Connection,
+  type CreateClientOptions,
   createClient,
+  NetworkError,
   type ODataV3Client,
   parseConnectionUrl,
   type Schema,
   SchemaSource,
+  TimeoutError,
 } from '@1c-odata/client'
 
 export interface FixtureConfig {
@@ -134,14 +137,11 @@ export function connectionOf(fixture: FixtureConfig): Connection {
 // ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
 // #288, #291, #297 — run 46284157594 among them; each time a rerun passed). So each download attempt carries a
 // client timeout (30 s) and no retries of its own (`retry: false`: a broken-off read retried inside one attempt would
-// eat its 30 s), and `liveSchema` tries again — on a timeout or a broken-off read alone, so any other failure, an
-// HTTP error page among them, shows at once — after a pause: three attempts 20 s apart, 130 s at most.
+// eat its 30 s), and `liveSchema` tries again — on a `TimeoutError` or a `NetworkError` alone (a stalled, broken-off
+// or reset read), so an HTTP error page shows at once — after a pause: three attempts 20 s apart, 130 s at most.
 const DOWNLOAD = { timeout: 30_000, retry: false } as const
 const ATTEMPTS = 3
 const PAUSE_MS = 20_000
-// Matched against the error's message: a `TimeoutError` reads "Request timed out after <n>ms", a `NetworkError`
-// "Network error: …" — an `HTTPError` page reads neither.
-const STALL = /^Request timed out after \d+ms$|^Network error: .*\b(ETIMEDOUT|terminated|UND_ERR_CONNECT_TIMEOUT)\b/
 
 /**
  * How long a hook or test that may be the first to ask for a base's schema waits (ms): every attempt of
@@ -180,7 +180,7 @@ async function loadWithRetry(conn: Connection): Promise<Schema> {
     try {
       return await liveSchemas.get(conn)
     } catch (err) {
-      if (attempt >= ATTEMPTS || !(err instanceof Error && STALL.test(err.message))) throw err
+      if (attempt >= ATTEMPTS || !(err instanceof TimeoutError || err instanceof NetworkError)) throw err
       await new Promise((resolve) => setTimeout(resolve, PAUSE_MS))
     }
   }
@@ -192,7 +192,10 @@ async function loadWithRetry(conn: Connection): Promise<Schema> {
  * Per-client `proxy` is gone from the production API; integration tests route through `HTTP_PROXY` via
  * `test/setup.ts`'s `setGlobalDispatcher`, which is test-only and not part of the published bundle.
  */
-export async function liveClient(fixture: FixtureConfig): Promise<ODataV3Client> {
+export async function liveClient(
+  fixture: FixtureConfig,
+  opts: Omit<CreateClientOptions, 'schemaSource'> = {},
+): Promise<ODataV3Client> {
   await liveSchema(fixture)
-  return createClient(connectionOf(fixture), { schemaSource: liveSchemas })
+  return createClient(connectionOf(fixture), { ...opts, schemaSource: liveSchemas })
 }

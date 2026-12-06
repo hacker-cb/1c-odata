@@ -1,14 +1,34 @@
-import { createClient, type ODataV3Client } from '@1c-odata/client'
-import { describe, expect, it } from 'vitest'
-import { activeFixtures, connectionOf, LIVE_SCHEMA_TIMEOUT, liveSchema, liveSchemas } from '../helpers.js'
+import type { ODataV3Client } from '@1c-odata/client'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient, liveSchema } from '../helpers.js'
 
 // The live `$metadata` itself: the schema every live test of a base reads by — loaded once a run by `liveSchema`
 // (`helpers.ts`, which holds the retry on a stalled stand, #298) — and a client made from it with zero generated
 // files. No download of its own: the one a base gets per run is this file's subject as much as any (#392).
+//
+// The client test's own reads can stall too: each carries a client timeout (30 s), and vitest retries the test — on
+// a timeout or a broken-off read alone, so any other failure, an HTTP error page among them, still shows at once —
+// after a pause: a stalled attempt fails at 30 s and the next starts afresh. The schema is in memory by then
+// (`beforeAll`), so a retry asks 1С for the rows alone. The test timeout applies to each attempt.
+const STALL_TEST = {
+  timeout: 60_000,
+  retry: {
+    count: 2,
+    delay: 20_000,
+    condition:
+      /^Request timed out after \d+ms$|^Network error: .*\b(ETIMEDOUT|ECONNRESET|terminated|UND_ERR_CONNECT_TIMEOUT)\b/,
+  },
+}
+
 for (const { fixture } of activeFixtures()) {
   const id = fixture.id
   describe(`live: runtime metadata against ${id}`, () => {
-    it('a SchemaSource builds a full index from live $metadata', { timeout: LIVE_SCHEMA_TIMEOUT }, async () => {
+    let client: ODataV3Client
+    beforeAll(async () => {
+      client = await liveClient(fixture, { timeout: 30_000 })
+    }, LIVE_SCHEMA_TIMEOUT)
+
+    it('a SchemaSource builds a full index from live $metadata', async () => {
       const { index: idx, fingerprint } = await liveSchema(fixture)
       expect(fingerprint.index).toMatch(/^[0-9a-f]{64}$/)
       expect(idx.schemaNamespace).toBe('StandardODATA')
@@ -20,9 +40,7 @@ for (const { fixture } of activeFixtures()) {
       expect(idx).not.toHaveProperty('shape')
     })
 
-    it('createClient queries a base with zero generated files', { timeout: LIVE_SCHEMA_TIMEOUT }, async () => {
-      await liveSchema(fixture)
-      const client = await createClient(connectionOf(fixture), { schemaSource: liveSchemas, timeout: 30_000 })
+    it('createClient queries a base with zero generated files', STALL_TEST, async () => {
       const { value } = await client.query('Catalog_Валюты').top(2).get()
       expect(Array.isArray(value)).toBe(true)
       expect(value.length).toBeGreaterThan(0)
