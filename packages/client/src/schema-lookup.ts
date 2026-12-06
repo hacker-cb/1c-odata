@@ -1,5 +1,6 @@
 // packages/client/src/schema-lookup.ts
 
+import { setOwn } from './own-key.js'
 import type { EntitySchema, MetadataIndex } from './validate.js'
 
 /**
@@ -108,6 +109,70 @@ export function functionOfPath(rest: string): string | undefined {
     }
   }
   return undefined
+}
+
+/**
+ * The arguments of the call ending a path segment — `F(Name='v',Other=1)` →
+ * `{ Name: 'v', Other: '1' }`: a `'…'` literal unquoted (`''` a quote inside
+ * one, a `,` or `)` in it kept), any other value as written, trimmed.
+ * `undefined` where the segment is no call ({@link functionOfPath}); `{}` for
+ * `F` or `F()`. A name given twice keeps its last value.
+ */
+export function functionArgsOfPath(rest: string): Record<string, string> | undefined {
+  if (functionOfPath(rest) === undefined) return undefined
+  const open = rest.indexOf('(')
+  const out: Record<string, string> = {}
+  if (open < 0) return out
+  const body = rest.slice(open + 1, -1)
+  let name = ''
+  let value = ''
+  let inValue = false
+  let quoted = false
+  // A literal that is the whole value is unquoted; one inside it (`datetime'…'`) is kept as written.
+  let raw = false
+  let literal = false
+  let depth = 0
+  const flush = (): void => {
+    const n = name.trim()
+    if (n !== '') setOwn(out, n, literal ? value : value.trim())
+    name = ''
+    value = ''
+    inValue = false
+    literal = false
+  }
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i] as string
+    if (quoted) {
+      if (c === "'" && body[i + 1] === "'") {
+        value += raw ? "''" : "'"
+        i++
+      } else if (c === "'") {
+        quoted = false
+        if (raw) value += "'"
+      } else {
+        value += c
+      }
+    } else if (c === "'" && inValue) {
+      quoted = true
+      raw = literal || value.trim() !== ''
+      if (raw) value += "'"
+      else {
+        literal = true
+        value = ''
+      }
+    } else if (c === ',' && depth === 0) {
+      flush()
+    } else if (c === '=' && !inValue) {
+      inValue = true
+    } else {
+      if (c === '(') depth++
+      if (c === ')') depth--
+      if (inValue) value += c
+      else name += c
+    }
+  }
+  flush()
+  return out
 }
 
 /**

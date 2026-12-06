@@ -251,7 +251,17 @@ for await (const page of client.query<Row>('Catalog_Номенклатура').p
 - The read is ordered by the rows' key (`EntitySchema.key` — a catalog's `Ref_Key`, a register's record set's `Recorder`, `Recorder_Type`); an `orderBy()` or `select()` of your own must name every key field.
 - The set's `$count` (its `$filter` alone) is taken before the first page and after the last; every page after the first opens with the last row read (its anchor) — that row not there, the page boundary moved; a page of that row alone ends the read.
 - **Guarantee:** every row that existed through the whole read is handed out exactly once, else a `ConsistencyError` (`counted`, `countedAfter`, `distinct`, `duplicates`, `expected`). The rows handed out before it stand as read — read again, or refuse them. The one change no offset read tells: a row crossing the cursor (a change of a field the read is ordered by — never with the default order by the key) offset by another change before the cursor between the same two pages.
-- A path whose rows have no key — a register's virtual table, a tabular part — is refused before any request.
+- **A register's virtual table** (#390): an accumulation register's `Balance` / `Turnovers` / `BalanceAndTurnovers` with `Dimensions=` are read by the dimensions they name — the client takes the key from the path (`D_Key`, `D`, or `D` + `D_Type` by the row's schema). Without `Dimensions=`, or on an accounting register (its rows grouped by account and subconto too), name every field the rows are grouped by in `key` — the EDMX does not tell dimensions from resources; the rows are then told apart whole, so a key that leaves one out never loses a row unseen. 1С takes no `Periodicity`, so no period is part of the key.
+
+  ```ts
+  client.query("AccumulationRegister_ТоварыНаСкладах/Balance(Dimensions='Номенклатура,Склад')").pages({ consistency: 'checked' })
+  client.query('AccumulationRegister_ТоварыНаСкладах/Balance()').pages({
+    consistency: 'checked',
+    key: ['Номенклатура_Key', 'Характеристика_Key', 'Назначение_Key', 'Склад_Key', 'Помещение_Key', 'Серия_Key'],
+  })
+  ```
+
+- Any other path whose rows have no key — another virtual table, a tabular part — is refused before any request.
 - **Cost:** two `$count` requests and one row more per page, and 1С sorts the set for every page — about 2.3–2.7 s a page on a 30 000-record `_RecordType` whatever the page's size (УТ 11.5, measured): on a large set take a large `pageSize`.
 
 A page whose reply departs from the schema and is not settled by a refresh ends the read with a `SchemaMismatchError` whose `offset` is that page's `$skip`; the pages before it were handed out.
