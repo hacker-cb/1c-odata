@@ -1,8 +1,14 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { type AuthOptions, BasicAuth, type MetadataIndex, ODataV3Client, parseConnectionUrl } from '@1c-odata/client'
-import { buildMetadataIndexFromModel, parseEdmx } from '@1c-odata/client/internal'
+import {
+  type Connection,
+  type CreateClientOptions,
+  createClient,
+  NetworkError,
+  type ODataV3Client,
+  parseConnectionUrl,
+  type Schema,
+  SchemaSource,
+  TimeoutError,
+} from '@1c-odata/client'
 
 export interface FixtureConfig {
   id: string
@@ -115,40 +121,81 @@ export function testPrefix(): string {
   return `TEST_CLAUDE_${Date.now()}_`
 }
 
-/** BasicAuth helper bound to a fixture. */
-export function authFor(f: FixtureConfig): AuthOptions {
-  return BasicAuth({ username: f.username, password: f.password })
-}
+/** The server time zone of every fixture base. */
+const SERVER_TIMEZONE = 'Europe/Moscow'
 
-const snapshotsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../snapshots')
-const snapshotIndexes = new Map<string, MetadataIndex>()
-
-/**
- * The schema of a fixture's base as its snapshot (`snapshots/<id>.xml`) records it — built once per fixture and
- * kept. 0.14 has no client without a schema (#367); the snapshot spares every live suite a download of the
- * ~15 MB `$metadata` from the shared stand. A field the live base gained since the snapshot reads as one
- * outside the schema; `live/schema.test.ts` covers the live `$metadata` itself (`createClient`).
- */
-export function snapshotIndex(fixture: FixtureConfig): MetadataIndex {
-  let index = snapshotIndexes.get(fixture.id)
-  if (index === undefined) {
-    index = buildMetadataIndexFromModel(parseEdmx(readFileSync(resolve(snapshotsDir, `${fixture.id}.xml`), 'utf8')))
-    snapshotIndexes.set(fixture.id, index)
-  }
-  return index
-}
-
-/**
- * Single point of `ODataV3Client` construction for integration tests — on the fixture's
- * {@link snapshotIndex}. Per-client `proxy` is gone from the production API; integration tests
- * route through `HTTP_PROXY` via `test/setup.ts`'s `setGlobalDispatcher`,
- * which is test-only and not part of the published bundle.
- */
-export function makeClient(fixture: FixtureConfig): ODataV3Client {
-  return new ODataV3Client({
+/** The {@link Connection} of a fixture base. */
+export function connectionOf(fixture: FixtureConfig): Connection {
+  return {
     baseUrl: fixture.baseUrl,
-    auth: authFor(fixture),
-    serverTimezone: 'Europe/Moscow',
-    metadataIndex: snapshotIndex(fixture),
-  })
+    auth: { username: fixture.username, password: fixture.password },
+    serverTimezone: SERVER_TIMEZONE,
+  }
+}
+
+// At times the 1С stand stops answering: a GET of `$metadata` (~15 MB, 4–14 s in CI) breaks off with `read
+// ETIMEDOUT` after about 73 s, on both bases at once, with no defect in the code (#298: test-live / test-write on
+// #288, #291, #297 — run 46284157594 among them; each time a rerun passed). So each download attempt carries a
+// client timeout (30 s) and no retries of its own (`retry: false`: a broken-off read retried inside one attempt would
+// eat its 30 s), and `liveSchema` tries again — on a `TimeoutError` or a `NetworkError` alone (a stalled, broken-off
+// or reset read), so an HTTP error page shows at once — after a pause: three attempts 20 s apart, 130 s at most.
+const DOWNLOAD = { timeout: 30_000, retry: false } as const
+const ATTEMPTS = 3
+const PAUSE_MS = 20_000
+
+/**
+ * How long a hook or test that may be the first to ask for a base's schema waits (ms): every attempt of
+ * {@link liveSchema} and the pauses between them, with room to spare.
+ */
+export const LIVE_SCHEMA_TIMEOUT = 150_000
+
+/**
+ * The live tests' one schema source: every base's schema as its live `$metadata` gives it (#392). A field the stand
+ * gained since `snapshots/<id>.xml` is in it, so it never reads as one outside the schema.
+ *
+ * **One download a base a run.** The live and write runs go with `--no-isolate --no-file-parallelism`
+ * (`test:integration:live` / `:write`): their files run one after another in one worker, sharing this module, so
+ * the first test of a base downloads its `$metadata` and every later one — in any file — takes it from memory. The
+ * shared stand gives way under a stream of requests, and ~15 MB a file would be one. `ttl: Infinity` — no
+ * background reload within a run; a reply departing from the schema still refreshes it once (the client's own
+ * self-healing, #370), as for any client of a source.
+ */
+export const liveSchemas = new SchemaSource({ ...DOWNLOAD, ttl: Number.POSITIVE_INFINITY })
+
+/** Each base's load, kept failed or not: a base whose download failed fails its other tests at once, without asking 1С again. */
+const liveLoads = new Map<string, Promise<Schema>>()
+
+/** The fixture base's schema from its live `$metadata` — downloaded once a run (see {@link liveSchemas}). */
+export function liveSchema(fixture: FixtureConfig): Promise<Schema> {
+  let load = liveLoads.get(fixture.id)
+  if (load === undefined) {
+    load = loadWithRetry(connectionOf(fixture))
+    liveLoads.set(fixture.id, load)
+  }
+  return load
+}
+
+async function loadWithRetry(conn: Connection): Promise<Schema> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await liveSchemas.get(conn)
+    } catch (err) {
+      if (attempt >= ATTEMPTS || !(err instanceof TimeoutError || err instanceof NetworkError)) throw err
+      await new Promise((resolve) => setTimeout(resolve, PAUSE_MS))
+    }
+  }
+}
+
+/**
+ * Single point of client construction for live and write tests: `createClient` on {@link liveSchemas}, the base's
+ * schema loaded first by {@link liveSchema} — call it where a hook or test allows {@link LIVE_SCHEMA_TIMEOUT}.
+ * Per-client `proxy` is gone from the production API; integration tests route through `HTTP_PROXY` via
+ * `test/setup.ts`'s `setGlobalDispatcher`, which is test-only and not part of the published bundle.
+ */
+export async function liveClient(
+  fixture: FixtureConfig,
+  opts: Omit<CreateClientOptions, 'schemaSource'> = {},
+): Promise<ODataV3Client> {
+  await liveSchema(fixture)
+  return createClient(connectionOf(fixture), { ...opts, schemaSource: liveSchemas })
 }
