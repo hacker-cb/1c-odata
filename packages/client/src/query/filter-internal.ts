@@ -318,7 +318,7 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string, strict
   try {
     // Strict — a field of composite type's operand (#402): a boxed primitive as the primitive it holds, and nothing
     // but a scalar taken.
-    const literal = formatScalarLiteral(strict ? scalarOf(v) : v, ctx.serverTimezone, argument)
+    const literal = formatScalarLiteral(strict ? strictScalar(v) : v, ctx.serverTimezone, argument)
     if (literal !== undefined) return literal
     if (strict) {
       throw new InvalidArgumentError(
@@ -335,10 +335,11 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string, strict
     }
     return `'${String(v).replace(/'/g, "''")}'`
   } catch (cause) {
-    // Strict, an error naming another argument (an invalid `Date`'s `'date'`) is the field's to name.
+    // Strict, only an error naming this field passes as it is; any other — one naming another argument (an invalid
+    // `Date`'s `'date'`), one a value's own conversion threw — is the field's to name, as its cause.
     if (
       cause instanceof ODataError &&
-      !(strict && cause instanceof InvalidArgumentError && cause.argument !== argument)
+      (!strict || (cause instanceof InvalidArgumentError && cause.argument === argument))
     )
       throw cause
     throw new InvalidArgumentError(`Filter value for "${argument}" cannot be read as a literal`, {
@@ -346,6 +347,17 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string, strict
       received: v,
       cause,
     })
+  }
+}
+
+/** A boxed primitive as the primitive it holds — a `BigInt` object among them, which `scalarOf` leaves. */
+function strictScalar(v: unknown): unknown {
+  const value = scalarOf(v)
+  if (typeof value !== 'object' || value === null) return value
+  try {
+    return BigInt.prototype.valueOf.call(value)
+  } catch {
+    return value
   }
 }
 
@@ -417,8 +429,9 @@ const COMPOSITE = '(composite)'
  * no exponent), a `OneCDateTime` or a `Date` (its clock in `serverTimezone`)
  * `datetime'…'`, a string quoted — never read for a number or a date by its
  * look: a numeric value a read gave as text (`decimalMode` / `int64Mode`
- * `'string'`) is compared as a number — `Number(v)` / `BigInt(v)` — or it
- * matches no row. `null`, a field expression and `undefined` go as
+ * `'string'`) is compared as a number — `Number(v)` (about 15 significant
+ * digits; a longer decimal through `raw()`) / `BigInt(v)` — or it matches no
+ * row. `null`, a field expression and `undefined` go as
  * `formatLiteral` takes them. A `guid()` is refused: 1С answers a composite reference compared with
  * `guid'…'` with no rows (docs 17.4) — compare one with
  * `raw("<P> eq cast(guid'…', '<Type>')")`. Any other value — an object, a
@@ -511,7 +524,7 @@ export type FieldExprFor<V> = BaseOps<V> &
   (IsOf<V, number | bigint> extends true ? NumberOps<NumericOf<V> | Extract<V, null>> : object) &
   (IsOf<V, OneCDateTime | Date> extends true ? DateOps : object) &
   (IsOf<V, boolean> extends true ? BooleanOps : object) &
-  (IsMixedScalar<V> extends true ? CompositeOps : object)
+  (IsMixedScalar<V> extends true ? CompositeOps<V> : object)
 
 /** A value a field of composite type holds, as a read gives it (#389) — and compares by (#402). */
 type CompositeScalar = string | boolean | number | bigint | OneCDateTime | Date
@@ -575,7 +588,17 @@ type DateExtra<V> =
 type NumericExtra<V> = IsOf<V, number | bigint> extends true ? NumericOperand | DecimalText : never
 
 /** What else a field mixing scalar families (a composite's) compares with: any of them, a `Date` among them (#402). */
-type MixedExtra<V> = IsMixedScalar<V> extends true ? CompositeScalar | ExprOf<CompositeScalar> : never
+type MixedExtra<V> = IsMixedScalar<V> extends true ? MixedOperand<V> : never
+
+/**
+ * An operand of a field mixing scalar families: a value of its own type — a `Date` too where it holds a
+ * `OneCDateTime`, a `bigint` where it holds a `number` — or an expression of one of them.
+ */
+type MixedOperand<V> =
+  | NonNullable<V>
+  | (OneCDateTime extends NonNullable<V> ? Date : never)
+  | (number extends NonNullable<V> ? bigint : never)
+  | ExprOf<CompositeScalar>
 
 /**
  * A number written as decimal text (`'12345678901234567.89'`) — compared with a numeric field exactly as written,
@@ -656,11 +679,11 @@ interface BooleanOps {}
  * `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))` — so the
  * comparison reads values of that type alone.
  */
-interface CompositeOps {
-  gt(v: CompositeScalar | ExprOf<CompositeScalar>): FilterExpression
-  ge(v: CompositeScalar | ExprOf<CompositeScalar>): FilterExpression
-  lt(v: CompositeScalar | ExprOf<CompositeScalar>): FilterExpression
-  le(v: CompositeScalar | ExprOf<CompositeScalar>): FilterExpression
+interface CompositeOps<V> {
+  gt(v: MixedOperand<V>): FilterExpression
+  ge(v: MixedOperand<V>): FilterExpression
+  lt(v: MixedOperand<V>): FilterExpression
+  le(v: MixedOperand<V>): FilterExpression
 }
 
 /**
@@ -685,7 +708,7 @@ interface CompositeOps {
  * `Значение eq true`, a number bare, a `OneCDateTime` / `Date`
  * `datetime'…'`, a string quoted (a numeric value read as text under
  * `decimalMode` / `int64Mode` `'string'` is compared as `Number(v)` /
- * `BigInt(v)`) — 1С matches `Значение eq true` with the rows
+ * `BigInt(v)`; a decimal past `Number`'s digits through `raw()`) — 1С matches `Значение eq true` with the rows
  * whose `Значение_Type` is `Edm.Boolean` and value `true`, and `eq 'true'` with
  * none (measured, #402). A value of a type the field's rows do not hold
  * matches no row — no error (measured: `eq 5`, `eq datetime'…'` on a set

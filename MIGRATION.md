@@ -21,7 +21,7 @@ client.query<Row>('Catalog_Номенклатура_Дополнительные
 ```
 
 - **Measured:** on a base with 1200 rows whose `Значение_Type` is `Edm.Boolean`, `Значение eq true` matches all of them and `Значение eq 'true'` none. A filter by the text of a boolean (`eq('true')`) never matched — replace it with `eq(true)`. A literal of a type the field's rows do not hold matches no row, with no error.
-- **`decimalMode` / `int64Mode` `'string'`:** a numeric composite value reads as text there (`'1.50'`), and text compares as a string — compare it as a number: `f.Значение.eq(Number(v))`, or `BigInt(v)` for an integer past `Number`'s range.
+- **`decimalMode` / `int64Mode` `'string'`:** a numeric composite value reads as text there (`'1.50'`), and text compares as a string — compare it as a number: `f.Значение.eq(Number(v))`, or `BigInt(v)` for an integer past `Number`'s range. `Number(v)` holds about 15 significant digits: a decimal longer than that (`'12345678901234567.89'`) has no exact form in the DSL yet — compare it through `raw()`.
 - **Ordering comparisons** (`gt`, `ge`, `lt`, `le`) are typed for a composite field now (its type mixing scalar families, as above); narrow them by the type so they read values of that type alone: `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))`.
 - **Refused:** an object, `NaN`, an invalid `Date`, and `guid()` — a reference is still compared with `raw("<P> eq cast(guid'…', '<Type>')")`.
 - **A filter kept across a schema refresh** that makes a field composite (or plain) is refused as built by another schema, like one whose field changed type — build it again.

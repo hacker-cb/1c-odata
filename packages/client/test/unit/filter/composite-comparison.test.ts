@@ -97,6 +97,7 @@ describe('a composite field compares by the type of the value given (#402)', () 
     expect(where((f) => f.Значение.eq(-123.45))).toBe('Значение eq -123.45')
     expect(where((f) => f.Значение.eq(1e21))).toBe('Значение eq 1000000000000000000000')
     expect(where((f) => f.Значение.eq(12345678901234567890n))).toBe('Значение eq 12345678901234567890')
+    expect(where((f) => f.Значение.eq(Object(5n) as unknown as bigint))).toBe('Значение eq 5')
   })
 
   it('a OneCDateTime or a Date as datetime — a Date by its clock in serverTimezone', () => {
@@ -151,6 +152,14 @@ describe('a composite field compares by the type of the value given (#402)', () 
     ['a plain object', { a: 1 }],
     ['an array', [true]],
     ['undefined', undefined],
+    [
+      'a value whose conversion throws',
+      {
+        valueOf: () => {
+          throw new Error('boom')
+        },
+      },
+    ],
   ])('%s is an InvalidArgumentError naming the field', (_name, v) => {
     const e = refused((f) => f.Значение.eq(v as never))
     expect(e.argument).toBe('Значение')
@@ -170,6 +179,10 @@ describe('a composite field compares by the type of the value given (#402)', () 
     expectTypeOf<OneCDateTime>().toMatchTypeOf<Parameters<F['gt']>[0]>()
     expectTypeOf<bigint>().toMatchTypeOf<Parameters<F['lt']>[0]>()
     // Typed only, never built: each would be refused at run time too.
+    // A union of two families of a plain field — `number | string` under two decimalModes — takes its own types only.
+    type Mixed = FieldExprMap<{ Сумма: number | string }>['Сумма']
+    expectTypeOf<boolean>().not.toMatchTypeOf<Parameters<Mixed['eq']>[0]>()
+    expectTypeOf<Date>().not.toMatchTypeOf<Parameters<Mixed['gt']>[0]>()
     const typedOnly = [
       // @ts-expect-error — an object is no value of a composite field
       (f: FieldExprMap<Row>) => f.Значение.eq({ a: 1 }),
