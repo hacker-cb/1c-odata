@@ -1,10 +1,10 @@
 // packages/client/src/query/filter-internal.ts
-import { literalOfType } from '../edm.js'
+import { literalOfType, scalarOf } from '../edm.js'
 import { InvalidArgumentError, ODataError } from '../errors.js'
 import { formatNumberLiteral } from '../format-number.js'
 import type { OneCDateTime } from '../one-c-datetime.js'
 import { GUID_RE } from '../scalars.js'
-import { schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
+import { isCompositeReference, schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
 import type { Guid } from '../types/core.js'
 import { formatScalarLiteral } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
@@ -286,12 +286,14 @@ const dslFilters = new WeakSet<object>()
  * as its own text. Any other object with an `_expr` field is refused — taken
  * as an expression, a value from outside would rewrite the filter. `undefined`,
  * a function and a symbol are refused too — a missing variable or property, or
- * a method passed uncalled, not a value: `null` compares with a null field. Reading a value that is not the DSL's can fail
+ * a method passed uncalled, not a value: `null` compares with a null field. `strict` (a field of composite type,
+ * #402) takes a scalar alone — a boxed one as its primitive — and refuses any other object rather than write its
+ * text quoted. Reading a value that is not the DSL's can fail
  * on its own (no prototype, a `toString` that is not a function, a revoked
  * `Proxy`): that is an `InvalidArgumentError` naming the field too, the
  * failure its `cause`.
  */
-function formatLiteral(v: unknown, ctx: CompileContext, argument: string): string {
+function formatLiteral(v: unknown, ctx: CompileContext, argument: string, strict = false): string {
   if (v === null) return 'null'
   if (typeof v === 'object' && guidLiterals.has(v)) {
     throw new InvalidArgumentError(
@@ -314,8 +316,16 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string): strin
     return dslFilters.has(v) ? `(${text})` : text
   }
   try {
-    const literal = formatScalarLiteral(v, ctx.serverTimezone, argument)
+    // Strict — a field of composite type's operand (#402): a boxed primitive as the primitive it holds, and nothing
+    // but a scalar taken.
+    const literal = formatScalarLiteral(strict ? strictScalar(v) : v, ctx.serverTimezone, argument)
     if (literal !== undefined) return literal
+    if (strict) {
+      throw new InvalidArgumentError(
+        `Filter value for "${argument}", a field of composite type, must be a boolean, a number, a bigint, a OneCDateTime, a Date or a string — compared by its own type`,
+        { argument, received: v },
+      )
+    }
     if (typeof v === 'object' && '_expr' in v) {
       throw new InvalidArgumentError(
         `Filter value for "${argument}" is an object with an "_expr" field that the filter DSL did not build — ` +
@@ -325,12 +335,29 @@ function formatLiteral(v: unknown, ctx: CompileContext, argument: string): strin
     }
     return `'${String(v).replace(/'/g, "''")}'`
   } catch (cause) {
-    if (cause instanceof ODataError) throw cause
+    // Strict, only an error naming this field passes as it is; any other — one naming another argument (an invalid
+    // `Date`'s `'date'`), one a value's own conversion threw — is the field's to name, as its cause.
+    if (
+      cause instanceof ODataError &&
+      (!strict || (cause instanceof InvalidArgumentError && cause.argument === argument))
+    )
+      throw cause
     throw new InvalidArgumentError(`Filter value for "${argument}" cannot be read as a literal`, {
       argument,
       received: v,
       cause,
     })
+  }
+}
+
+/** A boxed primitive as the primitive it holds — a `BigInt` object among them, which `scalarOf` leaves. */
+function strictScalar(v: unknown): unknown {
+  const value = scalarOf(v)
+  if (typeof value !== 'object' || value === null) return value
+  try {
+    return BigInt.prototype.valueOf.call(value)
+  } catch {
+    return value
   }
 }
 
@@ -354,6 +381,7 @@ const guidLiterals = new WeakSet<object>()
 const NUMERIC = 'Edm.Double'
 
 function formatComparand(v: unknown, ctx: CompileContext, argument: string, propType: string | undefined): string {
+  if (propType === COMPOSITE) return formatCompositeComparand(v, ctx, argument)
   if (typeof v === 'object' && v !== null && guidLiterals.has(v)) {
     if (propType !== undefined && propType !== 'Edm.Guid') {
       throw new InvalidArgumentError(
@@ -381,6 +409,44 @@ function formatComparand(v: unknown, ctx: CompileContext, argument: string, prop
     if (literal !== undefined) return literal
   }
   return formatLiteral(v, ctx, argument)
+}
+
+/**
+ * What a field of composite type (`<P>` beside `<P>_Type`, schema-lookup.ts
+ * `isCompositeReference`) is typed as among the field types the proxy keeps —
+ * its comparisons write their operand by the value's own type, not by the
+ * `Edm.String` the EDMX declares (#402). Not an EDM name: no schema declares it.
+ */
+const COMPOSITE = '(composite)'
+
+/**
+ * The operand of a comparison on a field of composite type (#402): 1С
+ * compares such a field with a literal of the type of the value its row holds
+ * — `Значение eq true` matches the rows whose `Значение_Type` is
+ * `Edm.Boolean` and value `true`, `Значение eq 'true'` none (measured on a
+ * base, #402). So a value is written by its own JS type, as a read gives it:
+ * a `boolean` `true` / `false`, a finite `number` or a `bigint` bare (decimal,
+ * no exponent), a `OneCDateTime` or a `Date` (its clock in `serverTimezone`)
+ * `datetime'…'`, a string quoted — never read for a number or a date by its
+ * look: a numeric value a read gave as text (`decimalMode` / `int64Mode`
+ * `'string'`) is compared as a number — `Number(v)` (about 15 significant
+ * digits; a longer decimal through `raw()`) / `BigInt(v)` — or it matches no
+ * row. `null`, a field expression and `undefined` go as
+ * `formatLiteral` takes them. A `guid()` is refused: 1С answers a composite reference compared with
+ * `guid'…'` with no rows (docs 17.4) — compare one with
+ * `raw("<P> eq cast(guid'…', '<Type>')")`. Any other value — an object, a
+ * non-finite number, an invalid `Date` — is an `InvalidArgumentError` naming
+ * the field.
+ */
+function formatCompositeComparand(v: unknown, ctx: CompileContext, argument: string): string {
+  if (typeof v === 'object' && v !== null && guidLiterals.has(v)) {
+    throw new InvalidArgumentError(
+      `guid() for "${argument}": a field of composite type is not compared with guid'…' (1С matches no row) — ` +
+        `compare a reference with raw("${argument} eq cast(guid'…', '<Type>')")`,
+      { argument, received: (v as { _expr: string })._expr },
+    )
+  }
+  return formatLiteral(v, ctx, argument, true)
 }
 
 /**
@@ -457,7 +523,30 @@ export type FieldExprFor<V> = BaseOps<V> &
   (IsOf<V, string> extends true ? StringOps & RefOps : object) &
   (IsOf<V, number | bigint> extends true ? NumberOps<NumericOf<V> | Extract<V, null>> : object) &
   (IsOf<V, OneCDateTime | Date> extends true ? DateOps : object) &
-  (IsOf<V, boolean> extends true ? BooleanOps : object)
+  (IsOf<V, boolean> extends true ? BooleanOps : object) &
+  (IsMixedScalar<V> extends true ? CompositeOps<V> : object)
+
+/** A value a field of composite type holds, as a read gives it (#389) — and compares by (#402). */
+type CompositeScalar = string | boolean | number | bigint | OneCDateTime | Date
+
+/**
+ * Whether `V` mixes scalars of more than one family — a field of composite
+ * type as its rows read (`string | boolean | number | bigint | OneCDateTime |
+ * null`): every non-null value a scalar, and no one family holding them all.
+ */
+type IsMixedScalar<V> = [NonNullable<V>] extends [never]
+  ? false
+  : [NonNullable<V>] extends [CompositeScalar]
+    ? IsOf<V, string> extends true
+      ? false
+      : IsOf<V, number | bigint> extends true
+        ? false
+        : IsOf<V, OneCDateTime | Date> extends true
+          ? false
+          : IsOf<V, boolean> extends true
+            ? false
+            : true
+    : false
 
 /**
  * Whether every non-null value of `V` is a `T` — `false` for a field that
@@ -482,13 +571,13 @@ interface BaseOps<V> {
    * field left out of `$select`, before the filter). A numeric field takes
    * any numeric operand (`number`, `bigint`, a numeric expression).
    */
-  eq(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V>): FilterExpression
+  eq(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V> | MixedExtra<V>): FilterExpression
   /**
    * `<field> ne <v>`. `null` compares with a null field; `undefined` is no
    * value — an `InvalidArgumentError`. A numeric field takes any numeric
    * operand.
    */
-  ne(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V>): FilterExpression
+  ne(v: V | ExprOf<V> | NumericExtra<V> | DateExtra<V> | MixedExtra<V>): FilterExpression
 }
 
 /** What a numeric field compares with beyond its own type. */
@@ -497,6 +586,19 @@ type DateExtra<V> =
   IsOf<V, OneCDateTime | Date> extends true ? OneCDateTime | Date | string | ExprOf<OneCDateTime | Date> : never
 
 type NumericExtra<V> = IsOf<V, number | bigint> extends true ? NumericOperand | DecimalText : never
+
+/** What else a field mixing scalar families (a composite's) compares with: any of them, a `Date` among them (#402). */
+type MixedExtra<V> = IsMixedScalar<V> extends true ? MixedOperand<V> : never
+
+/**
+ * An operand of a field mixing scalar families: a value of its own type — a `Date` too where it holds a
+ * `OneCDateTime`, a `bigint` where it holds a `number` — or an expression of one of them.
+ */
+type MixedOperand<V> =
+  | NonNullable<V>
+  | (OneCDateTime extends NonNullable<V> ? Date : never)
+  | (number extends NonNullable<V> ? bigint : never)
+  | ExprOf<CompositeScalar>
 
 /**
  * A number written as decimal text (`'12345678901234567.89'`) — compared with a numeric field exactly as written,
@@ -571,6 +673,20 @@ interface DateOps {
 interface BooleanOps {}
 
 /**
+ * The ordering operators of a field mixing scalar families — a field of
+ * composite type as its rows read (#402). The operand is written by its own
+ * type, as `eq` writes it; narrow by the type too —
+ * `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))` — so the
+ * comparison reads values of that type alone.
+ */
+interface CompositeOps<V> {
+  gt(v: MixedOperand<V>): FilterExpression
+  ge(v: MixedOperand<V>): FilterExpression
+  lt(v: MixedOperand<V>): FilterExpression
+  le(v: MixedOperand<V>): FilterExpression
+}
+
+/**
  * OData `isof` / `cast` operators on composite-typed string fields — the
  * canonical use case is the GUID-string half of a polymorphic-ref pair
  * (`<X>` + `<X>_Type`).
@@ -587,11 +703,20 @@ interface BooleanOps {}
  * numeric requisites) — those aren't reachable through this typed surface;
  * fall back to `raw(...)` if you need them.
  *
- * A composite field compares as the EDMX declares it — with a string, quoted
- * — whatever type its row names in `<P>_Type` (#389): its value is read by
- * that type, but a comparison does not know it. A reference is compared with
+ * A composite field (`<P>` beside `<P>_Type`) is compared by the type of the
+ * value given (#402), as a read gives it (#389): `f.Значение.eq(true)` writes
+ * `Значение eq true`, a number bare, a `OneCDateTime` / `Date`
+ * `datetime'…'`, a string quoted (a numeric value read as text under
+ * `decimalMode` / `int64Mode` `'string'` is compared as `Number(v)` /
+ * `BigInt(v)`; a decimal past `Number`'s digits through `raw()`) — 1С matches `Значение eq true` with the rows
+ * whose `Значение_Type` is `Edm.Boolean` and value `true`, and `eq 'true'` with
+ * none (measured, #402). A value of a type the field's rows do not hold
+ * matches no row — no error (measured: `eq 5`, `eq datetime'…'` on a set
+ * holding neither). Narrow an ordering comparison (`gt`, `lt`, …) by the type
+ * too — `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))` — so it
+ * reads values of that type alone. A reference is compared with
  * `raw("<P> eq cast(guid'…', '<Type>')")` — 1С answers `<P> eq guid'…'` with
- * no rows (docs 17.4).
+ * no rows (docs 17.4), and `guid()` against a composite field is refused.
  */
 interface RefOps {
   isof(typeName: string): FilterExpression
@@ -677,7 +802,8 @@ export function makeFieldProxy<T>(
       }
       const uses: FilterFieldUse[] = path === undefined ? [] : [{ path, built }]
       const field = wrapField<unknown>(prefix + key, ctx, propType, uses)
-      if (propType !== undefined) fieldTypes.set(field, propType)
+      // The declared EDM type — a composite's `Edm.String` — for what reads a field's type (a tabular part's rows).
+      if (propType !== undefined) fieldTypes.set(field, propType === COMPOSITE ? 'Edm.String' : propType)
       if (path !== undefined) fieldPaths.set(field, path)
       return field
     },
@@ -722,7 +848,10 @@ function fieldType(ctx: CompileContext, schema: EntitySchema | undefined, key: s
   if (segments.length > 0) {
     owner = ctx.metadataIndex === undefined ? undefined : schemaOfPathSegments(ctx.metadataIndex, schema, segments)
   }
-  return owner !== undefined && Object.hasOwn(owner.properties, last) ? owner.properties[last]?.type : undefined
+  if (owner === undefined || !Object.hasOwn(owner.properties, last)) return undefined
+  // A field of composite type compares by its value's type (#402) — what it is typed as here, and what a filter
+  // built by a schema in which it was not one (or was) is told stale by.
+  return isCompositeReference(owner, last) ? COMPOSITE : owner.properties[last]?.type
 }
 
 function wrapField<V>(
