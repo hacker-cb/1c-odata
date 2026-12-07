@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { ODataV3Client } from '@1c-odata/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient, testPrefix, writesAllowed } from '../helpers.js'
@@ -43,7 +44,8 @@ for (const { fixture, profile } of activeFixtures()) {
     }, 120_000)
 
     it(`POST -> PATCH -> markForDeletion -> DELETE on ${crud.catalogName}`, async () => {
-      const prefix = testPrefix()
+      // Unique to this run: two runs starting in the same millisecond share no prefix, so neither cleans up the other's.
+      const prefix = `${testPrefix()}${randomUUID().slice(0, 8)}_`
 
       // 1. CREATE — begun before the POST: whatever becomes of its reply, `afterAll` finds the record (#400).
       begun.push(prefix)

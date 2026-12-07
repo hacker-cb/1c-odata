@@ -334,12 +334,19 @@ function orderByParam(orderBy: unknown): string {
  * in 1С, so the type forbids it and an untyped (JS) caller passing a `Date`
  * fails loudly with `InvalidArgumentError` instead of having it match neither
  * `from` nor `to` — which would emit no period and silently widen the call to
- * an unintended all-periods query.
+ * an unintended all-periods query; a primitive (a date's text) likewise.
  */
 function periodRange(period: { from?: Date; to?: Date } | undefined): Record<string, unknown> {
   if (isDate(period)) {
     throw new InvalidArgumentError(
       'Period must be a { from?, to? } range, not a point Date — these register turnover/record virtual tables have no single-point form in 1С; use { from } or { from, to }',
+      { argument: 'Period', received: period },
+    )
+  }
+  // A primitive — a date's text from JSON, a timestamp — has neither bound either: refused, not read as no period.
+  if (period !== undefined && period !== null && typeof period !== 'object') {
+    throw new InvalidArgumentError(
+      `Period must be a { from?, to? } range of Dates, not a ${typeof period} — a period left out reads every period`,
       { argument: 'Period', received: period },
     )
   }
@@ -362,8 +369,11 @@ function periodRange(period: { from?: Date; to?: Date } | undefined): Record<str
  */
 function expandRangeArgs(args: Record<string, unknown>): Record<string, unknown> {
   const out = periodRange(args.Period as { from?: Date; to?: Date } | undefined)
-  for (const [k, v] of Object.entries(args)) {
-    if (k !== 'Period' && v !== undefined) out[k] = v
+  // Each other field read once; `Period`, read above, not again.
+  for (const k of Object.keys(args)) {
+    if (k === 'Period') continue
+    const v = args[k]
+    if (v !== undefined) out[k] = v
   }
   return out
 }

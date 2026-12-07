@@ -286,11 +286,20 @@ export class V3EntityHandle<T> {
       )
     }
     const key = this.keyNow()
-    // The content as it stood when the call was made, put in wire form before the check, as `patch()`'s body is:
-    // the check may take a while, and a refresh landing during it does not judge the body again (#404).
+    // The content as it stood when the call was made — both halves strings: one left out would write the other
+    // alone, a type without its bytes or bytes under the old type.
+    const { contentType, base64Data } = input ?? ({} as Partial<WriteStreamInput>)
+    if (typeof contentType !== 'string' || typeof base64Data !== 'string') {
+      throw new InvalidArgumentError('writeStream: input must carry both contentType and base64Data as strings', {
+        argument: 'input',
+        received: input,
+      })
+    }
+    // Put in wire form before the check, as `patch()`'s body is: the check may take a while, and a refresh landing
+    // during it does not judge the body again (#404).
     const content = this.client.prepareWrite(
       this.entitySet,
-      { [`${prop}_Type`]: input.contentType, [`${prop}_Base64Data`]: input.base64Data },
+      { [`${prop}_Type`]: contentType, [`${prop}_Base64Data`]: base64Data },
       'PATCH',
     )
     // One set of headers for the check and the write, as they stood when the call was made (#331).

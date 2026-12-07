@@ -155,6 +155,34 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
     const args = { Period: new Date(2025, 0, 1) } as unknown as TurnoversArgs
     await expect(c.register('AccumulationRegister_X').turnovers(args)).rejects.toThrow(InvalidArgumentError)
   })
+
+  it.each(['2026-01-01', 1735689600000, true])(
+    'turnovers() rejects a primitive period %j — never read as no period (all periods)',
+    async (Period) => {
+      const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+      const e = await c
+        .register('AccumulationRegister_X')
+        .turnovers({ Period } as unknown as TurnoversArgs)
+        .catch((err: unknown) => err)
+      expect(e).toBeInstanceOf(InvalidArgumentError)
+      expect((e as InvalidArgumentError).argument).toBe('Period')
+    },
+  )
+
+  it('turnovers() reads Period once — its getter not again when the other fields are forwarded', async () => {
+    server.use(http.get(/Turnovers/, () => HttpResponse.json({ 'odata.metadata': '#X', value: [] })))
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+    let reads = 0
+    const args = Object.defineProperty({ Condition: 'A gt 0' }, 'Period', {
+      enumerable: true,
+      get() {
+        if (++reads > 1) throw new Error('Period read again')
+        return { from: new Date('2026-01-01T00:00:00Z') }
+      },
+    })
+    await c.register('AccumulationRegister_X').turnovers(args as TurnoversArgs)
+    expect(reads).toBe(1)
+  })
 })
 
 describe('RegisterHelper.sliceFirst / sliceLast (IR)', () => {
