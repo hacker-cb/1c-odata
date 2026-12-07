@@ -15,6 +15,7 @@ import {
   ODataV3Client,
   OneCDateTime,
   parseMetadataIndex,
+  UnknownSchemaNameError,
 } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
@@ -165,6 +166,21 @@ describe('readPathParts — the one rule a path is taken apart by (#407)', () =>
     ['InformationRegister_Курсы/', { kind: 'other', set: 'InformationRegister_Курсы' }],
   ] as const)('%s', (path, parts) => {
     expect(readPathParts(index, path)).toEqual(parts)
+  })
+
+  it('a query of a virtual table over an index whose functions are null is refused by name, never a TypeError', async () => {
+    const none = { ...index, functions: null } as unknown as MetadataIndex
+    const c = new ODataV3Client({
+      baseUrl: 'http://example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+      serverTimezone: TZ,
+      metadataIndex: none,
+    })
+    const e = await c
+      .query('AccumulationRegister_Товары/Balance()')
+      .get()
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(UnknownSchemaNameError)
   })
 
   it('a path the index lists whole is a set, a slash in it or not — as typeNameOfPath reads it', () => {

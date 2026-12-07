@@ -183,13 +183,14 @@ describe('a register method checks its options before it reads its arguments (#4
     },
   )
 
-  it.each(METHODS)('%s: a timeout getter is read once for the whole call', async (_n, call) => {
+  it.each(METHODS)('%s: a valid timeout getter is read once for the whole call', async (_n, call) => {
     const { client } = client1C()
     let reads = 0
+    // Valid, so the call goes on past the check at its entry — a second read further on would count.
     class Opts {
       get timeout(): number {
         reads++
-        return -1
+        return 5000
       }
     }
     await failure(() => call(client, new Opts() as never))

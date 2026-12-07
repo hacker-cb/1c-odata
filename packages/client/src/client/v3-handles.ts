@@ -286,18 +286,23 @@ export class V3EntityHandle<T> {
       )
     }
     const key = this.keyNow()
-    // The content as it stood when the call was made, as `patch()`'s body is: the check may take a while.
-    const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
+    // The content as it stood when the call was made, put in wire form before the check, as `patch()`'s body is:
+    // the check may take a while, and a refresh landing during it does not judge the body again (#404).
+    const content = this.client.prepareWrite(
+      this.entitySet,
+      { [`${prop}_Type`]: input.contentType, [`${prop}_Base64Data`]: input.base64Data },
+      'PATCH',
+    )
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
     // The write's URL from the same key and snapshot as the check, before it, as `patch()` / `put()` / `delete()`
     // build theirs: a refresh landing during the check cannot aim the PATCH at a key the check did not read (#404).
-    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, this.keySchema(at))
+    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, schema)
     const writeOpts =
       expected === undefined
         ? call
         : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
-    return writeStream(this.client, this.entitySet, url, prop, content, writeOpts, headers)
+    return writeStream(this.client, this.entitySet, url, content, writeOpts, headers)
   }
 }
 

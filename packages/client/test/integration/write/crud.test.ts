@@ -1,4 +1,4 @@
-import { type ODataV3Client, ParseError } from '@1c-odata/client'
+import type { ODataV3Client } from '@1c-odata/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient, testPrefix, writesAllowed } from '../helpers.js'
 
@@ -7,6 +7,10 @@ for (const { fixture, profile } of activeFixtures()) {
     const crud = profile.crud!
     let client: ODataV3Client
     const created: string[] = []
+    // The prefix of each record a test began to write and did not finish with (#400): a POST 1С made whose reply
+    // did not read (`ParseError`, `written: true`) — its key in the reply, if any, unread — or whose reply came too
+    // late. `afterAll` finds such a record by its own description, so it removes no record but the test's.
+    const begun: string[] = []
 
     beforeAll(async () => {
       client = await liveClient(fixture)
@@ -21,20 +25,31 @@ for (const { fixture, profile } of activeFixtures()) {
           // best effort
         }
       }
-    })
+      for (const prefix of begun) {
+        try {
+          const rows = await client
+            .query<Record<string, string>>(crud.catalogName)
+            .filter((f) => (f[crud.descField] as (typeof f)[string]).startsWith(prefix))
+            .select('Ref_Key')
+            .get({ timeout: 30_000 })
+          for (const row of rows.value) {
+            if (row.Ref_Key !== undefined)
+              await client.entity(crud.catalogName, row.Ref_Key).delete({ timeout: 30_000 })
+          }
+        } catch {
+          // best effort
+        }
+      }
+    }, 120_000)
 
     it(`POST -> PATCH -> markForDeletion -> DELETE on ${crud.catalogName}`, async () => {
       const prefix = testPrefix()
 
-      // 1. CREATE — a POST 1С made whose reply did not read (`ParseError`, `written: true`) still made a record:
-      // its key goes to `created`, so `afterAll` removes it (#400).
+      // 1. CREATE — begun before the POST: whatever becomes of its reply, `afterAll` finds the record (#400).
+      begun.push(prefix)
       const created1 = await client
         .entity<{ Ref_Key: string; Description: string; DataVersion: string }>(crud.catalogName)
         .create({ [crud.descField]: `${prefix}initial` }, { timeout: 30_000 })
-        .catch((err: unknown) => {
-          if (err instanceof ParseError && err.written && typeof err.entityKey === 'string') created.push(err.entityKey)
-          throw err
-        })
       expect(created1.Ref_Key).toMatch(/^[0-9a-f]{8}-/i)
       const refKey = created1.Ref_Key
       created.push(refKey)
@@ -58,6 +73,7 @@ for (const { fixture, profile } of activeFixtures()) {
 
       // Mark as cleaned-up so afterAll skips
       created.pop()
+      begun.pop()
     }, 90_000)
   })
 }

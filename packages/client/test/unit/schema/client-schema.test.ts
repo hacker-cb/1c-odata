@@ -184,26 +184,29 @@ describe('client.schema — bound to its SchemaSource', () => {
 
   it('writeStream with expectVersion writes to the key its check read, a refresh during the check notwithstanding (#404)', async () => {
     // A composite key `Поле`, `Edm.Int64` — then `Edm.String` once the check is under way.
-    const spec = (type: string) => ({
+    // The refreshed schema also lacks `Файл_Type`: the body, checked and serialized before the check, goes as it was.
+    const spec = (type: string, storage: Record<string, string>) => ({
       sets: {
         Catalog_K: {
-          properties: { Поле: type, DataVersion: 'Edm.String', Файл_Base64Data: 'Edm.String', Файл_Type: 'Edm.String' },
+          properties: { Поле: type, DataVersion: 'Edm.String', Файл_Base64Data: 'Edm.String', ...storage },
           key: ['Поле'],
         },
       },
     })
-    let current = spec('Edm.Int64')
+    let current = spec('Edm.Int64', { Файл_Type: 'Edm.String' })
     const sent: string[] = []
+    let body: unknown
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/$metadata')) {
         return new Response(testEdmx(current), { headers: { 'content-type': 'application/xml' } })
       }
       sent.push(`${init?.method ?? 'GET'} ${decodeURIComponent(url)}`)
       if ((init?.method ?? 'GET') === 'GET') {
-        current = spec('Edm.String')
+        current = spec('Edm.String', {})
         await source.refresh(conn)
         return new Response(JSON.stringify({ DataVersion: 'v1' }), { headers: { 'content-type': 'application/json' } })
       }
+      body = JSON.parse(String(init?.body))
       return new Response(null, { status: 204 })
     })
     const source = new SchemaSource({ fetch })
@@ -214,6 +217,7 @@ describe('client.schema — bound to its SchemaSource', () => {
     expect(sent).toHaveLength(2)
     expect(sent[0]).toMatch(/^GET .*Catalog_K\(Поле=123\)/)
     expect(sent[1]).toMatch(/^PATCH .*Catalog_K\(Поле=123\)/)
+    expect(body).toEqual({ Файл_Type: 'text/plain', Файл_Base64Data: 'QQ==' })
     // The refresh landed: the next call reads by it.
     expect(client.schema.index.schemas.Catalog_K?.properties.Поле?.type).toBe('Edm.String')
   })

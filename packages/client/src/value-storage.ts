@@ -4,6 +4,7 @@ import { refuseErrorBody } from './parser.js'
 import { requireSetSchema } from './query/schema-check.js'
 import { type EntityKey, encodeName, encodeSegment, formatKey } from './url-builder.js'
 import type { EntitySchema } from './validate.js'
+import type { SerializedBody } from './write-transform.js'
 
 export interface ReadStreamResult {
   /** `Content-Type` header value, or `null` if the server omitted it. */
@@ -79,12 +80,9 @@ export interface WriteStreamInput {
  * Write `ХранилищеЗначения` content via PATCH on the entity, setting
  * `<prop>_Type` and `<prop>_Base64Data`. See spec §4.8.
  *
- * Cyrillic property names (e.g. `ФайлХранилище`) are emitted verbatim as JSON
- * keys in the body — `JSON.stringify` produces UTF-8 unescaped, and the 1С
- * server accepts Cyrillic identifiers as-is.
- *
- * `url` is the entity's (`buildV3KeyUrl`), built by the caller from the key and
- * the schema snapshot its `expectVersion` check read (#404).
+ * `url` is the entity's (`buildV3KeyUrl`) and `body` the two fields in wire
+ * form (`prepareWrite`), both made by the caller before its `expectVersion`
+ * check, from the key and the schema snapshot that check read (#404).
  *
  * `extraHeaders` are the handle's `.withHeader(...)` ones, sent as on any
  * other write of that handle (#331) — `1C_OData-DataLoadMode` among them.
@@ -95,15 +93,10 @@ export async function writeStream(
   client: TransportClient,
   entitySet: string,
   url: string,
-  prop: string,
-  input: WriteStreamInput,
+  body: SerializedBody,
   opts: CallOptions = NO_CALL_OPTIONS,
   extraHeaders: Record<string, string> = {},
 ): Promise<void> {
-  const body: Record<string, string> = {
-    [`${prop}_Type`]: input.contentType,
-    [`${prop}_Base64Data`]: input.base64Data,
-  }
   const raw = await client.transportPatch(url, body, opts, entitySet, extraHeaders)
   refuseErrorBody(raw.body, 'Expected a successful writeStream()', raw.scrub)
 }

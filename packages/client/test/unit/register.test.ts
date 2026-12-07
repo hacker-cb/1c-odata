@@ -386,6 +386,30 @@ describe('RegisterHelper ReadFiOptions ($select / $filter)', () => {
     expect(seen.url()).toBe('')
   })
 
+  it('select is read by index, never through an iterator of its own (#403)', async () => {
+    const seen = capture(/Balance/)
+    const select = ['A']
+    Object.defineProperty(select, Symbol.iterator, { value: function* () {} })
+    await client().register('AccumulationRegister_X').balance({}, { select })
+    expect(decodeURIComponent(seen.url())).toContain('$select=A')
+  })
+
+  it('a Period bound is read once: the bound tested is the bound sent', async () => {
+    const seen = capture(/Turnovers/)
+    let reads = 0
+    const from = new Date('2026-01-01T00:00:00Z')
+    const Period = Object.defineProperty({}, 'from', {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? from : undefined
+      },
+    })
+    await client().register('AccumulationRegister_X').turnovers({ Period })
+    expect(reads).toBe(1)
+    expect(decodeURIComponent(seen.url())).toContain('StartPeriod=')
+  })
+
   it('a stable select entry read once is sent as read (#403)', async () => {
     const seen = capture(/Balance/)
     let reads = 0

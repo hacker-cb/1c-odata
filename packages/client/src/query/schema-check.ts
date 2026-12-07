@@ -111,7 +111,13 @@ function pathError(index: MetadataIndex, path: unknown, loadedAt: number | undef
   }
   if (parts.kind === 'call') {
     const { fn } = parts
-    const fns = index.functions !== undefined && Object.hasOwn(index.functions, set) ? index.functions[set] : undefined
+    // An index of another shape (`functions: null`, an entry that is no object) holds no table: never a TypeError.
+    const functions: unknown = index.functions
+    const entry: unknown =
+      typeof functions === 'object' && functions !== null && Object.hasOwn(functions, set)
+        ? (functions as Record<string, unknown>)[set]
+        : undefined
+    const fns = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>) : undefined
     if (fns === undefined || !Object.hasOwn(fns, fn)) {
       return unknownName(index, loadedAt, {
         entitySet: path,
