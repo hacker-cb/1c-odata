@@ -14,7 +14,7 @@ TypeScript library for the 1С:Enterprise REST/OData V3 interface. Two-package p
 Server-side only. Pure ESM. Node ≥ 24.18.0, pnpm ≥ 10.
 
 [README.md](./README.md) — public-facing intro, quickstart, network configuration, cross-platform setup (Cyrillic filenames).
-[MIGRATION.md](./MIGRATION.md) — the migration guide 0.13 → 0.14: every breaking change of the release, with examples.
+[MIGRATION.md](./MIGRATION.md) — the migration guides, newest first (0.14 → 0.15, 0.13 → 0.14): every breaking change of each release, with examples.
 [STABILITY.md](./STABILITY.md) — what is and isn't covered by semver. The **public API surface** is exactly what `package.json#exports` reaches minus `@internal` JSDoc tags. JSDoc on public symbols is the canonical reference.
 
 ## Big picture
