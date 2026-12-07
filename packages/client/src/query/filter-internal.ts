@@ -1,10 +1,10 @@
 // packages/client/src/query/filter-internal.ts
-import { literalOfType } from '../edm.js'
+import { literalOfType, scalarOf } from '../edm.js'
 import { InvalidArgumentError, ODataError } from '../errors.js'
 import { formatNumberLiteral } from '../format-number.js'
 import type { OneCDateTime } from '../one-c-datetime.js'
 import { GUID_RE } from '../scalars.js'
-import { schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
+import { isCompositeReference, schemaOfPathSegments, schemaOfRef } from '../schema-lookup.js'
 import type { Guid } from '../types/core.js'
 import { formatScalarLiteral } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
@@ -354,6 +354,7 @@ const guidLiterals = new WeakSet<object>()
 const NUMERIC = 'Edm.Double'
 
 function formatComparand(v: unknown, ctx: CompileContext, argument: string, propType: string | undefined): string {
+  if (propType === COMPOSITE) return formatCompositeComparand(v, ctx, argument)
   if (typeof v === 'object' && v !== null && guidLiterals.has(v)) {
     if (propType !== undefined && propType !== 'Edm.Guid') {
       throw new InvalidArgumentError(
@@ -381,6 +382,60 @@ function formatComparand(v: unknown, ctx: CompileContext, argument: string, prop
     if (literal !== undefined) return literal
   }
   return formatLiteral(v, ctx, argument)
+}
+
+/**
+ * What a field of composite type (`<P>` beside `<P>_Type`, schema-lookup.ts
+ * `isCompositeReference`) is typed as among the field types the proxy keeps —
+ * its comparisons write their operand by the value's own type, not by the
+ * `Edm.String` the EDMX declares (#402). Not an EDM name: no schema declares it.
+ */
+const COMPOSITE = '(composite)'
+
+/**
+ * The operand of a comparison on a field of composite type (#402): 1С
+ * compares such a field with a literal of the type of the value its row holds
+ * — `Значение eq true` matches the rows whose `Значение_Type` is
+ * `Edm.Boolean` and value `true`, `Значение eq 'true'` none (measured on a
+ * base, #402). So a value is written by its own JS type, as a read gives it:
+ * a `boolean` `true` / `false`, a finite `number` or a `bigint` bare (decimal,
+ * no exponent), a `OneCDateTime` or a `Date` (its clock in `serverTimezone`)
+ * `datetime'…'`, a string quoted — never read for a number or a date by its
+ * look. `null`, a field expression and `undefined` go as `formatLiteral` takes
+ * them. A `guid()` is refused: 1С answers a composite reference compared with
+ * `guid'…'` with no rows (docs 17.4) — compare one with
+ * `raw("<P> eq cast(guid'…', '<Type>')")`. Any other value — an object, a
+ * non-finite number, an invalid `Date` — is an `InvalidArgumentError` naming
+ * the field.
+ */
+function formatCompositeComparand(v: unknown, ctx: CompileContext, argument: string): string {
+  if (typeof v === 'object' && v !== null && guidLiterals.has(v)) {
+    throw new InvalidArgumentError(
+      `guid() for "${argument}": a field of composite type is not compared with guid'…' (1С matches no row) — ` +
+        `compare a reference with raw("${argument} eq cast(guid'…', '<Type>')")`,
+      { argument, received: (v as { _expr: string })._expr },
+    )
+  }
+  if (v === null || v === undefined || typeof v === 'function' || typeof v === 'symbol') {
+    return formatLiteral(v, ctx, argument)
+  }
+  if (typeof v === 'object' && dslExpressions.has(v)) return formatLiteral(v, ctx, argument)
+  let literal: string | undefined
+  try {
+    literal = formatScalarLiteral(scalarOf(v), ctx.serverTimezone, argument)
+  } catch (cause) {
+    // A non-finite number, an invalid Date, one past 1С's years — or a value that is not the DSL's failing on its
+    // own as it is read (a revoked `Proxy`).
+    throw new InvalidArgumentError(
+      `Filter value for "${argument}" cannot be written as a literal${cause instanceof Error ? `: ${cause.message}` : ''}`,
+      { argument, received: v, cause },
+    )
+  }
+  if (literal !== undefined) return literal
+  throw new InvalidArgumentError(
+    `Filter value for "${argument}", a field of composite type, must be a boolean, a number, a bigint, a OneCDateTime, a Date or a string — compared by its own type`,
+    { argument, received: v },
+  )
 }
 
 /**
@@ -587,11 +642,18 @@ interface BooleanOps {}
  * numeric requisites) — those aren't reachable through this typed surface;
  * fall back to `raw(...)` if you need them.
  *
- * A composite field compares as the EDMX declares it — with a string, quoted
- * — whatever type its row names in `<P>_Type` (#389): its value is read by
- * that type, but a comparison does not know it. A reference is compared with
+ * A composite field (`<P>` beside `<P>_Type`) is compared by the type of the
+ * value given (#402), as a read gives it (#389): `f.Значение.eq(true)` writes
+ * `Значение eq true`, a number bare, a `OneCDateTime` / `Date`
+ * `datetime'…'`, a string quoted — 1С matches `Значение eq true` with the rows
+ * whose `Значение_Type` is `Edm.Boolean` and value `true`, and `eq 'true'` with
+ * none (measured, #402). A value of a type the field's rows do not hold
+ * matches no row — no error (measured: `eq 5`, `eq datetime'…'` on a set
+ * holding neither). Narrow an ordering comparison (`gt`, `lt`, …) by the type
+ * too — `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))` — so it
+ * reads values of that type alone. A reference is compared with
  * `raw("<P> eq cast(guid'…', '<Type>')")` — 1С answers `<P> eq guid'…'` with
- * no rows (docs 17.4).
+ * no rows (docs 17.4), and `guid()` against a composite field is refused.
  */
 interface RefOps {
   isof(typeName: string): FilterExpression
@@ -722,7 +784,10 @@ function fieldType(ctx: CompileContext, schema: EntitySchema | undefined, key: s
   if (segments.length > 0) {
     owner = ctx.metadataIndex === undefined ? undefined : schemaOfPathSegments(ctx.metadataIndex, schema, segments)
   }
-  return owner !== undefined && Object.hasOwn(owner.properties, last) ? owner.properties[last]?.type : undefined
+  if (owner === undefined || !Object.hasOwn(owner.properties, last)) return undefined
+  // A field of composite type compares by its value's type (#402) — what it is typed as here, and what a filter
+  // built by a schema in which it was not one (or was) is told stale by.
+  return isCompositeReference(owner, last) ? COMPOSITE : owner.properties[last]?.type
 }
 
 function wrapField<V>(
