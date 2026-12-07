@@ -290,11 +290,14 @@ export class V3EntityHandle<T> {
     const content: WriteStreamInput = { contentType: input.contentType, base64Data: input.base64Data }
     // One set of headers for the check and the write, as they stood when the call was made (#331).
     const headers = { ...this.extraHeaders }
+    // The write's URL from the same key and snapshot as the check, before it, as `patch()` / `put()` / `delete()`
+    // build theirs: a refresh landing during the check cannot aim the PATCH at a key the check did not read (#404).
+    const url = buildV3KeyUrl(this.client.baseUrl, this.entitySet, key, this.client.serverTimezone, this.keySchema(at))
     const writeOpts =
       expected === undefined
         ? call
         : await guardWrite(this.client, this.entitySet, key, expected, call, headers, at.metadataIndex)
-    return writeStream(this.client, this.entitySet, key, prop, content, writeOpts, headers)
+    return writeStream(this.client, this.entitySet, url, prop, content, writeOpts, headers)
   }
 }
 

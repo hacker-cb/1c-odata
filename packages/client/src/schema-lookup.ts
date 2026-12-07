@@ -56,13 +56,39 @@ export function schemaOfSet(index: MetadataIndex, entitySet: string): EntitySche
  */
 export function typeNameOfPath(index: MetadataIndex, path: string): string | undefined {
   if (typeof path !== 'string') return undefined
+  const parts = readPathParts(index, path)
+  if (parts.kind === 'set') return typeNameOfSet(index, parts.set)
+  return parts.kind === 'call' ? typeNameOfFunction(index, parts.set, parts.fn) : undefined
+}
+
+/**
+ * A read path taken apart — the one rule every reader of a path goes by
+ * ({@link typeNameOfPath}, the check that names what a path lacks, the key of
+ * a checked read; #407):
+ *
+ * - `set` — an entity set: a path with no `/`, or one the index lists whole
+ *   (a `/` in it or not);
+ * - `call` — a read function bound to the set before the first `/`, a
+ *   register's virtual table: `<Set>/<Function>`, `<Set>/<Function>()` or
+ *   `<Set>/<Function>(<arguments>)`, the call ending the path
+ *   ({@link functionOfPath}); `args` its arguments
+ *   ({@link functionArgsOfPath}), `{}` for none;
+ * - `other` — anything else after the first `/` (a segment after the call
+ *   among them); `set` the part before it.
+ */
+export type ReadPathParts =
+  | { kind: 'set'; set: string }
+  | { kind: 'call'; set: string; fn: string; args: Record<string, string> }
+  | { kind: 'other'; set: string }
+
+/** `path` taken apart by the rule of {@link ReadPathParts}. */
+export function readPathParts(index: MetadataIndex, path: string): ReadPathParts {
   const slash = path.indexOf('/')
-  // A path an index lists as a set whole stays its set's, a slash in it or not.
-  if (slash < 0 || Object.hasOwn(index.entitySetToType, path)) {
-    return typeNameOfSet(index, path)
-  }
-  const fn = functionOfPath(path.slice(slash + 1))
-  return fn !== undefined ? typeNameOfFunction(index, path.slice(0, slash), fn) : undefined
+  if (slash < 0 || Object.hasOwn(index.entitySetToType, path)) return { kind: 'set', set: path }
+  const set = path.slice(0, slash)
+  const rest = path.slice(slash + 1)
+  const fn = functionOfPath(rest)
+  return fn === undefined ? { kind: 'other', set } : { kind: 'call', set, fn, args: functionArgsOfPath(rest) ?? {} }
 }
 
 /**

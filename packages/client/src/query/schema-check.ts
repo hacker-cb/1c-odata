@@ -2,8 +2,8 @@
 
 import { InvalidArgumentError, type SchemaNamePlace, UnknownSchemaNameError } from '../errors.js'
 import {
-  functionOfPath,
   isCompositeReference,
+  readPathParts,
   schemaOfRef,
   schemaOfType,
   typeNameOfPath,
@@ -95,8 +95,8 @@ function pathError(index: MetadataIndex, path: unknown, loadedAt: number | undef
       { argument: 'entitySet', received: path },
     )
   }
-  const slash = path.indexOf('/')
-  const set = slash < 0 ? path : path.slice(0, slash)
+  const parts = readPathParts(index, path)
+  const { set } = parts
   if (!Object.hasOwn(index.entitySetToType, set)) {
     return unknownName(index, loadedAt, {
       entitySet: path,
@@ -109,8 +109,8 @@ function pathError(index: MetadataIndex, path: unknown, loadedAt: number | undef
       tails: true,
     })
   }
-  const fn = slash < 0 ? undefined : functionOfPath(path.slice(slash + 1))
-  if (slash >= 0 && fn !== undefined) {
+  if (parts.kind === 'call') {
+    const { fn } = parts
     const fns = index.functions !== undefined && Object.hasOwn(index.functions, set) ? index.functions[set] : undefined
     if (fns === undefined || !Object.hasOwn(fns, fn)) {
       return unknownName(index, loadedAt, {

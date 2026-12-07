@@ -100,13 +100,18 @@ describe('stream() / pages() — to the empty page (#376)', () => {
   it.each([
     ['pages', 0],
     ['stream', 1.5],
+    // `null` is no size and no default either (#406).
+    ['pages', null],
+    ['stream', null],
   ] as const)('%s({ pageSize: %s }) is an InvalidArgumentError naming the method', async (method, pageSize) => {
-    const { client } = base1C(1)
-    const e = await all(client.query('Catalog_X')[method]({ pageSize }) as AsyncIterable<unknown>).catch(
-      (err: unknown) => err,
-    )
+    const { client, urls } = base1C(1)
+    const e = await all(
+      client.query('Catalog_X')[method]({ pageSize: pageSize as number }) as AsyncIterable<unknown>,
+    ).catch((err: unknown) => err)
     expect(e).toBeInstanceOf(InvalidArgumentError)
     expect((e as InvalidArgumentError).argument).toBe(`${method}({ pageSize })`)
+    expect((e as InvalidArgumentError).received).toBe(pageSize)
+    expect(urls).toHaveLength(0)
   })
 })
 

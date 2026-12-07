@@ -211,13 +211,9 @@ function readFiQueryParams(
   const params = filterParams(opts.filter)
   let select: readonly string[] | undefined
   if (opts.select !== undefined) {
-    if (!Array.isArray(opts.select) || !Array.from(opts.select).every((f) => typeof f === 'string')) {
-      throw new InvalidArgumentError('ReadFiOptions.select must be an array of field-name strings', {
-        argument: 'ReadFiOptions.select',
-        received: opts.select,
-      })
-    }
-    const fields = opts.select.map((f) => f.trim()).filter((f) => f !== '')
+    const fields = selectOption(opts.select)
+      .map((f) => f.trim())
+      .filter((f) => f !== '')
     if (fields.length > 0) {
       select = wire(fields)
       params.push(qp('$select', select.join(',')))
@@ -245,6 +241,23 @@ function readFiQueryParams(
     })
   }
   return { page: params, count, select }
+}
+
+/**
+ * `ReadFiOptions.select` read once — each element read once, a sparse array's
+ * holes as `undefined` — into a copy of field-name strings: what the request
+ * sends is what the schema check reads (#403), whatever a getter of the given
+ * array answers the next time. Anything else is an `InvalidArgumentError`.
+ */
+function selectOption(given: unknown): string[] {
+  const fields: unknown[] = Array.isArray(given) ? Array.from(given) : []
+  if (!Array.isArray(given) || !fields.every((f) => typeof f === 'string')) {
+    throw new InvalidArgumentError('ReadFiOptions.select must be an array of field-name strings', {
+      argument: 'ReadFiOptions.select',
+      received: given,
+    })
+  }
+  return fields as string[]
 }
 
 /** The `$filter` of a virtual-table call — `[]` when absent or blank; a non-string fails with `InvalidArgumentError`. */
@@ -386,7 +399,8 @@ export class RegisterHelper<T> {
     args: BalanceArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('Balance', args as Record<string, unknown>, opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('Balance', args as Record<string, unknown>, opts, call)
   }
 
   /** Virtual-table FI: turnovers over a `Period` range. Accumulation / Accounting register. */
@@ -399,7 +413,8 @@ export class RegisterHelper<T> {
     args: TurnoversArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('Turnovers', expandRangeArgs(args as Record<string, unknown>), opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('Turnovers', expandRangeArgs(args as Record<string, unknown>), opts, call)
   }
 
   /** Virtual-table FI: balance + turnovers over a `Period` range. Accumulation / Accounting register. */
@@ -412,7 +427,8 @@ export class RegisterHelper<T> {
     args: TurnoversArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('BalanceAndTurnovers', expandRangeArgs(args as Record<string, unknown>), opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('BalanceAndTurnovers', expandRangeArgs(args as Record<string, unknown>), opts, call)
   }
 
   /**
@@ -432,7 +448,8 @@ export class RegisterHelper<T> {
     args: SliceArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('SliceFirst', args as Record<string, unknown>, opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('SliceFirst', args as Record<string, unknown>, opts, call)
   }
 
   /**
@@ -452,7 +469,8 @@ export class RegisterHelper<T> {
     args: SliceArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('SliceLast', args as Record<string, unknown>, opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('SliceLast', args as Record<string, unknown>, opts, call)
   }
 
   /** Virtual-table FI: Dr/Cr turnovers over a `Period` range. AccountingRegister. */
@@ -465,7 +483,8 @@ export class RegisterHelper<T> {
     args: DrCrTurnoversArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('DrCrTurnovers', expandRangeArgs(args as Record<string, unknown>), opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('DrCrTurnovers', expandRangeArgs(args as Record<string, unknown>), opts, call)
   }
 
   /** Virtual-table FI: extra-dimension types for the register. Takes no FI arguments. AccountingRegister. */
@@ -474,7 +493,8 @@ export class RegisterHelper<T> {
   async extDimensions<R = Record<string, unknown>>(
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('ExtDimensions', {}, opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('ExtDimensions', {}, opts, call)
   }
 
   /** Virtual-table FI: records with extra dimensions over a `Period` range. AccountingRegister. */
@@ -490,7 +510,8 @@ export class RegisterHelper<T> {
     args: RecordsWithExtDimensionsArgs = {},
     opts: ReadFiOptions | ReadFiCountOptions = {},
   ): Promise<R[] | ReadFiPage<R>> {
-    return this.callReadFi<R>('RecordsWithExtDimensions', expandRangeArgs(args as Record<string, unknown>), opts)
+    const call = callOptions(opts)
+    return this.callReadFi<R>('RecordsWithExtDimensions', expandRangeArgs(args as Record<string, unknown>), opts, call)
   }
 
   /**
@@ -503,17 +524,21 @@ export class RegisterHelper<T> {
    * `client.functions.X.Y` dispatch). With `count: true` it also GETs the
    * table's `/$count` (same parameters, `$filter` and `$select`) in parallel and
    * resolves to both; a failure of either fails the call and aborts the other.
+   *
+   * `reqOpts` — the call's `signal` / `timeout` / `retry`, which each public
+   * method checks first, before its own arguments are read (#388, #405).
    */
   private async callReadFi<R>(
     funcName: string,
     args: Record<string, unknown>,
     opts: ReadFiOptions | ReadFiCountOptions,
+    reqOpts: CallOptions,
   ): Promise<R[] | ReadFiPage<R>> {
-    // `signal` / `timeout` / `retry` read by name and checked first, as at every call's entry (#388).
-    const reqOpts = callOptions(opts)
     // The table's own options read once, by name as ever — a getter of a class's prototype among them — and each
     // `orderBy` entry's `field` / `dir` once: what is checked against the schema is what the request sends.
-    const { top, skip, orderBy: given, count, select, filter } = opts
+    const { top, skip, orderBy: given, count, select: givenSelect, filter } = opts
+    // `select` copied once too (#403): the URL and the check read the same names.
+    const select = givenSelect === undefined ? undefined : selectOption(givenSelect)
     type OrderBy = NonNullable<ReadFiOptions['orderBy']>
     const orderBy: OrderBy | undefined = Array.isArray(given)
       ? (given as unknown[]).map((o) =>

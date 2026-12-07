@@ -365,6 +365,41 @@ describe('RegisterHelper ReadFiOptions ($select / $filter)', () => {
     const opts = bad as unknown as { select?: string[]; filter?: string }
     await expect(client().register('AccumulationRegister_X').balance({}, opts)).rejects.toThrow(InvalidArgumentError)
   })
+
+  it('reads each select entry once: the name the schema check sees is the one the request would send (#403)', async () => {
+    const seen = capture(/Balance/)
+    let reads = 0
+    // A getter naming a field the rows lack first, one they hold after: checked by the second, the first would go.
+    const select = Object.defineProperty([] as string[], 0, {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? 'НетТакого' : 'A'
+      },
+    })
+    const e = await client()
+      .register('AccumulationRegister_X')
+      .balance({}, { select })
+      .catch((err: unknown) => err)
+    expect((e as Error).name).toBe('UnknownSchemaNameError')
+    expect(reads).toBe(1)
+    expect(seen.url()).toBe('')
+  })
+
+  it('a stable select entry read once is sent as read (#403)', async () => {
+    const seen = capture(/Balance/)
+    let reads = 0
+    const select = Object.defineProperty([] as string[], 0, {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? 'A' : 'НетТакого'
+      },
+    })
+    await client().register('AccumulationRegister_X').balance({}, { select })
+    expect(reads).toBe(1)
+    expect(decodeURIComponent(seen.url())).toContain('$select=A')
+  })
 })
 
 describe('RegisterHelper ReadFiOptions ($skip / $orderby / count) — server-side paging (#192)', () => {
