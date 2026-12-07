@@ -6,7 +6,7 @@ import { assertPositiveInt, QueryBuilder } from '../query/builder.js'
 import { filterFieldsOf, staleFilterField } from '../query/filter-internal.js'
 import { checkQueryNames, requirePathSchema } from '../query/schema-check.js'
 import { readFormat, wireSelect } from '../read-format.js'
-import { functionArgsOfPath, functionOfPath, isCompositeReference } from '../schema-lookup.js'
+import { isCompositeReference, readPathParts } from '../schema-lookup.js'
 import { buildV3CollectionUrl, buildV3CountUrl } from '../url-builder.js'
 import type { EntitySchema, MetadataIndex } from '../validate.js'
 import { type CallOptions, callOptions, type RequestOptions } from './options.js'
@@ -174,7 +174,8 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
     const callOpts = callOptions(opts)
     // The read's own options, each read once as well: what is checked is what the read goes by.
     const { pageSize: givenSize, consistency, key: givenKey } = opts
-    const pageSize = givenSize ?? 100
+    // The default for a size not given alone: `null` is no size either, and refused like any other (#406).
+    const pageSize = givenSize === undefined ? 100 : givenSize
     assertPositiveInt(pageSize, `${method}({ pageSize })`)
     if (consistency !== undefined && consistency !== 'checked') {
       throw new InvalidArgumentError(`${method}({ consistency }) takes 'checked' or nothing`, {
@@ -256,7 +257,10 @@ export class V3QueryBuilder<T> extends QueryBuilder<T> {
  * @public
  */
 export interface PageOptions extends RequestOptions {
-  /** The rows asked per request — a positive integer; default 100. */
+  /**
+   * The rows asked per request — a positive integer; 100 where it is left out.
+   * Anything else, `null` among it, is an `InvalidArgumentError` (#406).
+   */
   pageSize?: number
   /**
    * `'checked'` — read the set whole, or fail (#376): 1С pages only by offset
@@ -414,7 +418,7 @@ function consistencyPlan(
   given: readonly string[] | undefined,
 ): ConsistencyPlan {
   const { schema } = checkedRoot(at, q, true)
-  const { key, identity } = rowKey(q.entitySet, schema, given)
+  const { key, identity } = rowKey(at.metadataIndex, q.entitySet, schema, given)
   const own = q.state.orderBy ?? []
   const ordered = new Set(own.map((o) => o.field.trim()))
   const unordered = key.filter((k) => !ordered.has(k))
@@ -453,6 +457,7 @@ function consistencyPlan(
  * declares. Anything else is an `InvalidArgumentError` saying what would make it.
  */
 function rowKey(
+  index: MetadataIndex,
   path: string,
   schema: EntitySchema,
   given: readonly string[] | undefined,
@@ -461,17 +466,15 @@ function rowKey(
   if (own !== undefined && own.length > 0) {
     return { key: sameFields(own, given, `the key of ${JSON.stringify(path)}`), identity: 'key' }
   }
-  const slash = path.indexOf('/')
-  const set = slash < 0 ? path : path.slice(0, slash)
-  const rest = slash < 0 ? '' : path.slice(slash + 1)
-  const fn = functionOfPath(rest)
-  if (fn === undefined || !DIMENSIONED.has(fn)) {
+  // The path taken apart as the schema of its rows was found by it (`typeNameOfPath`, #407).
+  const parts = readPathParts(index, path)
+  if (parts.kind !== 'call' || !DIMENSIONED.has(parts.fn)) {
     throw new InvalidArgumentError(
       `consistency 'checked' needs the key of the rows, and those of ${JSON.stringify(path)} have none in the schema (a tabular part's, a virtual table without dimensions) — read it unchecked, or read the register's records set (<Reg>_RecordType)`,
       { argument: 'consistency', received: path },
     )
   }
-  const args = functionArgsOfPath(rest) ?? {}
+  const { set, fn, args } = parts
   const named = Object.keys(args).find((n) => n.toLowerCase() === 'dimensions')
   const dimensions = named !== undefined ? args[named] : undefined
   // An accumulation register's rows aggregate the dimensions named alone; an accounting register's also its account
@@ -551,9 +554,9 @@ function keyTypes(schema: EntitySchema, key: readonly string[]): string[] {
  */
 function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknown>, skip: number): void {
   const schema = requirePathSchema(at.metadataIndex, q.entitySet, at.loadedAt).schema
-  let key: readonly string[]
+  let rows: { key: readonly string[]; identity: 'key' | 'row' }
   try {
-    key = rowKey(q.entitySet, schema, plan.given).key
+    rows = rowKey(at.metadataIndex, q.entitySet, schema, plan.given)
   } catch (e) {
     if (!(e instanceof InvalidArgumentError)) throw e
     throw new InvalidArgumentError(
@@ -561,8 +564,8 @@ function sameKey(plan: ConsistencyPlan, at: SchemaView, q: V3QueryBuilder<unknow
       { argument: 'consistency', received: q.entitySet, cause: e },
     )
   }
+  const { key, identity } = rows
   const types = keyTypes(schema, key)
-  const identity = rowKey(q.entitySet, schema, plan.given).identity
   if (
     identity === plan.identity &&
     key.length === plan.key.length &&

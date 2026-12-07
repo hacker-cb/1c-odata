@@ -118,6 +118,31 @@ describe('writeStream', () => {
   })
 })
 
+describe('writeStream input carries both halves', () => {
+  it.each([
+    ['no base64Data', { contentType: 'text/plain' }],
+    ['no contentType', { base64Data: 'QQ==' }],
+    ['a non-string base64Data', { contentType: 'text/plain', base64Data: 5 }],
+    ['no input', undefined],
+  ])('%s is an InvalidArgumentError before any request — never a PATCH of one half', async (_name, input) => {
+    let patched = false
+    server.use(
+      http.patch(/Catalog_/, () => {
+        patched = true
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+    const e = await c
+      .entity('Catalog_Файлы', '00000000-0000-0000-0000-00000000000a')
+      .writeStream('ФайлХранилище', input as never)
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(InvalidArgumentError)
+    expect((e as InvalidArgumentError).argument).toBe('input')
+    expect(patched).toBe(false)
+  })
+})
+
 describe('ValueStorage property as one 1С name', () => {
   it.each(['A B', 'X/../Y', ''])('rejects the property %j before any request', async (prop) => {
     const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })

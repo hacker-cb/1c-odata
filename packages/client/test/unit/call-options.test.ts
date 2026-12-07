@@ -147,6 +147,57 @@ describe('every public call checks its options at the entry, nothing sent (#388)
   )
 })
 
+describe('a register method checks its options before it reads its arguments (#405)', () => {
+  /** Arguments whose `Period` getter throws — read by a method before its options were checked, it would win. */
+  function throwingArgs(): never {
+    return Object.defineProperty({}, 'Period', {
+      enumerable: true,
+      get() {
+        throw new Error('args read')
+      },
+    }) as never
+  }
+
+  const METHODS: [string, (c: ODataV3Client, opts: never) => Promise<unknown>][] = [
+    ['balance', (c, o) => c.register('AccumulationRegister_X').balance(throwingArgs(), o)],
+    ['turnovers', (c, o) => c.register('AccumulationRegister_X').turnovers(throwingArgs(), o)],
+    ['balanceAndTurnovers', (c, o) => c.register('AccumulationRegister_X').balanceAndTurnovers(throwingArgs(), o)],
+    ['sliceFirst', (c, o) => c.register('InformationRegister_X').sliceFirst(throwingArgs(), o)],
+    ['sliceLast', (c, o) => c.register('InformationRegister_X').sliceLast(throwingArgs(), o)],
+    ['drCrTurnovers', (c, o) => c.register('AccountingRegister_X').drCrTurnovers(throwingArgs(), o)],
+    ['extDimensions', (c, o) => c.register('AccountingRegister_X').extDimensions(o)],
+    [
+      'recordsWithExtDimensions',
+      (c, o) => c.register('AccountingRegister_X').recordsWithExtDimensions(throwingArgs(), o),
+    ],
+  ]
+
+  it.each(METHODS)(
+    '%s(args, null): the InvalidArgumentError of opts, not the args getter’s error',
+    async (_n, call) => {
+      const { client, fetch } = client1C()
+      const e = await failure(() => call(client, null as never))
+      expect(e).toBeInstanceOf(InvalidArgumentError)
+      expect((e as InvalidArgumentError).argument).toBe('opts')
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(METHODS)('%s: a valid timeout getter is read once for the whole call', async (_n, call) => {
+    const { client } = client1C()
+    let reads = 0
+    // Valid, so the call goes on past the check at its entry — a second read further on would count.
+    class Opts {
+      get timeout(): number {
+        reads++
+        return 5000
+      }
+    }
+    await failure(() => call(client, new Opts() as never))
+    expect(reads).toBe(1)
+  })
+})
+
 describe('each option is read once (#388 review)', () => {
   it('a signal getter is read once for the whole call', async () => {
     const { client } = client1C()

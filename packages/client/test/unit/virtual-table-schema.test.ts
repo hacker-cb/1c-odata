@@ -15,12 +15,13 @@ import {
   ODataV3Client,
   OneCDateTime,
   parseMetadataIndex,
+  UnknownSchemaNameError,
 } from '@1c-odata/client'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { parseOptsFor } from '../../src/parser.js'
-import { schemaOfPath, typeNameOfPath } from '../../src/schema-lookup.js'
+import { readPathParts, schemaOfPath, typeNameOfPath } from '../../src/schema-lookup.js'
 import { MINIMALMETADATA_JSON, NOMETADATA_JSON } from '../../src/url-builder.js'
 
 const TZ = 'Europe/Moscow'
@@ -140,6 +141,57 @@ describe('typeNameOfPath', () => {
     expect(
       parseOptsFor({ serverTimezone: TZ, metadataIndex: index }, 'AccumulationRegister_Товары/Balance').typeHint,
     ).toBe('AccumulationRegister_Товары_Balance')
+  })
+})
+
+describe('readPathParts — the one rule a path is taken apart by (#407)', () => {
+  it.each([
+    ['InformationRegister_Курсы', { kind: 'set', set: 'InformationRegister_Курсы' }],
+    [
+      'InformationRegister_Курсы/SliceLast',
+      { kind: 'call', set: 'InformationRegister_Курсы', fn: 'SliceLast', args: {} },
+    ],
+    [
+      "AccumulationRegister_Товары/Balance(Dimensions='Номенклатура,Склад',Condition='a/b(c)')",
+      {
+        kind: 'call',
+        set: 'AccumulationRegister_Товары',
+        fn: 'Balance',
+        args: { Dimensions: 'Номенклатура,Склад', Condition: 'a/b(c)' },
+      },
+    ],
+    // An unknown set or function is still a call by its shape: whether the index holds it is the reader's to ask.
+    ['Нет/Balance()', { kind: 'call', set: 'Нет', fn: 'Balance', args: {} }],
+    ['InformationRegister_Курсы/SliceLast()/Валюта', { kind: 'other', set: 'InformationRegister_Курсы' }],
+    ['InformationRegister_Курсы/', { kind: 'other', set: 'InformationRegister_Курсы' }],
+  ] as const)('%s', (path, parts) => {
+    expect(readPathParts(index, path)).toEqual(parts)
+  })
+
+  it('a query of a virtual table over an index whose functions are null is refused by name, never a TypeError', async () => {
+    const none = { ...index, functions: null } as unknown as MetadataIndex
+    const c = new ODataV3Client({
+      baseUrl: 'http://example.test/odata',
+      auth: BasicAuth({ username: 'u', password: 'p' }),
+      serverTimezone: TZ,
+      metadataIndex: none,
+    })
+    const e = await c
+      .query('AccumulationRegister_Товары/Balance()')
+      .get()
+      .catch((err: unknown) => err)
+    expect(e).toBeInstanceOf(UnknownSchemaNameError)
+  })
+
+  it('a path the index lists whole is a set, a slash in it or not — as typeNameOfPath reads it', () => {
+    const listed: MetadataIndex = {
+      ...index,
+      entitySetToType: { ...index.entitySetToType, 'AccumulationRegister_Товары/Balance()': 'Catalog_Валюты' },
+    }
+    expect(readPathParts(listed, 'AccumulationRegister_Товары/Balance()')).toEqual({
+      kind: 'set',
+      set: 'AccumulationRegister_Товары/Balance()',
+    })
   })
 })
 

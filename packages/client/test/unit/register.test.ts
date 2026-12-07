@@ -155,6 +155,34 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
     const args = { Period: new Date(2025, 0, 1) } as unknown as TurnoversArgs
     await expect(c.register('AccumulationRegister_X').turnovers(args)).rejects.toThrow(InvalidArgumentError)
   })
+
+  it.each(['2026-01-01', 1735689600000, true, null])(
+    'turnovers() rejects a primitive period %j — never read as no period (all periods)',
+    async (Period) => {
+      const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+      const e = await c
+        .register('AccumulationRegister_X')
+        .turnovers({ Period } as unknown as TurnoversArgs)
+        .catch((err: unknown) => err)
+      expect(e).toBeInstanceOf(InvalidArgumentError)
+      expect((e as InvalidArgumentError).argument).toBe('Period')
+    },
+  )
+
+  it('turnovers() reads Period once — its getter not again when the other fields are forwarded', async () => {
+    server.use(http.get(/Turnovers/, () => HttpResponse.json({ 'odata.metadata': '#X', value: [] })))
+    const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })
+    let reads = 0
+    const args = Object.defineProperty({ Condition: 'A gt 0' }, 'Period', {
+      enumerable: true,
+      get() {
+        if (++reads > 1) throw new Error('Period read again')
+        return { from: new Date('2026-01-01T00:00:00Z') }
+      },
+    })
+    await c.register('AccumulationRegister_X').turnovers(args as TurnoversArgs)
+    expect(reads).toBe(1)
+  })
 })
 
 describe('RegisterHelper.sliceFirst / sliceLast (IR)', () => {
@@ -364,6 +392,65 @@ describe('RegisterHelper ReadFiOptions ($select / $filter)', () => {
   ])('rejects %s from an untyped caller before issuing the request', async (_name, bad) => {
     const opts = bad as unknown as { select?: string[]; filter?: string }
     await expect(client().register('AccumulationRegister_X').balance({}, opts)).rejects.toThrow(InvalidArgumentError)
+  })
+
+  it('reads each select entry once: the name the schema check sees is the one the request would send (#403)', async () => {
+    const seen = capture(/Balance/)
+    let reads = 0
+    // A getter naming a field the rows lack first, one they hold after: checked by the second, the first would go.
+    const select = Object.defineProperty([] as string[], 0, {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? 'НетТакого' : 'A'
+      },
+    })
+    const e = await client()
+      .register('AccumulationRegister_X')
+      .balance({}, { select })
+      .catch((err: unknown) => err)
+    expect((e as Error).name).toBe('UnknownSchemaNameError')
+    expect(reads).toBe(1)
+    expect(seen.url()).toBe('')
+  })
+
+  it('select is read by index, never through an iterator of its own (#403)', async () => {
+    const seen = capture(/Balance/)
+    const select = ['A']
+    Object.defineProperty(select, Symbol.iterator, { value: function* () {} })
+    await client().register('AccumulationRegister_X').balance({}, { select })
+    expect(decodeURIComponent(seen.url())).toContain('$select=A')
+  })
+
+  it('a Period bound is read once: the bound tested is the bound sent', async () => {
+    const seen = capture(/Turnovers/)
+    let reads = 0
+    const from = new Date('2026-01-01T00:00:00Z')
+    const Period = Object.defineProperty({}, 'from', {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? from : undefined
+      },
+    })
+    await client().register('AccumulationRegister_X').turnovers({ Period })
+    expect(reads).toBe(1)
+    expect(decodeURIComponent(seen.url())).toContain('StartPeriod=')
+  })
+
+  it('a stable select entry read once is sent as read (#403)', async () => {
+    const seen = capture(/Balance/)
+    let reads = 0
+    const select = Object.defineProperty([] as string[], 0, {
+      enumerable: true,
+      get() {
+        reads++
+        return reads === 1 ? 'A' : 'НетТакого'
+      },
+    })
+    await client().register('AccumulationRegister_X').balance({}, { select })
+    expect(reads).toBe(1)
+    expect(decodeURIComponent(seen.url())).toContain('$select=A')
   })
 })
 
