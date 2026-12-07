@@ -156,7 +156,7 @@ describe('RegisterHelper.balance / turnovers / balanceAndTurnovers', () => {
     await expect(c.register('AccumulationRegister_X').turnovers(args)).rejects.toThrow(InvalidArgumentError)
   })
 
-  it.each(['2026-01-01', 1735689600000, true])(
+  it.each(['2026-01-01', 1735689600000, true, null])(
     'turnovers() rejects a primitive period %j — never read as no period (all periods)',
     async (Period) => {
       const c = new ODataV3Client({ baseUrl, auth, serverTimezone: 'Europe/Moscow', metadataIndex })

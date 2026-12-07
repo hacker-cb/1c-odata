@@ -334,7 +334,8 @@ function orderByParam(orderBy: unknown): string {
  * in 1С, so the type forbids it and an untyped (JS) caller passing a `Date`
  * fails loudly with `InvalidArgumentError` instead of having it match neither
  * `from` nor `to` — which would emit no period and silently widen the call to
- * an unintended all-periods query; a primitive (a date's text) likewise.
+ * an unintended all-periods query; `null` or a primitive (a date's text)
+ * likewise.
  */
 function periodRange(period: { from?: Date; to?: Date } | undefined): Record<string, unknown> {
   if (isDate(period)) {
@@ -343,10 +344,11 @@ function periodRange(period: { from?: Date; to?: Date } | undefined): Record<str
       { argument: 'Period', received: period },
     )
   }
-  // A primitive — a date's text from JSON, a timestamp — has neither bound either: refused, not read as no period.
-  if (period !== undefined && period !== null && typeof period !== 'object') {
+  // `null` and a primitive — a date's text from JSON, a timestamp — have neither bound either: refused, not read as
+  // no period. Only a `Period` left out reads every period.
+  if (period !== undefined && (period === null || typeof period !== 'object')) {
     throw new InvalidArgumentError(
-      `Period must be a { from?, to? } range of Dates, not a ${typeof period} — a period left out reads every period`,
+      `Period must be a { from?, to? } range of Dates, not ${period === null ? 'null' : `a ${typeof period}`} — a period left out reads every period`,
       { argument: 'Period', received: period },
     )
   }

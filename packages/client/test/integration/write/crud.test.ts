@@ -3,6 +3,10 @@ import type { ODataV3Client } from '@1c-odata/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { activeFixtures, LIVE_SCHEMA_TIMEOUT, liveClient, testPrefix, writesAllowed } from '../helpers.js'
 
+/** How often `afterAll` looks a begun record up, and how far apart: a POST may be committed after it was given up. */
+const CLEANUP_LOOKUPS = 3
+const CLEANUP_PAUSE_MS = 10_000
+
 for (const { fixture, profile } of activeFixtures()) {
   describe.skipIf(!writesAllowed() || !profile.crud)(`live write CRUD: ${fixture.id}`, () => {
     const crud = profile.crud!
@@ -26,22 +30,27 @@ for (const { fixture, profile } of activeFixtures()) {
           // best effort
         }
       }
+      // A POST may still be committed after the call gave up on it: each prefix is looked up a few times, apart —
+      // only where the test did not finish, so a passing run asks nothing more of the stand.
       for (const prefix of begun) {
-        try {
-          const rows = await client
-            .query<Record<string, string>>(crud.catalogName)
-            .filter((f) => (f[crud.descField] as (typeof f)[string]).startsWith(prefix))
-            .select('Ref_Key')
-            .get({ timeout: 30_000 })
-          for (const row of rows.value) {
-            if (row.Ref_Key !== undefined)
-              await client.entity(crud.catalogName, row.Ref_Key).delete({ timeout: 30_000 })
+        for (let attempt = 0; attempt < CLEANUP_LOOKUPS; attempt++) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, CLEANUP_PAUSE_MS))
+          try {
+            const rows = await client
+              .query<Record<string, string>>(crud.catalogName)
+              .filter((f) => (f[crud.descField] as (typeof f)[string]).startsWith(prefix))
+              .select('Ref_Key')
+              .get({ timeout: 30_000 })
+            for (const row of rows.value) {
+              if (row.Ref_Key !== undefined)
+                await client.entity(crud.catalogName, row.Ref_Key).delete({ timeout: 30_000 })
+            }
+          } catch {
+            // best effort
           }
-        } catch {
-          // best effort
         }
       }
-    }, 120_000)
+    }, 240_000)
 
     it(`POST -> PATCH -> markForDeletion -> DELETE on ${crud.catalogName}`, async () => {
       // Unique to this run: two runs starting in the same millisecond share no prefix, so neither cleans up the other's.
