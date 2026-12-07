@@ -1,3 +1,31 @@
+# Migrating from 0.15 to 0.16
+
+0.16 ([epic #409](https://github.com/hacker-cb/1c-odata/issues/409)) breaks nothing that worked; one thing refused before now works, and a filter written around it should change.
+
+## A filter compares a composite field by the value's type
+
+0.15 reads a field of composite type by its `<P>_Type` — `true`, a number, a `OneCDateTime` — but its filter compared the field as the EDMX declares it, a quoted string, and refused such a value. 0.16 writes the value by its own type ([#402](https://github.com/hacker-cb/1c-odata/issues/402)):
+
+| value | 0.15 | 0.16 |
+|---|---|---|
+| `true` / `false` | `InvalidArgumentError` | `Значение eq true` |
+| `5`, `1.5`, `5n` | `InvalidArgumentError` | `Значение eq 5`, `eq 1.5`, `eq 5` |
+| `OneCDateTime`, `Date` | `InvalidArgumentError` | `Значение eq datetime'2026-01-15T00:00:00'` (a `Date` by its clock in `serverTimezone`) |
+| `'true'`, `'1.5'`, any string | `Значение eq 'true'` | unchanged — a string is never read for a number or a date by its look |
+
+```ts
+// 0.15 — the text of the value, which 1С matches with no Edm.Boolean row
+client.query<Row>('Catalog_Номенклатура_ДополнительныеРеквизиты').filter((f) => f.Значение.eq('true'))
+// 0.16 — the value itself: matches the rows whose Значение_Type is Edm.Boolean and value true
+client.query<Row>('Catalog_Номенклатура_ДополнительныеРеквизиты').filter((f) => f.Значение.eq(true))
+```
+
+- **Measured:** on a base with 1200 rows whose `Значение_Type` is `Edm.Boolean`, `Значение eq true` matches all of them and `Значение eq 'true'` none. A filter by the text of a boolean (`eq('true')`) never matched — replace it with `eq(true)`. A literal of a type the field's rows do not hold matches no row, with no error.
+- **`decimalMode` / `int64Mode` `'string'`:** a numeric composite value reads as text there (`'1.50'`), and text compares as a string — compare it as a number: `f.Значение.eq(Number(v))`, or `BigInt(v)` for an integer past `Number`'s range.
+- **Ordering comparisons** (`gt`, `ge`, `lt`, `le`) are typed for a composite field now (its type mixing scalar families, as above); narrow them by the type so they read values of that type alone: `and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5))`.
+- **Refused:** an object, `NaN`, an invalid `Date`, and `guid()` — a reference is still compared with `raw("<P> eq cast(guid'…', '<Type>')")`.
+- **A filter kept across a schema refresh** that makes a field composite (or plain) is refused as built by another schema, like one whose field changed type — build it again.
+
 # Migrating from 0.14 to 0.15
 
 0.15 ([epic #393](https://github.com/hacker-cb/1c-odata/issues/393)) breaks one thing: the value of a field of composite type.
@@ -30,7 +58,7 @@ const flag = row.Значение === true // Значение_Type: 'Edm.Boolea
 - **A `$select` naming `<P>`** now brings its `<P>_Type` too, so the value reads typed whatever is selected.
 - **Writes** take the typed value and send it as the string 1С expects, by the `<P>_Type` of the same body: `{ Значение: true, Значение_Type: 'Edm.Boolean' }` goes as `"Значение": "true"`. The string itself is still taken (`"true"`, `"123.45"`). Without `<P>_Type` in the body only a string may be written — anything else is an `InvalidArgumentError`. How 1С takes a written composite value comes from its documentation; it was not checked by writing to a base.
 - **A composite key** (`Recorder`, a composite dimension) takes the typed value a read gave and writes it as its text by the key's `<P>_Type`; a row read back keys itself as before.
-- **Filters are unchanged:** a composite field is compared with a string, quoted (`f.Значение.eq('true')`) — a typed value a read gave (`true`, a `OneCDateTime`) is refused there: pass its text. *Since 0.16 ([#402](https://github.com/hacker-cb/1c-odata/issues/402)) the typed value is taken and written by its own type — `f.Значение.eq(true)` → `Значение eq true`, which is what 1С matches the `Edm.Boolean` rows by; `eq('true')` matches none of them. A string still goes quoted.* A reference is compared with `cast()`: `raw("Договор eq cast(guid'…', 'Document_X')")` — 1С answers a comparison with `guid'…'` with no rows.
+- **Filters are unchanged:** a composite field is compared with a string, quoted (`f.Значение.eq('true')`) — a typed value a read gave (`true`, a `OneCDateTime`) is refused there: pass its text. *0.16 takes the typed value — see [Migrating from 0.15 to 0.16](#migrating-from-015-to-016).* A reference is compared with `cast()`: `raw("Договор eq cast(guid'…', 'Document_X')")` — 1С answers a comparison with `guid'…'` with no rows.
 - **`@1c-odata/mcp`** shows the typed values (`true`, `123.45`, the date-time's wire text) where it showed strings.
 
 # Migrating from 0.13 to 0.14

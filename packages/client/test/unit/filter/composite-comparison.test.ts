@@ -3,7 +3,7 @@
 // whose `Значение_Type` is `Edm.Boolean` and value `true`, and `Значение eq 'true'` with none (Nexus, `tvip-trade`,
 // 2026-12-06: 1200 rows, `$count` 1200 and 0). A typed literal against a composite holding no value of that type is
 // taken and matches no row (УТ 11.5 test base, 2026-12-07: `eq 5`, `eq datetime'…'` → `$count` 0, no error).
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { InvalidArgumentError } from '../../../src/errors.js'
 import { and, any, guid, toFilterString } from '../../../src/filter.js'
 import { BasicAuth, ODataV3Client, OneCDateTime } from '../../../src/index.js'
@@ -19,12 +19,14 @@ import { testIndex } from '../../fixtures/schema.js'
 const TZ = 'Europe/Moscow'
 const G = '1b949f04-b71e-11ec-abb9-00155df1a804'
 
-type Value = string | boolean | number | bigint | OneCDateTime | Date | null
+// The type MIGRATION.md gives a composite field as its rows read — no `Date`: a read gives a `OneCDateTime`.
+type Value = string | boolean | number | bigint | OneCDateTime | null
 interface Row {
   Ref_Key: string
   Значение: Value
   Значение_Type: string
   Описание: string
+  Файл: string
   Файл_Type: string
   'Владелец/Значение': Value
   Строки: { Значение: Value }[]
@@ -40,7 +42,8 @@ const index = testIndex({
         Описание: 'Edm.String',
         Владелец_Key: 'Edm.Guid',
         Строки: 'Collection(Catalog_X_Строки_RowType)',
-        // A ValueStorage's halves: its `_Type` is a content type, not a composite's dispatch.
+        // A ValueStorage: its `_Type` is a content type, not a composite's dispatch.
+        Файл: 'Edm.Stream',
         Файл_Base64Data: 'Edm.Binary',
         Файл_Type: 'Edm.String',
       },
@@ -120,13 +123,14 @@ describe('a composite field compares by the type of the value given (#402)', () 
 
   it('every comparison operator writes it so — an ordering one narrowed by the type, as advised', () => {
     for (const op of ['eq', 'ne', 'gt', 'ge', 'lt', 'le'] as const) {
-      const fn = (f: FieldExprMap<Row>) =>
-        (f.Значение as unknown as Record<string, (v: unknown) => FilterExpression>)[op]?.(5) as FilterExpression
-      expect(where(fn)).toBe(`Значение ${op} 5`)
+      expect(where((f) => f.Значение[op](5))).toBe(`Значение ${op} 5`)
     }
-    const narrowed = (f: FieldExprMap<Row>) =>
-      and(f.Значение_Type.eq('Edm.Double'), (f.Значение as unknown as { gt(v: number): FilterExpression }).gt(5))
-    expect(where(narrowed)).toBe("Значение_Type eq 'Edm.Double' and Значение gt 5")
+    expect(where((f) => and(f.Значение_Type.eq('Edm.Double'), f.Значение.gt(5)))).toBe(
+      "Значение_Type eq 'Edm.Double' and Значение gt 5",
+    )
+    expect(where((f) => f.Значение.le(OneCDateTime.parse('2026-01-15T00:00:00')))).toBe(
+      "Значение le datetime'2026-01-15T00:00:00'",
+    )
   })
 
   it('through a navigation and in a lambda over a tabular part', () => {
@@ -152,12 +156,37 @@ describe('a composite field compares by the type of the value given (#402)', () 
     expect(e.argument).toBe('Значение')
   })
 
+  it('a numeric value read as text (decimalMode / int64Mode string) is a string: compare it as a number', () => {
+    const read = '1.50'
+    expect(where((f) => f.Значение.eq(read))).toBe("Значение eq '1.50'")
+    expect(where((f) => f.Значение.eq(Number(read)))).toBe('Значение eq 1.5')
+    expect(where((f) => f.Значение.eq(BigInt('9007199254740993')))).toBe('Значение eq 9007199254740993')
+  })
+
+  it('the types: every scalar a read gives, a Date, and the ordering operators', () => {
+    type F = FieldExprMap<Row>['Значение']
+    expectTypeOf<Parameters<F['eq']>[0]>().toMatchTypeOf<unknown>()
+    expectTypeOf<Date>().toMatchTypeOf<Parameters<F['eq']>[0]>()
+    expectTypeOf<OneCDateTime>().toMatchTypeOf<Parameters<F['gt']>[0]>()
+    expectTypeOf<bigint>().toMatchTypeOf<Parameters<F['lt']>[0]>()
+    // Typed only, never built: each would be refused at run time too.
+    const typedOnly = [
+      // @ts-expect-error — an object is no value of a composite field
+      (f: FieldExprMap<Row>) => f.Значение.eq({ a: 1 }),
+      // A field of one family keeps its own surface: a string field takes no number.
+      // @ts-expect-error — a number against a string field
+      (f: FieldExprMap<Row>) => f.Описание.gt(5),
+    ]
+    expect(typedOnly).toHaveLength(2)
+  })
+
   it('a field that is no composite keeps its declared type: an Edm.String refuses a boolean', () => {
     expect(refused((f) => (f.Описание as unknown as { eq(v: unknown): FilterExpression }).eq(true)).argument).toBe(
       'Описание',
     )
-    // A ValueStorage's `_Type` beside its `_Base64Data` makes no composite of `Файл`.
+    // A ValueStorage (`Файл` Edm.Stream with its halves) is no composite: its `_Type` is a content type.
     expect(where((f) => f.Файл_Type.eq('text/plain'))).toBe("Файл_Type eq 'text/plain'")
+    expect(refused((f) => (f.Файл as unknown as { eq(v: unknown): FilterExpression }).eq(true)).argument).toBe('Файл')
   })
 
   it('a client sends it as built', async () => {
