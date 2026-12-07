@@ -1,5 +1,12 @@
 # @1c-odata/mcp
 
+## 0.16.0
+
+### Patch Changes
+
+- Updated dependencies [[`d2ad2ca`](https://github.com/hacker-cb/1c-odata/commit/d2ad2ca38cbec03e417f6f63a26c95c8a3d588be), [`382c695`](https://github.com/hacker-cb/1c-odata/commit/382c695b3ed4de990741a1f97557710712c48cf9)]:
+  - @1c-odata/client@0.16.0
+
 ## 0.15.0
 
 ### Minor Changes
